@@ -1,0 +1,513 @@
+import {
+  clearDriveAccessToken,
+  getDriveAccessToken,
+} from '../lib/firebase';
+import {
+  EXAM_TYPES,
+  LIBRARY_CATEGORIES,
+  type ExamType,
+  type LibraryCategory,
+} from '../types';
+
+export const DRIVE_ROOT_FOLDER_ID = '1hMrtF3pm45RruUVvYOcvdvHV8A7uMKng';
+
+// Exact grade folder mapping inside each Subject folder under "static data"
+export const DRIVE_GRADE_FOLDER_MAP: Record<number, string> = {
+  4: 'B_4', // الصف الرابع الابتدائي
+  5: 'B_5', // الصف الخامس الابتدائي
+  6: 'B_6', // الصف السادس الابتدائي
+  7: 'A_1', // الصف الأول الإعدادي
+  8: 'A_2', // الصف الثاني الإعدادي
+  9: 'A_3', // الصف الثالث الإعدادي
+};
+
+export const DRIVE_LIBRARY_FOLDER_MAP: Record<LibraryCategory, string> = {
+  textbooks: 'الكتاب المدرسي',
+  external: 'الكتب الخارجية',
+  notes: 'الملازم',
+  summaries: 'الملخصات',
+};
+
+export const DRIVE_EXAMS_ROOT_FOLDER = 'الامتحانات';
+
+export const DRIVE_EXAM_TYPE_FOLDER_MAP: Record<ExamType, string> = {
+  lesson: 'اختبارات_الدروس_01',
+  unit: 'اختبارات_الوحدات_02',
+  comprehensive: 'اختبارات_شاملة_03',
+  models: 'نماذج_امتحانات_04',
+  timed: 'امتحانات_مؤقتة_05',
+};
+
+export class DriveAuthExpiredError extends Error {
+  constructor() {
+    super('انتهت صلاحية ربط Google Drive. اضغط «ربط Google Drive» للمتابعة.');
+    this.name = 'DriveAuthExpiredError';
+  }
+}
+
+export function safeDriveFolderName(raw: string): string {
+  const clean = (raw || '').replace(/[\\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return clean || 'مادة عامة';
+}
+
+function normalizeFolderMatch(name: string): string {
+  return name.normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Subject-first folder structure inside "static data":
+ * static data / {subject} / {B_4..A_3} / {الكتاب المدرسي | الكتب الخارجية | الملازم | الملخصات}
+ */
+export function getLibraryDrivePath(
+  subject: string,
+  gradeId: number,
+  category: LibraryCategory,
+): string[] {
+  const subjectFolder = safeDriveFolderName(subject);
+  const gradeFolder = DRIVE_GRADE_FOLDER_MAP[gradeId] || `G_${gradeId}`;
+  const catFolder = DRIVE_LIBRARY_FOLDER_MAP[category] || category;
+  return [subjectFolder, gradeFolder, catFolder];
+}
+
+/**
+ * Subject-first exam folder structure inside "static data":
+ * static data / {subject} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..نماذج_امتحانات_04}
+ */
+export function getExamDrivePath(
+  subject: string,
+  gradeId: number,
+  examType: ExamType,
+): string[] {
+  const subjectFolder = safeDriveFolderName(subject);
+  const gradeFolder = DRIVE_GRADE_FOLDER_MAP[gradeId] || `G_${gradeId}`;
+  const typeFolder = DRIVE_EXAM_TYPE_FOLDER_MAP[examType];
+  if (!typeFolder) {
+    throw new Error(`نوع الامتحان غير معروف: ${examType}`);
+  }
+  return [subjectFolder, gradeFolder, DRIVE_EXAMS_ROOT_FOLDER, typeFolder];
+}
+
+function escapeDriveQueryValue(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+const folderIdCache = new Map<string, string>();
+
+export function clearDriveFolderCache(): void {
+  folderIdCache.clear();
+}
+
+interface DriveErrorPayload {
+  error?: {
+    message?: string;
+    status?: string;
+    errors?: Array<{reason?: string; message?: string}>;
+  };
+}
+
+function formatDriveError(status: number, body: DriveErrorPayload | null): string {
+  const message = body?.error?.message || '';
+  const reason = body?.error?.errors?.[0]?.reason || body?.error?.status || '';
+  const lower = `${reason} ${message}`.toLowerCase();
+
+  if (status === 403) {
+    if (
+      lower.includes('accessnotconfigured') ||
+      lower.includes('service_disabled') ||
+      lower.includes('has not been used in project') ||
+      lower.includes('drive api')
+    ) {
+      return 'خدمة Google Drive API غير مفعّلة بعد في مشروع Google Cloud (gen-lang-client-0491724109). افتح رابط التفعيل من Google Cloud Console ثم فعّلها وأعد المحاولة.';
+    }
+    if (
+      lower.includes('insufficientpermissions') ||
+      lower.includes('insufficient authentication scopes') ||
+      lower.includes('access_token_scope_insufficient')
+    ) {
+      return 'لم يتم تفعيل مربّع صلاحية Google Drive أثناء تسجيل الدخول. اضغط «فصل الجلسة» ثم «ربط Google Drive» وتأكد من وضع علامة ✓ أمام صلاحية Google Drive.';
+    }
+    if (lower.includes('storagequotaexceeded')) {
+      return 'مساحة التخزين في حساب Google Drive المتصل ممتلئة.';
+    }
+    return message
+      ? `لا توجد صلاحية كافية على مجلد Google Drive. تأكد أن الحساب المتصل يملك صلاحية التعديل على المجلد. (تفاصيل Google: ${message})`
+      : 'لا توجد صلاحية كافية على مجلد Google Drive. تأكد أن الحساب المتصل يملك صلاحية التعديل على المجلد.';
+  }
+
+  if (message) {
+    return `خطأ من Google Drive (${status}): ${message}`;
+  }
+  return `فشل طلب Google Drive (${status})`;
+}
+
+async function driveFetchJson<T>(url: string, accessToken: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${accessToken}`);
+  const resp = await fetch(url, {...init, headers});
+  if (resp.status === 401) {
+    clearDriveAccessToken();
+    throw new DriveAuthExpiredError();
+  }
+  if (!resp.ok) {
+    let errBody: DriveErrorPayload | null = null;
+    try {
+      errBody = (await resp.json()) as DriveErrorPayload;
+    } catch {
+      errBody = null;
+    }
+    console.error('Google Drive API error:', resp.status, errBody);
+    throw new Error(formatDriveError(resp.status, errBody));
+  }
+  if (resp.status === 204) {
+    return {} as T;
+  }
+  return (await resp.json()) as T;
+}
+
+async function listChildFolders(
+  accessToken: string,
+  parentId: string,
+): Promise<Array<{id: string; name: string}>> {
+  const q = `'${escapeDriveQueryValue(parentId)}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+    q,
+  )}&fields=files(id,name)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+  const data = await driveFetchJson<{files?: Array<{id: string; name: string}>}>(url, accessToken);
+  return data.files || [];
+}
+
+async function findChildFolder(
+  accessToken: string,
+  parentId: string,
+  folderName: string,
+): Promise<string | null> {
+  const targetNorm = normalizeFolderMatch(folderName);
+  const cacheKey = `${parentId}::${targetNorm}`;
+  const cached = folderIdCache.get(cacheKey);
+  if (cached) return cached;
+
+  // Query directly first
+  const q = `'${escapeDriveQueryValue(parentId)}' in parents and name = '${escapeDriveQueryValue(
+    folderName,
+  )}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+    q,
+  )}&fields=files(id,name)&pageSize=20&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+
+  const data = await driveFetchJson<{files?: Array<{id: string; name: string}>}>(url, accessToken);
+  let found = data.files?.[0]?.id || null;
+
+  // Resilient fallback: match trimmed/normalized NFC names inside parent folder so we never misplace or duplicate
+  if (!found) {
+    const children = await listChildFolders(accessToken, parentId);
+    const matched = children.find((f) => normalizeFolderMatch(f.name) === targetNorm);
+    if (matched) found = matched.id;
+  }
+
+  if (found) {
+    folderIdCache.set(cacheKey, found);
+  }
+  return found;
+}
+
+async function createChildFolder(
+  accessToken: string,
+  parentId: string,
+  folderName: string,
+): Promise<string> {
+  const cleanName = folderName.trim();
+  const data = await driveFetchJson<{id: string}>(
+    'https://www.googleapis.com/drive/v3/files?fields=id&supportsAllDrives=true',
+    accessToken,
+    {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        name: cleanName,
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: [parentId],
+      }),
+    },
+  );
+  if (!data.id) {
+    throw new Error(`تعذر إنشاء المجلد «${cleanName}» في Google Drive.`);
+  }
+  folderIdCache.set(`${parentId}::${normalizeFolderMatch(cleanName)}`, data.id);
+  return data.id;
+}
+
+/**
+ * Resolves EVERY folder segment inside the Drive root folder strictly in order,
+ * creating missing subfolders and refusing to fall back to a parent folder.
+ */
+export async function ensureDriveFolderPath(
+  accessToken: string,
+  segments: string[],
+  rootFolderId = DRIVE_ROOT_FOLDER_ID,
+): Promise<string> {
+  let currentId = rootFolderId;
+  for (const rawName of segments) {
+    const name = rawName.trim();
+    if (!name) continue;
+    const existing = await findChildFolder(accessToken, currentId, name);
+    const nextId = existing || (await createChildFolder(accessToken, currentId, name));
+    if (!nextId || nextId === currentId) {
+      throw new Error(`تعذر تجهيز المجلد الفرعي «${name}» داخل Google Drive.`);
+    }
+    currentId = nextId;
+  }
+  return currentId;
+}
+
+/**
+ * Creates the complete folder structure for a new subject inside static data:
+ * static data / {subject} / {B_4..A_3} / {4 library folders + الامتحانات / 4 exam subfolders}
+ */
+export async function ensureSubjectDriveStructure(params: {
+  subject: string;
+  accessToken?: string | null;
+  onStatus?: (msg: string) => void;
+}): Promise<void> {
+  const accessToken = params.accessToken ?? getDriveAccessToken();
+  if (!accessToken) throw new DriveAuthExpiredError();
+  const subjectFolder = safeDriveFolderName(params.subject);
+
+  params.onStatus?.(`تجهيز مجلد المادة «${subjectFolder}»...`);
+  const subjectId = await ensureDriveFolderPath(accessToken, [subjectFolder]);
+
+  for (const gradeFolder of Object.values(DRIVE_GRADE_FOLDER_MAP)) {
+    params.onStatus?.(`تجهيز ${subjectFolder} / ${gradeFolder}...`);
+    const gradeId = await ensureDriveFolderPath(accessToken, [gradeFolder], subjectId);
+
+    for (const cat of LIBRARY_CATEGORIES) {
+      await ensureDriveFolderPath(accessToken, [DRIVE_LIBRARY_FOLDER_MAP[cat.id]], gradeId);
+    }
+    const examsRootId = await ensureDriveFolderPath(accessToken, [DRIVE_EXAMS_ROOT_FOLDER], gradeId);
+    for (const t of EXAM_TYPES) {
+      await ensureDriveFolderPath(accessToken, [DRIVE_EXAM_TYPE_FOLDER_MAP[t.id]], examsRootId);
+    }
+  }
+}
+
+export interface DriveUploadedFile {
+  fileId: string;
+  fileName: string;
+  viewUrl: string;
+  previewUrl: string;
+  sizeMb: number;
+  mimeType: string;
+  drivePathLabel: string;
+  shareWarning?: string;
+}
+
+function makeDriveReaderLinkPermission(accessToken: string, fileId: string): Promise<string | undefined> {
+  return fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?supportsAllDrives=true`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        role: 'reader',
+        type: 'anyone',
+      }),
+    },
+  )
+    .then((resp) => {
+      if (resp.ok) return undefined;
+      return 'تم رفع الملف لكن تأكد من مشاركة المجلد الرئيسي على Google Drive كـ «أي شخص لديه الرابط يمكنه العرض» حتى يراه الطلاب.';
+    })
+    .catch(() => 'تم رفع الملف لكن تعذر ضبط صلاحية المشاهدة العامة تلقائيًا.');
+}
+
+/**
+ * Uploads a file directly into the deepest leaf Google Drive subfolder using multipart upload with progress.
+ */
+export async function uploadFileToDrive(params: {
+  file: File;
+  folderSegments: string[];
+  accessToken?: string | null;
+  rootFolderId?: string;
+  onProgress?: (percent: number) => void;
+}): Promise<DriveUploadedFile> {
+  const {file, folderSegments, rootFolderId = DRIVE_ROOT_FOLDER_ID, onProgress} = params;
+  const accessToken = params.accessToken ?? getDriveAccessToken();
+  if (!accessToken) {
+    throw new DriveAuthExpiredError();
+  }
+
+  const cleanSegments = folderSegments.map((s) => s.trim()).filter(Boolean);
+  if (cleanSegments.length === 0) {
+    throw new Error('مسار الرفع في Google Drive غير محدد.');
+  }
+
+  const targetFolderId = await ensureDriveFolderPath(accessToken, cleanSegments, rootFolderId);
+
+  const metadata = {
+    name: file.name,
+    parents: [targetFolderId],
+    mimeType: file.type || 'application/octet-stream',
+  };
+
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify(metadata)], {type: 'application/json'}));
+  form.append('file', file);
+
+  const uploaded = await new Promise<{
+    id: string;
+    name: string;
+    mimeType?: string;
+    size?: string;
+  }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(
+      'POST',
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size&supportsAllDrives=true',
+    );
+    xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        clearDriveAccessToken();
+        reject(new DriveAuthExpiredError());
+        return;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let errBody: DriveErrorPayload | null = null;
+        try {
+          errBody = JSON.parse(xhr.responseText) as DriveErrorPayload;
+        } catch {
+          errBody = null;
+        }
+        console.error('Google Drive upload error:', xhr.status, errBody);
+        reject(new Error(formatDriveError(xhr.status, errBody)));
+        return;
+      }
+      try {
+        resolve(JSON.parse(xhr.responseText));
+      } catch {
+        reject(new Error('تعذر قراءة استجابة Google Drive بعد الرفع.'));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('انقطع الاتصال أثناء رفع الملف إلى Google Drive.'));
+    xhr.send(form);
+  });
+
+  onProgress?.(100);
+  const shareWarning = await makeDriveReaderLinkPermission(accessToken, uploaded.id);
+  const byteSize = Number(uploaded.size) || file.size;
+  const sizeMb = Math.max(0.01, Math.round((byteSize / (1024 * 1024)) * 100) / 100);
+
+  return {
+    fileId: uploaded.id,
+    fileName: uploaded.name || file.name,
+    viewUrl: `https://drive.google.com/file/d/${uploaded.id}/view`,
+    previewUrl: `https://drive.google.com/file/d/${uploaded.id}/preview`,
+    sizeMb,
+    mimeType: uploaded.mimeType || file.type || 'application/octet-stream',
+    drivePathLabel: cleanSegments.join(' / '),
+    shareWarning,
+  };
+}
+
+export interface DriveListedFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeMb: number;
+  viewUrl: string;
+  subject: string;
+  gradeId: number;
+  category: LibraryCategory;
+}
+
+/**
+ * Discovers ALL subject folders directly under "static data" and scans metadata ONLY
+ * (zero file bytes downloaded!) across: {subject} / {B_4..A_3} / {category}.
+ */
+export async function scanLibraryFilesInDrive(params: {
+  accessToken?: string | null;
+  rootFolderId?: string;
+  onStatus?: (msg: string) => void;
+}): Promise<DriveListedFile[]> {
+  const accessToken = params.accessToken ?? getDriveAccessToken();
+  if (!accessToken) throw new DriveAuthExpiredError();
+  const rootFolderId = params.rootFolderId ?? DRIVE_ROOT_FOLDER_ID;
+
+  const discovered: DriveListedFile[] = [];
+  const gradeFolderNames = new Set(Object.values(DRIVE_GRADE_FOLDER_MAP));
+  const grades = Object.entries(DRIVE_GRADE_FOLDER_MAP);
+  const cats = Object.entries(DRIVE_LIBRARY_FOLDER_MAP) as Array<[LibraryCategory, string]>;
+
+  params.onStatus?.('جاري قراءة مجلدات المواد داخل static data...');
+  const rootChildren = await listChildFolders(accessToken, rootFolderId);
+  // Skip legacy grade folders if any still sit directly under root
+  const subjectFolders = rootChildren.filter((f) => !gradeFolderNames.has(f.name.trim()));
+
+  for (const subjectFolder of subjectFolders) {
+    const subjectName = subjectFolder.name.trim();
+    for (const [gIdStr, gradeFolderName] of grades) {
+      const gradeId = Number(gIdStr);
+      const gradeFolderId = await findChildFolder(accessToken, subjectFolder.id, gradeFolderName);
+      if (!gradeFolderId) continue;
+
+      for (const [category, catFolderName] of cats) {
+        params.onStatus?.(`جاري فحص ${subjectName} / ${gradeFolderName} / ${catFolderName}...`);
+        const catFolderId = await findChildFolder(accessToken, gradeFolderId, catFolderName);
+        if (!catFolderId) continue;
+
+        const q = `'${escapeDriveQueryValue(
+          catFolderId,
+        )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
+        const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+          q,
+        )}&fields=files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+        const data = await driveFetchJson<{
+          files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
+        }>(url, accessToken);
+
+        for (const f of data.files || []) {
+          const bytes = Number(f.size) || 0;
+          discovered.push({
+            id: f.id,
+            name: f.name,
+            mimeType: f.mimeType || 'application/octet-stream',
+            sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
+            viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
+            subject: subjectName,
+            gradeId,
+            category,
+          });
+        }
+      }
+    }
+  }
+  return discovered;
+}
+
+/**
+ * Moves a file to Trash in Google Drive (MUST only be called after explicit user confirmation!).
+ */
+export async function trashDriveFile(fileId: string, accessToken?: string | null): Promise<void> {
+  const token = accessToken ?? getDriveAccessToken();
+  if (!token) throw new DriveAuthExpiredError();
+
+  await driveFetchJson(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+    token,
+    {
+      method: 'PATCH',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({trashed: true}),
+    },
+  );
+}

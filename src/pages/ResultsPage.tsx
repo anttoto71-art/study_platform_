@@ -1,0 +1,348 @@
+import React, {useEffect, useState} from 'react';
+import {Link, useParams} from 'react-router-dom';
+import {ArrowRight, CheckCircle2, Clock, Loader2, Lock, Printer, XCircle} from 'lucide-react';
+import {collection, doc, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
+import {db, handleFirestoreError, OperationType} from '../lib/firebase';
+import {useApp} from '../contexts/AppContext';
+import {getExamTypeLabel, getGradeName, type ExamAttempt} from '../types';
+import {formatArabicDate} from '../utils/arabic';
+import {useSEO} from '../utils/seo';
+
+function statusLabel(a: ExamAttempt): {text: string; cls: string} {
+  if (a.gradingStatus === 'grading_ai') return {text: 'جاري التصحيح بالذكاء الاصطناعي', cls: 'text-[#0B57D0] dark:text-blue-400'};
+  if (a.gradingStatus === 'pending' || a.hasPendingEssay) return {text: 'معلّق للمراجعة اليدوية', cls: 'text-amber-700 dark:text-amber-400'};
+  if (a.hasManualGrade || a.gradingStatus === 'manual') return {text: 'مراجَع يدويًا', cls: 'text-emerald-700 dark:text-emerald-400'};
+  return {text: 'مُصحَّح', cls: 'text-emerald-700 dark:text-emerald-400'};
+}
+
+function formatDurationExact(totalSec: number): string {
+  const safe = Math.max(0, Math.round(totalSec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  if (m === 0) return `${s} ثانية`;
+  if (s === 0) return `${m} دقيقة`;
+  return `${m} دقيقة و${s} ثانية`;
+}
+
+export const ResultsPage: React.FC = () => {
+  const {attemptId} = useParams<{attemptId?: string}>();
+  const {user, authReady, settings, loginWithGoogle} = useApp();
+  const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
+  const [detail, setDetail] = useState<ExamAttempt | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useSEO({
+    title: attemptId ? 'تفاصيل النتيجة' : 'نتايجي',
+    description: 'تابع نتائج امتحاناتك وتفاصيل تصحيح كل سؤال وملاحظات التصحيح الذكي واليدوي.',
+    path: attemptId ? `/results/${attemptId}` : '/results',
+  });
+
+  // Detail live listener (auto-updates when background AI essay grading completes!)
+  useEffect(() => {
+    if (!authReady || !user || !attemptId) {
+      setDetail(null);
+      return;
+    }
+    setLoading(true);
+    const ref = doc(db, 'attempts', attemptId);
+    const unsub = onSnapshot(
+      ref,
+      (snap) => {
+        if (snap.exists()) {
+          setDetail({id: snap.id, ...(snap.data() as Omit<ExamAttempt, 'id'>)});
+        } else {
+          setDetail(null);
+        }
+        setLoading(false);
+      },
+      (err) => {
+        setLoading(false);
+        handleFirestoreError(err, OperationType.GET, `attempts/${attemptId}`);
+      },
+    );
+    return unsub;
+  }, [authReady, user, attemptId]);
+
+  // Attempts list live listener
+  const userUid = user?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !userUid || attemptId) return;
+    setLoading(true);
+    const unsub = onSnapshot(
+      query(
+        collection(db, 'attempts'),
+        where('uid', '==', userUid),
+        orderBy('submittedAt', 'desc'),
+        limit(50),
+      ),
+      (snap) => {
+        setAttempts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
+        setLoading(false);
+      },
+      () => {
+        setAttempts([]);
+        setLoading(false);
+      },
+    );
+    return unsub;
+  }, [authReady, userUid, attemptId]);
+
+  if (!user) {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-4">
+        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">نتايجي</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-300">سجّل الدخول لعرض سجل محاولاتك وتفاصيل التصحيح.</p>
+        <button
+          onClick={() => void loginWithGoogle()}
+          className="rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white cursor-pointer"
+        >
+          تسجيل الدخول بحساب Google
+        </button>
+      </main>
+    );
+  }
+
+  // Detail View
+  if (attemptId) {
+    if (loading) {
+      return (
+        <main className="mx-auto max-w-4xl px-4 py-12">
+          <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+        </main>
+      );
+    }
+    if (!detail) {
+      return (
+        <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-4">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">لم يتم العثور على هذه المحاولة</h1>
+          <Link to="/results" className="text-sm font-semibold text-[#0B57D0] hover:underline">
+            العودة إلى نتايجي
+          </Link>
+        </main>
+      );
+    }
+
+    const st = statusLabel(detail);
+    const exactDuration = formatDurationExact(detail.durationSeconds);
+    const wrongObjectiveCount = detail.items.filter((it) => it.type !== 'essay' && !it.isCorrect).length;
+
+    return (
+      <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 no-print">
+          <Link
+            to="/results"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-[#0B57D0]"
+          >
+            <ArrowRight className="w-3.5 h-3.5" />
+            العودة لكل النتائج
+          </Link>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {wrongObjectiveCount > 0 && (
+              <Link
+                to="/practice"
+                className="rounded-lg border border-amber-300 dark:border-amber-700 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+              >
+                تدرّب على أخطاءك ({wrongObjectiveCount})
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              طباعة النتيجة
+            </button>
+          </div>
+        </div>
+
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/60 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span>نسخة مراجعة دائمة (للقراءة فقط — غير قابلة للتعديل ومتاحة معك دائمًا بدرجتك الحقيقية ووقت الحل).</span>
+          </div>
+
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {getExamTypeLabel(detail.examType)} · {detail.subject} · {getGradeName(detail.gradeId)}
+              </div>
+              <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">{detail.examTitle}</h1>
+              <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2 pt-1 tabular-nums">
+                <span>{formatArabicDate(detail.submittedAt)}</span>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" />
+                  المدة المستغرقة: {exactDuration}
+                </span>
+                {detail.isLate && (
+                  <>
+                    <span>·</span>
+                    <span className="font-semibold text-amber-700 dark:text-amber-400">تسليم متأخر</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="text-left">
+              <div className="text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                {detail.totalScore} / {detail.maxScore}
+              </div>
+              <div className="text-sm font-semibold tabular-nums text-[#0B57D0] dark:text-blue-400">
+                {Math.round(detail.percentage)}%
+              </div>
+            </div>
+          </div>
+
+          <div className="border-t border-slate-100 dark:border-slate-800 pt-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <span className={`inline-flex items-center gap-1.5 font-semibold ${st.cls}`}>
+              {detail.gradingStatus === 'grading_ai' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {st.text}
+            </span>
+            <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+              الموضوعي: {detail.objectiveScore} · المقالي: {detail.essayScore}
+            </span>
+          </div>
+        </section>
+
+        {/* Per-question Breakdown */}
+        <section className="space-y-4">
+          {detail.items.map((it, idx) => (
+            <div
+              key={`${it.questionId}_${idx}`}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    سؤال {idx + 1} ·{' '}
+                    {it.source === 'ai'
+                      ? 'تصحيح ذكاء اصطناعي'
+                      : it.source === 'manual'
+                        ? 'مراجعة يدوية'
+                        : it.source === 'pending'
+                          ? 'بانتظار التصحيح'
+                          : 'تصحيح فوري'}
+                  </div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-relaxed">
+                    {it.prompt}
+                  </h2>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 font-mono text-sm font-bold tabular-nums">
+                  {it.source === 'pending' ? (
+                    <span className="text-amber-700 dark:text-amber-400 text-xs">معلّق</span>
+                  ) : it.isCorrect ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-red-600" />
+                  )}
+                  <span className="text-slate-900 dark:text-white">
+                    {it.earnedMarks} / {it.maxMarks}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mb-1">إجابتك</div>
+                  <div className="text-slate-900 dark:text-slate-100 font-medium leading-relaxed">
+                    {it.studentAnswer || 'لم تتم الإجابة'}
+                  </div>
+                </div>
+                {settings.showModelAnswers && (
+                  <div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mb-1">الإجابة النموذجية</div>
+                    <div className="text-emerald-800 dark:text-emerald-300 font-medium leading-relaxed">
+                      {it.correctAnswer || '—'}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {it.feedback && (
+                <div className="text-xs text-slate-600 dark:text-slate-300 pt-1">
+                  <strong className="text-slate-800 dark:text-slate-100">ملاحظة: </strong>
+                  {it.feedback}
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
+      </main>
+    );
+  }
+
+  // List View
+  return (
+    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <div className="space-y-1.5">
+        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">نتايجي</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          جميع محاولاتك في الامتحانات مع النسبة المئوية وحالة تصحيح الأسئلة المقالية.
+        </p>
+      </div>
+
+      {loading ? (
+        <div className="h-52 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+      ) : attempts.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-3">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">لا توجد محاولات مسجّلة حتى الآن</h2>
+          <Link to="/exams" className="inline-block rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-semibold text-white">
+            ابدأ أول امتحان لك
+          </Link>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+          <table className="w-full text-sm text-right">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                <th className="py-3 px-4 font-semibold">الامتحان</th>
+                <th className="py-3 px-4 font-semibold">المادة</th>
+                <th className="py-3 px-4 font-semibold">الدرجة</th>
+                <th className="py-3 px-4 font-semibold">النسبة</th>
+                <th className="py-3 px-4 font-semibold">الحالة</th>
+                <th className="py-3 px-4 font-semibold">التاريخ</th>
+                <th className="py-3 px-4 font-semibold"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {attempts.map((a) => {
+                const st = statusLabel(a);
+                return (
+                  <tr key={a.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="py-3.5 px-4 font-semibold text-slate-900 dark:text-white">
+                      {a.examTitle}
+                      {a.isLate && (
+                        <span className="mr-2 text-xs font-medium text-amber-700 dark:text-amber-400">(متأخر)</span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">{a.subject}</td>
+                    <td className="py-3.5 px-4 font-mono tabular-nums text-slate-900 dark:text-white">
+                      {a.totalScore} / {a.maxScore}
+                    </td>
+                    <td className="py-3.5 px-4 font-mono tabular-nums font-bold text-[#0B57D0] dark:text-blue-400">
+                      {Math.round(a.percentage)}%
+                    </td>
+                    <td className={`py-3.5 px-4 text-xs font-semibold ${st.cls}`}>{st.text}</td>
+                    <td className="py-3.5 px-4 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                      {formatArabicDate(a.submittedAt)}
+                    </td>
+                    <td className="py-3.5 px-4 text-left whitespace-nowrap">
+                      <Link
+                        to={`/results/${a.id}`}
+                        className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                      >
+                        التفاصيل
+                      </Link>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </main>
+  );
+};

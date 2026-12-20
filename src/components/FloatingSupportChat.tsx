@@ -1,0 +1,1108 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useLocation} from 'react-router-dom';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Headphones,
+  Loader2,
+  MessageCircle,
+  Search,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  UserRound,
+  X,
+} from 'lucide-react';
+import {authedFetch, db} from '../lib/firebase';
+import {useApp} from '../contexts/AppContext';
+import {
+  getCategoryLabel,
+  getExamTypeLabel,
+  getGradeName,
+  getGradeShort,
+  isSupportedGrade,
+  type Exam,
+  type LibraryItem,
+  type SupportChat,
+  type SupportChatMessage,
+  type SupportChatMessageSender,
+  type SupportChatStatus,
+  type TimestampLike,
+} from '../types';
+
+type AdminFilter = 'all' | 'waiting' | 'active';
+
+const FALLBACK_HANDOFF_TEXT =
+  'تم تحويل رسالتك إلى إدارة المنصة. سيتواصل معك أحد المسؤولين ويرد عليك في أسرع وقت ممكن، وستبقى كل محادثتك السابقة محفوظة لديهم.';
+
+function tsToMs(ts?: TimestampLike | null): number {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+}
+
+function formatTimeShort(ts?: TimestampLike | null): string {
+  const ms = tsToMs(ts);
+  if (!ms) return 'الآن';
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString('ar-EG', {hour: '2-digit', minute: '2-digit'});
+  }
+  return d.toLocaleDateString('ar-EG', {day: 'numeric', month: 'short'});
+}
+
+function statusMeta(status: SupportChatStatus): {label: string; className: string} {
+  switch (status) {
+    case 'waiting_admin':
+      return {
+        label: 'بانتظار رد الإدارة',
+        className: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+      };
+    case 'admin_active':
+      return {
+        label: 'رد الإدارة نشط',
+        className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300',
+      };
+    case 'resolved':
+      return {
+        label: 'تم الحل',
+        className: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+      };
+    case 'ai':
+    default:
+      return {
+        label: 'مساعد ذكي',
+        className: 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300',
+      };
+  }
+}
+
+export const FloatingSupportChat: React.FC = () => {
+  const {user, authReady, profile, isAdmin, isFullAdmin, activeSubjectNames, showToast} = useApp();
+  const location = useLocation();
+
+  const [isOpen, setIsOpen] = useState(false);
+
+  // Student state
+  const [studentChat, setStudentChat] = useState<SupportChat | null>(null);
+  const [studentMessages, setStudentMessages] = useState<SupportChatMessage[]>([]);
+  const [catalogSummary, setCatalogSummary] = useState('');
+  const catalogLoadedForGradeRef = useRef<number | null>(null);
+
+  // Admin state
+  const [adminChats, setAdminChats] = useState<SupportChat[]>([]);
+  const [selectedStudentUid, setSelectedStudentUid] = useState<string | null>(null);
+  const [adminMessages, setAdminMessages] = useState<SupportChatMessage[]>([]);
+  const [adminFilter, setAdminFilter] = useState<AdminFilter>('all');
+  const [adminSearch, setAdminSearch] = useState('');
+
+  // Composer state
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const isOnActiveExam = /^\/exams\/[^/]+$/.test(location.pathname);
+  const userUid = user?.uid ?? null;
+  const studentGradeId = isSupportedGrade(profile?.gradeId ?? 0) ? profile!.gradeId : 4;
+  const studentNameClean = (
+    profile?.displayName ||
+    user?.displayName ||
+    user?.email?.split('@')[0] ||
+    'طالب'
+  )
+    .trim()
+    .slice(0, 100);
+  const studentEmailClean = (user?.email || '').trim().slice(0, 160);
+
+  // Student real-time listeners (thread metadata + full message history)
+  useEffect(() => {
+    if (!authReady || !userUid || isAdmin) {
+      setStudentChat(null);
+      setStudentMessages([]);
+      return;
+    }
+
+    const unsubChat = onSnapshot(
+      doc(db, 'supportChats', userUid),
+      (snap) => {
+        if (snap.exists()) {
+          setStudentChat(snap.data() as SupportChat);
+        } else {
+          setStudentChat(null);
+        }
+      },
+      () => {},
+    );
+
+    const unsubMsgs = onSnapshot(
+      query(collection(db, 'supportChats', userUid, 'messages'), orderBy('createdAt', 'asc'), limit(150)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<SupportChatMessage, 'id'>),
+        }));
+        setStudentMessages(list);
+      },
+      () => {},
+    );
+
+    return () => {
+      unsubChat();
+      unsubMsgs();
+    };
+  }, [authReady, userUid, isAdmin]);
+
+  // Admin real-time listener for ALL conversations
+  useEffect(() => {
+    if (!authReady || !userUid || !isAdmin) {
+      setAdminChats([]);
+      setSelectedStudentUid(null);
+      setAdminMessages([]);
+      return;
+    }
+
+    const unsub = onSnapshot(
+      query(collection(db, 'supportChats'), orderBy('lastMessageAt', 'desc'), limit(100)),
+      (snap) => {
+        const list = snap.docs.map((d) => {
+          const data = d.data() as SupportChat;
+          return {...data, studentUid: data.studentUid || d.id};
+        });
+        setAdminChats(list);
+      },
+      () => {},
+    );
+
+    return unsub;
+  }, [authReady, userUid, isAdmin]);
+
+  // Admin real-time listener for the selected conversation's FULL history (including earlier AI exchanges)
+  useEffect(() => {
+    if (!authReady || !userUid || !isAdmin || !selectedStudentUid) {
+      setAdminMessages([]);
+      return;
+    }
+
+    const unsub = onSnapshot(
+      query(
+        collection(db, 'supportChats', selectedStudentUid, 'messages'),
+        orderBy('createdAt', 'asc'),
+        limit(200),
+      ),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<SupportChatMessage, 'id'>),
+        }));
+        setAdminMessages(list);
+      },
+      () => {},
+    );
+
+    return unsub;
+  }, [authReady, userUid, isAdmin, selectedStudentUid]);
+
+  // Reset student unread counter when student opens the chat panel
+  useEffect(() => {
+    if (!isOpen || isAdmin || !userUid || !user?.emailVerified) return;
+    if (!studentChat || studentChat.unreadForStudent <= 0) return;
+    void updateDoc(doc(db, 'supportChats', userUid), {
+      unreadForStudent: 0,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }, [isOpen, isAdmin, userUid, user?.emailVerified, studentChat?.unreadForStudent]);
+
+  const selectedAdminChat = useMemo(
+    () => adminChats.find((c) => c.studentUid === selectedStudentUid) || null,
+    [adminChats, selectedStudentUid],
+  );
+
+  // Reset admin unread counter when full admin opens/views a thread with unread messages
+  useEffect(() => {
+    if (!isOpen || !isAdmin || !isFullAdmin || !selectedStudentUid || !selectedAdminChat) return;
+    if (selectedAdminChat.unreadForAdmin <= 0) return;
+    void updateDoc(doc(db, 'supportChats', selectedStudentUid), {
+      unreadForAdmin: 0,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }, [isOpen, isAdmin, isFullAdmin, selectedStudentUid, selectedAdminChat?.unreadForAdmin]);
+
+  // Load bounded platform catalog summary for AI grounding when student opens chat
+  useEffect(() => {
+    if (!isOpen || isAdmin || !userUid) return;
+    if (catalogLoadedForGradeRef.current === studentGradeId) return;
+    catalogLoadedForGradeRef.current = studentGradeId;
+
+    void (async () => {
+      try {
+        const [libSnap, examSnap] = await Promise.all([
+          getDocs(
+            query(
+              collection(db, 'libraryItems'),
+              where('gradeId', '==', studentGradeId),
+              limit(20),
+            ),
+          ),
+          getDocs(
+            query(collection(db, 'exams'), where('isPublished', '==', true), limit(40)),
+          ),
+        ]);
+
+        const libLines = libSnap.docs
+          .map((d) => {
+            const item = d.data() as LibraryItem;
+            return `- [${getCategoryLabel(item.category)}] ${item.subject || ''}: ${item.title}`;
+          })
+          .slice(0, 15);
+
+        const examLines = examSnap.docs
+          .map((d) => d.data() as Exam)
+          .filter((e) => e.gradeId === studentGradeId)
+          .slice(0, 15)
+          .map((e) => `- [${getExamTypeLabel(e.examType)}] ${e.subject || ''}: ${e.title} (${e.durationMinutes} دقيقة)`);
+
+        const parts: string[] = [];
+        if (libLines.length > 0) {
+          parts.push(`ملفات المكتبة:\n${libLines.join('\n')}`);
+        }
+        if (examLines.length > 0) {
+          parts.push(`الامتحانات المنشورة:\n${examLines.join('\n')}`);
+        }
+        setCatalogSummary(parts.join('\n\n'));
+      } catch {
+        // Non-blocking: AI still has subjects & grade info
+      }
+    })();
+  }, [isOpen, isAdmin, userUid, studentGradeId]);
+
+  // Auto-scroll to latest message
+  const activeMessages = isAdmin ? adminMessages : studentMessages;
+  useEffect(() => {
+    if (!isOpen) return;
+    messagesEndRef.current?.scrollIntoView({behavior: 'smooth'});
+  }, [isOpen, activeMessages.length, sending, selectedStudentUid]);
+
+  // Compute badge count
+  const badgeCount = useMemo(() => {
+    if (!isAdmin) return studentChat?.unreadForStudent ?? 0;
+    const unreadSum = adminChats.reduce((acc, c) => acc + (c.unreadForAdmin || 0), 0);
+    if (unreadSum > 0) return unreadSum;
+    return adminChats.filter((c) => c.status === 'waiting_admin').length;
+  }, [isAdmin, studentChat?.unreadForStudent, adminChats]);
+
+  // Filtered & sorted admin conversation list
+  const filteredAdminChats = useMemo(() => {
+    const q = adminSearch.trim().toLowerCase();
+    return adminChats.filter((c) => {
+      if (adminFilter === 'waiting' && c.status !== 'waiting_admin') return false;
+      if (adminFilter === 'active' && c.status !== 'admin_active') return false;
+      if (q) {
+        const hay = `${c.studentName} ${c.studentEmail} ${c.lastMessageText} ${getGradeShort(c.gradeId)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [adminChats, adminFilter, adminSearch]);
+
+  const adminWaitingCount = useMemo(
+    () => adminChats.filter((c) => c.status === 'waiting_admin').length,
+    [adminChats],
+  );
+
+  // Append a message helper
+  const appendMessage = useCallback(
+    async (
+      chatUid: string,
+      sender: SupportChatMessageSender,
+      senderName: string,
+      text: string,
+    ) => {
+      const msgRef = doc(collection(db, 'supportChats', chatUid, 'messages'));
+      await setDoc(msgRef, {
+        sender,
+        senderName: senderName.trim().slice(0, 100) || 'مستخدم',
+        text: text.trim().slice(0, 2000),
+        createdAt: serverTimestamp(),
+      });
+    },
+    [],
+  );
+
+  // Student explicit handoff to administration
+  const handleRequestAdminHandoff = useCallback(async () => {
+    if (!user || isAdmin || sending) return;
+    if (!user.emailVerified) {
+      showToast('يرجى توثيق بريدك الإلكتروني أولًا لإرسال رسالة.', 'error');
+      return;
+    }
+    const currentStatus = studentChat?.status;
+    if (currentStatus === 'waiting_admin' || currentStatus === 'admin_active') return;
+
+    setSending(true);
+    try {
+      const chatRef = doc(db, 'supportChats', user.uid);
+      if (!studentChat) {
+        await setDoc(chatRef, {
+          studentUid: user.uid,
+          studentName: studentNameClean,
+          studentEmail: studentEmailClean,
+          gradeId: studentGradeId,
+          status: 'waiting_admin',
+          lastMessageText: FALLBACK_HANDOFF_TEXT.slice(0, 300),
+          lastMessageSender: 'system',
+          lastMessageAt: serverTimestamp(),
+          unreadForAdmin: 1,
+          unreadForStudent: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await appendMessage(user.uid, 'system', 'إشعار النظام', FALLBACK_HANDOFF_TEXT);
+      await updateDoc(chatRef, {
+        studentName: studentNameClean,
+        studentEmail: studentEmailClean,
+        gradeId: studentGradeId,
+        status: 'waiting_admin',
+        lastMessageText: FALLBACK_HANDOFF_TEXT.slice(0, 300),
+        lastMessageSender: 'system',
+        lastMessageAt: serverTimestamp(),
+        unreadForAdmin: Math.min(10000, (studentChat?.unreadForAdmin || 0) + 1),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      showToast('تعذر تحويل المحادثة حاليًا. حاول مرة أخرى.', 'error');
+    } finally {
+      setSending(false);
+    }
+  }, [
+    user,
+    isAdmin,
+    sending,
+    studentChat,
+    studentNameClean,
+    studentEmailClean,
+    studentGradeId,
+    appendMessage,
+    showToast,
+  ]);
+
+  // Student send message
+  const handleStudentSend = useCallback(async () => {
+    const cleanText = draft.trim().slice(0, 1200);
+    if (!cleanText || !user || sending) return;
+    if (!user.emailVerified) {
+      showToast('يرجى توثيق بريدك الإلكتروني أولًا لإرسال رسالة.', 'error');
+      return;
+    }
+
+    setSending(true);
+    setDraft('');
+    const chatRef = doc(db, 'supportChats', user.uid);
+    const prevStatus: SupportChatStatus = studentChat?.status || 'ai';
+    const isHandedOff = prevStatus === 'waiting_admin' || prevStatus === 'admin_active';
+    const prevUnreadAdmin = studentChat?.unreadForAdmin || 0;
+
+    try {
+      if (!studentChat) {
+        await setDoc(chatRef, {
+          studentUid: user.uid,
+          studentName: studentNameClean,
+          studentEmail: studentEmailClean,
+          gradeId: studentGradeId,
+          status: 'ai',
+          lastMessageText: cleanText.slice(0, 300),
+          lastMessageSender: 'student',
+          lastMessageAt: serverTimestamp(),
+          unreadForAdmin: 0,
+          unreadForStudent: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // 1. Permanently store the student's message
+      await appendMessage(user.uid, 'student', studentNameClean, cleanText);
+
+      // 2. If handed off to admin already, DO NOT call AI — route straight to admin
+      if (isHandedOff) {
+        await updateDoc(chatRef, {
+          studentName: studentNameClean,
+          studentEmail: studentEmailClean,
+          gradeId: studentGradeId,
+          lastMessageText: cleanText.slice(0, 300),
+          lastMessageSender: 'student',
+          lastMessageAt: serverTimestamp(),
+          unreadForAdmin: Math.min(10000, prevUnreadAdmin + 1),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+
+      // Update preview immediately while AI processes
+      await updateDoc(chatRef, {
+        studentName: studentNameClean,
+        studentEmail: studentEmailClean,
+        gradeId: studentGradeId,
+        status: 'ai',
+        lastMessageText: cleanText.slice(0, 300),
+        lastMessageSender: 'student',
+        lastMessageAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // 3. Call server-side platform-scoped AI assistant
+      const historyPayload = studentMessages.slice(-8).map((m) => ({
+        sender: m.sender,
+        text: m.text.slice(0, 350),
+      }));
+
+      let mode: 'ai' | 'handoff' = 'handoff';
+      let replyText = FALLBACK_HANDOFF_TEXT;
+
+      try {
+        const res = await authedFetch('/api/chat-assistant', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            message: cleanText,
+            gradeName: getGradeName(studentGradeId),
+            subjects: activeSubjectNames,
+            history: historyPayload,
+            catalogSummary,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          mode?: string;
+          reply?: string;
+          error?: string;
+        };
+        if (res.ok && data.ok) {
+          mode = data.mode === 'ai' ? 'ai' : 'handoff';
+          replyText = String(data.reply || FALLBACK_HANDOFF_TEXT).trim().slice(0, 1500);
+        } else if (data.error) {
+          replyText = `${data.error} ${FALLBACK_HANDOFF_TEXT}`;
+        }
+      } catch {
+        mode = 'handoff';
+        replyText = FALLBACK_HANDOFF_TEXT;
+      }
+
+      if (mode === 'ai') {
+        await appendMessage(user.uid, 'ai', 'مساعد المنصة الذكي', replyText);
+        await updateDoc(chatRef, {
+          status: 'ai',
+          lastMessageText: replyText.slice(0, 300),
+          lastMessageSender: 'ai',
+          lastMessageAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await appendMessage(user.uid, 'system', 'إشعار النظام', replyText);
+        await updateDoc(chatRef, {
+          status: 'waiting_admin',
+          lastMessageText: replyText.slice(0, 300),
+          lastMessageSender: 'system',
+          lastMessageAt: serverTimestamp(),
+          unreadForAdmin: Math.min(10000, prevUnreadAdmin + 1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      showToast('تعذر إرسال الرسالة. تأكد من الاتصال بالإنترنت.', 'error');
+    } finally {
+      setSending(false);
+    }
+  }, [
+    draft,
+    user,
+    sending,
+    studentChat,
+    studentNameClean,
+    studentEmailClean,
+    studentGradeId,
+    studentMessages,
+    activeSubjectNames,
+    catalogSummary,
+    appendMessage,
+    showToast,
+  ]);
+
+  // Admin send reply
+  const handleAdminSend = useCallback(async () => {
+    const cleanText = draft.trim().slice(0, 1800);
+    if (!cleanText || !user || !isFullAdmin || !selectedStudentUid || sending) return;
+
+    setSending(true);
+    setDraft('');
+    const adminName = (user.displayName || 'إدارة المنصة').trim().slice(0, 100);
+    const prevUnreadStudent = selectedAdminChat?.unreadForStudent || 0;
+
+    try {
+      await appendMessage(selectedStudentUid, 'admin', adminName, cleanText);
+      await updateDoc(doc(db, 'supportChats', selectedStudentUid), {
+        status: 'admin_active',
+        lastMessageText: cleanText.slice(0, 300),
+        lastMessageSender: 'admin',
+        lastMessageAt: serverTimestamp(),
+        unreadForAdmin: 0,
+        unreadForStudent: Math.min(10000, prevUnreadStudent + 1),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      showToast('تعذر إرسال الرد. تأكد من صلاحيات الإدارة.', 'error');
+    } finally {
+      setSending(false);
+    }
+  }, [draft, user, isFullAdmin, selectedStudentUid, selectedAdminChat?.unreadForStudent, sending, appendMessage, showToast]);
+
+  // Admin resolve & re-enable AI assistant for student
+  const handleAdminResolve = useCallback(async () => {
+    if (!user || !isFullAdmin || !selectedStudentUid || !selectedAdminChat || resolving) return;
+    setResolving(true);
+    const resolveNotice =
+      'تم حل استفسارك بواسطة الإدارة، ويمكنك الآن سؤال مساعد المنصة الذكي مجددًا في أي وقت.';
+    try {
+      await appendMessage(selectedStudentUid, 'system', 'إدارة المنصة', resolveNotice);
+      await updateDoc(doc(db, 'supportChats', selectedStudentUid), {
+        status: 'resolved',
+        lastMessageText: resolveNotice.slice(0, 300),
+        lastMessageSender: 'system',
+        lastMessageAt: serverTimestamp(),
+        unreadForAdmin: 0,
+        unreadForStudent: Math.min(10000, (selectedAdminChat.unreadForStudent || 0) + 1),
+        updatedAt: serverTimestamp(),
+      });
+      showToast('تم إنهاء الطلب وإعادة تفعيل المساعد الذكي للطالب', 'success');
+    } catch {
+      showToast('تعذر تحديث حالة المحادثة.', 'error');
+    } finally {
+      setResolving(false);
+    }
+  }, [user, isFullAdmin, selectedStudentUid, selectedAdminChat, resolving, appendMessage, showToast]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (isAdmin) void handleAdminSend();
+      else void handleStudentSend();
+    }
+  };
+
+  // Never render for logged-out guests or during an active timed exam
+  if (!authReady || !user || isOnActiveExam) {
+    return null;
+  }
+
+  // Locate where admin first joined so admin clearly sees the preserved student↔AI history above it
+  const firstAdminMsgIndex = isAdmin ? adminMessages.findIndex((m) => m.sender === 'admin') : -1;
+
+  const renderMessageBubble = (msg: SupportChatMessage, idx: number, perspective: 'student' | 'admin') => {
+    const showHandoffDivider =
+      perspective === 'admin' && idx === firstAdminMsgIndex && firstAdminMsgIndex > 0;
+
+    let bubbleContent: React.ReactNode;
+    if (msg.sender === 'system') {
+      bubbleContent = (
+        <div className="my-2 flex justify-center">
+          <div className="max-w-[92%] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs leading-relaxed text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200">
+            <p className="whitespace-pre-wrap">{msg.text}</p>
+            <span className="mt-1 block text-[10px] opacity-70">{formatTimeShort(msg.createdAt)}</span>
+          </div>
+        </div>
+      );
+    } else {
+      const isMine =
+        (perspective === 'student' && msg.sender === 'student') ||
+        (perspective === 'admin' && msg.sender === 'admin');
+
+      if (msg.sender === 'student') {
+        bubbleContent = (
+          <div className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}>
+            <div
+              className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed shadow-xs ${
+                isMine
+                  ? 'rounded-tr-sm bg-[#0B57D0] text-white'
+                  : 'rounded-tl-sm border border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
+              }`}
+            >
+              {!isMine && (
+                <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+                  <UserRound className="h-3 w-3" />
+                  <span>{msg.senderName}</span>
+                </div>
+              )}
+              <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+              <span
+                className={`mt-1 block text-[10px] ${
+                  isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+                }`}
+              >
+                {formatTimeShort(msg.createdAt)}
+              </span>
+            </div>
+          </div>
+        );
+      } else if (msg.sender === 'ai') {
+        bubbleContent = (
+          <div className="flex justify-end">
+            <div className="max-w-[85%] rounded-2xl rounded-tl-sm border border-blue-200/80 bg-blue-50/70 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 dark:border-blue-800/60 dark:bg-blue-950/35 dark:text-slate-100">
+              <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-[#0B57D0] dark:text-blue-400">
+                <Sparkles className="h-3 w-3" />
+                <span>مساعد المنصة الذكي (AI)</span>
+              </div>
+              <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+              <span className="mt-1 block text-[10px] text-slate-500 dark:text-slate-400">
+                {formatTimeShort(msg.createdAt)}
+              </span>
+            </div>
+          </div>
+        );
+      } else {
+        // admin
+        bubbleContent = (
+          <div className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}>
+            <div
+              className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed shadow-xs ${
+                isMine
+                  ? 'rounded-tr-sm bg-emerald-700 text-white'
+                  : 'rounded-tl-sm border border-emerald-200 bg-emerald-50 text-slate-900 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-slate-100'
+              }`}
+            >
+              <div
+                className={`mb-1 flex items-center gap-1 text-[11px] font-semibold ${
+                  isMine ? 'text-emerald-100' : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span>{isMine ? 'إدارة المنصة (أنت)' : msg.senderName || 'إدارة المنصة'}</span>
+              </div>
+              <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+              <span
+                className={`mt-1 block text-[10px] ${
+                  isMine ? 'text-emerald-100' : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {formatTimeShort(msg.createdAt)}
+              </span>
+            </div>
+          </div>
+        );
+      }
+    }
+
+    return (
+      <React.Fragment key={msg.id}>
+        {showHandoffDivider && (
+          <div className="my-3 flex items-center gap-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+            <span className="h-px flex-1 bg-emerald-200 dark:bg-emerald-900" />
+            <span>بداية رد الإدارة (المحادثة السابقة مع AI محفوظة أعلاه)</span>
+            <span className="h-px flex-1 bg-emerald-200 dark:bg-emerald-900" />
+          </div>
+        )}
+        {bubbleContent}
+      </React.Fragment>
+    );
+  };
+
+  return (
+    <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-3" dir="rtl">
+      {isOpen && (
+        <div
+          className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 ${
+            isAdmin
+              ? 'h-[580px] max-h-[82vh] w-[calc(100vw-2.5rem)] sm:w-[760px]'
+              : 'h-[540px] max-h-[80vh] w-[calc(100vw-2.5rem)] sm:w-[400px]'
+          }`}
+        >
+          {/* Header */}
+          <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-[#0B57D0] px-4 py-3 text-white dark:border-slate-800">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15">
+                {isAdmin ? <Headphones className="h-5 w-5" /> : <Sparkles className="h-5 w-5" />}
+              </div>
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-bold">
+                  {isAdmin ? 'مركز محادثات الطلاب والإدارة' : 'مساعد منصة المذاكرة'}
+                </h2>
+                <p className="truncate text-[11px] text-blue-100">
+                  {isAdmin
+                    ? `${adminChats.length} محادثة محفوظة${adminWaitingCount > 0 ? ` • ${adminWaitingCount} بانتظار الرد` : ''}`
+                    : studentChat?.status === 'waiting_admin'
+                      ? 'بانتظار رد الإدارة — محادثتك محفوظة'
+                      : studentChat?.status === 'admin_active'
+                        ? 'محادثة مباشرة مع إدارة المنصة'
+                        : 'إجابة فورية حول المنصة ومحتوياتها فقط'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsOpen(false)}
+              className="rounded-lg p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
+              aria-label="إغلاق المحادثة"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          {/* Body: Admin split inbox OR Student single thread */}
+          {isAdmin ? (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {/* Conversations list pane */}
+              <aside
+                className={`flex flex-col border-l border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60 ${
+                  selectedStudentUid ? 'hidden sm:flex sm:w-[275px] sm:shrink-0' : 'flex w-full sm:w-[275px] sm:shrink-0'
+                }`}
+              >
+                <div className="border-b border-slate-200 p-2.5 dark:border-slate-800">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={adminSearch}
+                      onChange={(e) => setAdminSearch(e.target.value)}
+                      placeholder="ابحث باسم الطالب أو نص الرسالة..."
+                      className="w-full rounded-lg border border-slate-200 bg-white py-2 pr-8 pl-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div className="mt-2 grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        {id: 'all', label: 'الكل'},
+                        {id: 'waiting', label: `انتظار (${adminWaitingCount})`},
+                        {id: 'active', label: 'نشطة'},
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setAdminFilter(tab.id)}
+                        className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition ${
+                          adminFilter === tab.id
+                            ? 'bg-[#0B57D0] text-white'
+                            : 'bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800">
+                  {filteredAdminChats.length === 0 ? (
+                    <div className="flex h-full flex-col items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                      <MessageCircle className="mb-2 h-7 w-7 opacity-40" />
+                      <p>لا توجد محادثات مطابقة حاليًا</p>
+                    </div>
+                  ) : (
+                    filteredAdminChats.map((chat) => {
+                      const active = chat.studentUid === selectedStudentUid;
+                      const meta = statusMeta(chat.status);
+                      return (
+                        <button
+                          key={chat.studentUid}
+                          type="button"
+                          onClick={() => setSelectedStudentUid(chat.studentUid)}
+                          className={`w-full px-3 py-2.5 text-right transition ${
+                            active
+                              ? 'bg-blue-50/90 dark:bg-blue-950/40'
+                              : 'hover:bg-white dark:hover:bg-slate-900'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                                  {chat.studentName}
+                                </span>
+                                <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
+                                  {getGradeShort(chat.gradeId)}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="shrink-0 text-[10px] text-slate-400">
+                              {formatTimeShort(chat.lastMessageAt)}
+                            </span>
+                          </div>
+                          <p className="mt-1 truncate text-[11px] text-slate-600 dark:text-slate-400">
+                            {chat.lastMessageText || '—'}
+                          </p>
+                          <div className="mt-1.5 flex items-center justify-between gap-2">
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${meta.className}`}>
+                              {meta.label}
+                            </span>
+                            {chat.unreadForAdmin > 0 && (
+                              <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                                {chat.unreadForAdmin > 99 ? '99+' : chat.unreadForAdmin}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </aside>
+
+              {/* Selected thread pane */}
+              <section
+                className={`min-w-0 flex-1 flex-col bg-slate-50/40 dark:bg-slate-900 ${
+                  selectedStudentUid ? 'flex' : 'hidden sm:flex'
+                }`}
+              >
+                {!selectedAdminChat ? (
+                  <div className="flex h-full flex-col items-center justify-center px-6 text-center text-slate-500 dark:text-slate-400">
+                    <MessageCircle className="mb-3 h-10 w-10 opacity-30" />
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                      اختر محادثة من القائمة لعرضها
+                    </p>
+                    <p className="mt-1 text-xs">
+                      ستظهر لك كل الرسائل السابقة كاملة بما في ذلك المحادثة بين الطالب والمساعد الذكي قبل ردك.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Thread sub-header */}
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStudentUid(null)}
+                          className="rounded-md p-1 text-slate-600 hover:bg-slate-100 sm:hidden dark:text-slate-300 dark:hover:bg-slate-800"
+                          aria-label="العودة للقائمة"
+                        >
+                          <ArrowRight className="h-4 w-4" />
+                        </button>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                              {selectedAdminChat.studentName}
+                            </p>
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${statusMeta(selectedAdminChat.status).className}`}
+                            >
+                              {statusMeta(selectedAdminChat.status).label}
+                            </span>
+                          </div>
+                          <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                            {getGradeName(selectedAdminChat.gradeId)}
+                            {selectedAdminChat.studentEmail ? ` • ${selectedAdminChat.studentEmail}` : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      {isFullAdmin && selectedAdminChat.status !== 'resolved' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleAdminResolve()}
+                          disabled={resolving}
+                          className="flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+                        >
+                          {resolving ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>إنهاء وتفعيل AI</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Messages */}
+                    <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
+                      {adminMessages.length === 0 ? (
+                        <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                          لا توجد رسائل بعد في هذه المحادثة.
+                        </div>
+                      ) : (
+                        adminMessages.map((m, idx) => renderMessageBubble(m, idx, 'admin'))
+                      )}
+                      <div ref={messagesEndRef} />
+                    </div>
+
+                    {/* Admin Composer */}
+                    {isFullAdmin ? (
+                      <div className="border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+                        <div className="flex items-end gap-2">
+                          <textarea
+                            rows={1}
+                            value={draft}
+                            onChange={(e) => setDraft(e.target.value)}
+                            onKeyDown={handleKeyDown}
+                            placeholder="اكتب رد الإدارة للطالب..."
+                            className="max-h-24 min-h-[38px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleAdminSend()}
+                            disabled={sending || !draft.trim()}
+                            className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white transition hover:bg-emerald-800 disabled:opacity-50"
+                            aria-label="إرسال الرد"
+                          >
+                            {sending ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Send className="h-4 w-4 rotate-180" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="border-t border-slate-200 bg-slate-50 px-3 py-2 text-center text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                        حسابك بصلاحية عرض فقط — يمكنك قراءة كامل المحادثات بدون إرسال ردود.
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
+            </div>
+          ) : (
+            /* Student Single Thread */
+            <div className="flex min-h-0 flex-1 flex-col">
+              {/* Quick escalation banner */}
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
+                {studentChat?.status === 'waiting_admin' ? (
+                  <span className="flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-300">
+                    <Clock className="h-3.5 w-3.5" />
+                    تم إبلاغ الإدارة، سيردون عليك في أسرع وقت
+                  </span>
+                ) : studentChat?.status === 'admin_active' ? (
+                  <span className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    أنت تتحدث الآن مع إدارة المنصة مباشرة
+                  </span>
+                ) : (
+                  <>
+                    <span className="truncate text-slate-600 dark:text-slate-400">
+                      أسئلة المنصة ومحتوياتها فقط
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestAdminHandoff()}
+                      disabled={sending}
+                      className="shrink-0 font-semibold text-[#0B57D0] hover:underline disabled:opacity-50 dark:text-blue-400"
+                    >
+                      تحدث مع الإدارة
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* Messages area */}
+              <div className="flex-1 space-y-2.5 overflow-y-auto bg-slate-50/40 px-3.5 py-3 dark:bg-slate-900">
+                {studentMessages.length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+                    <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-[#0B57D0] dark:bg-blue-950 dark:text-blue-400">
+                      <Sparkles className="h-6 w-6" />
+                    </div>
+                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      أهلًا بك يا {studentNameClean.split(' ')[0]}!
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                      اسألني عن أي شيء يخص منصة المذاكرة أو الكتب والملازم والامتحانات المتاحة لصفك. وإذا كان سؤالك خارج المنصة أو تريد التحدث مع الإدارة سأحوّل رسالتك لهم فورًا مع حفظ المحادثة.
+                    </p>
+                    <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+                      {['ما المواد المتاحة؟', 'كيف أحل الامتحان؟', 'أريد التحدث مع الإدارة'].map((suggestion) => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          onClick={() => setDraft(suggestion)}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-[#0B57D0] hover:text-[#0B57D0] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          {suggestion}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  studentMessages.map((m, idx) => renderMessageBubble(m, idx, 'student'))
+                )}
+                {sending &&
+                  studentChat?.status !== 'waiting_admin' &&
+                  studentChat?.status !== 'admin_active' && (
+                    <div className="flex justify-end">
+                      <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-blue-200/80 bg-blue-50/70 px-3.5 py-2 text-xs text-slate-600 dark:border-blue-800/60 dark:bg-blue-950/35 dark:text-slate-300">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0B57D0]" />
+                        <span>جاري الرد...</span>
+                      </div>
+                    </div>
+                  )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Student Composer */}
+              <div className="border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex items-end gap-2">
+                  <textarea
+                    rows={1}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    placeholder={
+                      studentChat?.status === 'waiting_admin' || studentChat?.status === 'admin_active'
+                        ? 'اكتب متابعتك لإدارة المنصة...'
+                        : 'اكتب سؤالك عن المنصة أو محتوياتها...'
+                    }
+                    className="max-h-24 min-h-[38px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleStudentSend()}
+                    disabled={sending || !draft.trim()}
+                    className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl bg-[#0B57D0] text-white transition hover:bg-[#0846ab] disabled:opacity-50"
+                    aria-label="إرسال الرسالة"
+                  >
+                    {sending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4 rotate-180" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Floating Launcher Button */}
+      <button
+        type="button"
+        onClick={() => setIsOpen((prev) => !prev)}
+        className="relative flex h-14 w-14 items-center justify-center rounded-full bg-[#0B57D0] text-white shadow-xl transition hover:scale-105 hover:bg-[#0846ab] active:scale-95"
+        aria-label={isOpen ? 'إغلاق المحادثة' : isAdmin ? 'فتح محادثات الطلاب' : 'فتح مساعد المنصة'}
+      >
+        {isOpen ? <X className="h-6 w-6" /> : <MessageCircle className="h-6 w-6" />}
+        {!isOpen && badgeCount > 0 && (
+          <span className="absolute -top-1 -left-1 flex h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-red-600 px-1 text-[11px] font-bold text-white dark:border-slate-950">
+            {badgeCount > 99 ? '99+' : badgeCount}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+};

@@ -1,0 +1,434 @@
+import React, {useEffect, useMemo, useState} from 'react';
+import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
+import {Bookmark, BookmarkCheck, Check, FileText, FolderOpen, Search} from 'lucide-react';
+import {collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
+import {db, makeSafeId} from '../lib/firebase';
+import {useApp} from '../contexts/AppContext';
+import {
+  getCategoryLabel,
+  getGradeName,
+  GRADES,
+  isSupportedGrade,
+  LIBRARY_CATEGORIES,
+  type LibraryCategory,
+  type LibraryItem,
+} from '../types';
+import {naturalCompareAr, normalizeArabicSearch} from '../utils/arabic';
+import {useSEO} from '../utils/seo';
+import {getBookmarks, setRecentFile, toggleBookmark} from '../utils/storage';
+import {ProtectedPdfModal} from '../components/ProtectedPdfModal';
+import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
+
+export const LibraryPage: React.FC = () => {
+  const {category} = useParams<{category?: string}>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const {
+    user,
+    authReady,
+    profile,
+    isAdmin,
+    selectedGradeId,
+    setSelectedGradeId,
+    activeSubjectNames,
+    selectedSubject,
+    setSelectedSubject,
+    showToast,
+  } = useApp();
+
+  const subjectParam = searchParams.get('subject');
+  const activeSubject = subjectParam || selectedSubject || 'all';
+
+  useEffect(() => {
+    if (subjectParam && subjectParam !== selectedSubject) {
+      setSelectedSubject(subjectParam);
+    }
+  }, [subjectParam, selectedSubject, setSelectedSubject]);
+
+  const handleSelectSubject = (sub: string) => {
+    setSelectedSubject(sub);
+    const next = new URLSearchParams(searchParams);
+    if (sub === 'all') next.delete('subject');
+    else next.set('subject', sub);
+    setSearchParams(next, {replace: true});
+  };
+
+  const navigateCategory = (catPath: string) => {
+    const qs = activeSubject !== 'all' ? `?subject=${encodeURIComponent(activeSubject)}` : '';
+    navigate(`${catPath}${qs}`);
+  };
+
+  const studentGradeId = !isAdmin && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
+
+  const activeCategory: LibraryCategory | 'all' = LIBRARY_CATEGORIES.some((c) => c.id === category)
+    ? (category as LibraryCategory)
+    : 'all';
+
+  const [items, setItems] = useState<LibraryItem[]>([]);
+  const [viewedIds, setViewedIds] = useState<Set<string>>(new Set());
+  const [allBookmarks, setAllBookmarks] = useState(() => getBookmarks());
+  const [searchText, setSearchText] = useState('');
+  const [showBookmarksOnly, setShowBookmarksOnly] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
+  const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
+
+  const bookmarks = useMemo(() => {
+    if (studentGradeId !== null) return allBookmarks.filter((b) => b.gradeId === studentGradeId);
+    return allBookmarks;
+  }, [allBookmarks, studentGradeId]);
+
+  useSEO({
+    title: activeCategory === 'all' ? 'المكتبة الدراسية' : getCategoryLabel(activeCategory),
+    description: 'تصفح الكتب المدرسية والكتب الخارجية والملازم والملخصات المرتّبة حسب الصف الدراسي مع بحث عربي ذكي وعارض محمي.',
+    path: activeCategory === 'all' ? '/library' : `/library/${activeCategory}`,
+    schema: {
+      '@context': 'https://schema.org',
+      '@type': 'CollectionPage',
+      name: activeCategory === 'all' ? 'المكتبة الدراسية — منصة المذاكرة' : getCategoryLabel(activeCategory),
+      inLanguage: 'ar',
+    },
+  });
+
+  useEffect(() => {
+    if (studentGradeId !== null) {
+      setGradeFilter(studentGradeId);
+    }
+  }, [studentGradeId]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    setLoading(true);
+    const q =
+      studentGradeId !== null
+        ? query(collection(db, 'libraryItems'), where('gradeId', '==', studentGradeId), limit(200))
+        : query(collection(db, 'libraryItems'), limit(200));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)}));
+        setItems(list);
+        setLoading(false);
+      },
+      () => {
+        setItems([]);
+        setLoading(false);
+      },
+    );
+    return unsub;
+  }, [authReady, studentGradeId]);
+
+  const userUid = user?.uid ?? null;
+  useEffect(() => {
+    if (!userUid) {
+      setViewedIds(new Set());
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'fileViews'), where('uid', '==', userUid), limit(200)),
+      (snap) => {
+        setViewedIds(new Set(snap.docs.map((d) => String(d.data().itemId))));
+      },
+      () => {
+        // ignore
+      },
+    );
+    return unsub;
+  }, [userUid]);
+
+  const bookmarkSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
+
+  const filtered = useMemo(() => {
+    const q = normalizeArabicSearch(searchText);
+    return items
+      .filter((it) => {
+        if (activeCategory !== 'all' && it.category !== activeCategory) return false;
+        if (activeSubject !== 'all' && !matchesSubjectName(it.subject, activeSubject)) return false;
+        if (studentGradeId !== null && it.gradeId !== studentGradeId) return false;
+        if (studentGradeId === null && gradeFilter !== 'all' && it.gradeId !== gradeFilter) return false;
+        if (showBookmarksOnly && !bookmarkSet.has(it.id)) return false;
+        if (q) {
+          const hay = normalizeArabicSearch(`${it.title} ${it.folder} ${it.subject} ${it.description || ''}`);
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const fCmp = naturalCompareAr(a.folder, b.folder);
+        if (fCmp !== 0) return fCmp;
+        if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
+        return naturalCompareAr(a.title, b.title);
+      });
+  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, searchText, showBookmarksOnly, bookmarkSet]);
+
+  // Group filtered items by folder
+  const grouped = useMemo(() => {
+    const map = new Map<string, LibraryItem[]>();
+    for (const it of filtered) {
+      const key = it.folder || 'ملفات عامة';
+      const arr = map.get(key) ?? [];
+      arr.push(it);
+      map.set(key, arr);
+    }
+    return Array.from(map.entries());
+  }, [filtered]);
+
+  const openFile = async (item: LibraryItem) => {
+    setActiveItem(item);
+    setRecentFile({
+      id: item.id,
+      title: item.title,
+      category: item.category,
+      gradeId: item.gradeId,
+    });
+    if (user?.emailVerified) {
+      setViewedIds((prev) => new Set(prev).add(item.id));
+      try {
+        const viewId = makeSafeId(`${user.uid}_${item.id}`);
+        await setDoc(doc(db, 'fileViews', viewId), {
+          uid: user.uid,
+          itemId: item.id,
+          itemTitle: item.title.slice(0, 180),
+          category: item.category,
+          gradeId: item.gradeId,
+          viewedAt: serverTimestamp(),
+        });
+      } catch {
+        // non-blocking view marker
+      }
+    }
+  };
+
+  const handleToggleBookmark = (item: LibraryItem) => {
+    const next = toggleBookmark({
+      id: item.id,
+      title: item.title,
+      category: item.category,
+      gradeId: item.gradeId,
+      subject: item.subject,
+    });
+    setAllBookmarks(next);
+    showToast(next.some((b) => b.id === item.id) ? 'تم حفظ الملف في المفضلة المحلية' : 'تمت إزالة الملف من المفضلة', 'info');
+  };
+
+  return (
+    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      <div className="space-y-2">
+        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">
+          المكتبة الدراسية{activeSubject !== 'all' ? ` — ${activeSubject}` : ''}
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          الكتب والملازم والملخصات مرتّبة طبيعيًا حسب المادة والمجلدات والصف الدراسي. لا تُحمَّل الملفات إلا عند فتحها لتوفير الإنترنت.
+        </p>
+      </div>
+
+      {/* Subject Separation Bar */}
+      <SubjectBar
+        subjects={activeSubjectNames}
+        selectedSubject={activeSubject}
+        onSelect={handleSelectSubject}
+        label="اختر المادة الدراسية:"
+      />
+
+      {/* Category Filter Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg">
+          <button
+            onClick={() => navigateCategory('/library')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeCategory === 'all'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            الكل
+          </button>
+          {LIBRARY_CATEGORIES.map((cat) => (
+            <button
+              key={cat.id}
+              onClick={() => navigateCategory(`/library/${cat.id}`)}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeCategory === cat.id
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {studentGradeId !== null ? (
+            <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+              محتوى {getGradeName(studentGradeId)}
+            </span>
+          ) : (
+            <select
+              value={gradeFilter}
+              onChange={(e) => {
+                const v = e.target.value === 'all' ? 'all' : Number(e.target.value);
+                setGradeFilter(v);
+                if (typeof v === 'number') setSelectedGradeId(v);
+              }}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+            >
+              <option value="all">كل الصفوف ({selectedGradeId ? 'الافتراضي الكل' : ''})</option>
+              {GRADES.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            onClick={() => setShowBookmarksOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              showBookmarksOnly
+                ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-400'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Bookmark className="w-3.5 h-3.5" />
+            المحفوظة ({bookmarks.length})
+          </button>
+        </div>
+      </div>
+
+      {/* Arabic Smart Search */}
+      <div className="relative max-w-xl">
+        <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="search"
+          value={searchText}
+          onChange={(e) => setSearchText(e.target.value)}
+          placeholder="ابحث باسم الملف أو المادة أو المجلد (مثل: نحو، فيزياء، درس 2)..."
+          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
+        />
+      </div>
+
+      {/* Listing */}
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {Array.from({length: 6}).map((_, i) => (
+            <div key={i} className="h-32 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+          ))}
+        </div>
+      ) : grouped.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-3">
+          <FileText className="w-8 h-8 text-slate-400 mx-auto" />
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">لا توجد ملفات مطابقة حاليًا</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {studentGradeId !== null
+              ? `لا توجد ملفات منشورة حاليًا لـ ${getGradeName(studentGradeId)} في هذا القسم أو البحث.`
+              : 'جرّب تغيير الصف الدراسي أو إزالة كلمات البحث. يمكن للإدارة رفع ملفات جديدة أو تحميل محتوى تجريبي من لوحة الإدارة.'}
+          </p>
+          <div className="flex flex-wrap justify-center gap-2">
+            {activeSubject !== 'all' && (
+              <button
+                onClick={() => handleSelectSubject('all')}
+                className="mt-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                عرض كل المواد
+              </button>
+            )}
+            {studentGradeId === null && gradeFilter !== 'all' && (
+              <button
+                onClick={() => setGradeFilter('all')}
+                className="mt-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                عرض كل الصفوف الدراسية
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-8">
+          {grouped.map(([folderName, folderItems]) => (
+            <section key={folderName} className="space-y-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200">
+                <FolderOpen className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
+                <span>{folderName}</span>
+                <span className="text-xs font-normal text-slate-500 tabular-nums">· {folderItems.length} ملف</span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {folderItems.map((item) => {
+                  const isViewed = viewedIds.has(item.id);
+                  const isSaved = bookmarkSet.has(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4 hover:border-[#0B57D0] transition-colors"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <span>
+                            {getCategoryLabel(item.category)} · {item.subject}
+                          </span>
+                          {isViewed && (
+                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                              <Check className="w-3.5 h-3.5" />
+                              شُوهد
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          onClick={() => void openFile(item)}
+                          className="text-right text-base font-bold text-slate-900 dark:text-white hover:text-[#0B57D0] dark:hover:text-blue-400 transition-colors cursor-pointer leading-snug"
+                        >
+                          {item.title}
+                        </button>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {getGradeName(item.gradeId)} · {item.pagesCount} صفحة{item.fileSizeMb ? ` · ${item.fileSizeMb} MB` : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                        <button
+                          onClick={() => void openFile(item)}
+                          className="rounded-lg bg-[#0B57D0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer"
+                        >
+                          فتح الملف
+                        </button>
+                        <button
+                          onClick={() => handleToggleBookmark(item)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] cursor-pointer px-2 py-1"
+                          aria-label="حفظ في المفضلة"
+                        >
+                          {isSaved ? <BookmarkCheck className="w-4 h-4 text-[#0B57D0]" /> : <Bookmark className="w-4 h-4" />}
+                          {isSaved ? 'محفوظ' : 'حفظ'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      {/* Helpful footer link to exams */}
+      <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between border-t border-slate-200 dark:border-slate-800 pt-5">
+        <span>جاهز تختبر نفسك؟</span>
+        <Link
+          to={activeSubject !== 'all' ? `/exams?subject=${encodeURIComponent(activeSubject)}` : '/exams'}
+          className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
+        >
+          الانتقال إلى الامتحانات الإلكترونية
+        </Link>
+      </div>
+
+      {activeItem && (
+        <ProtectedPdfModal
+          item={activeItem}
+          isBookmarked={bookmarkSet.has(activeItem.id)}
+          onToggleBookmark={() => handleToggleBookmark(activeItem)}
+          onClose={() => setActiveItem(null)}
+        />
+      )}
+    </main>
+  );
+};

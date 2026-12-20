@@ -1,0 +1,193 @@
+import React, {useEffect, useState} from 'react';
+import {Bookmark, BookmarkCheck, Download, ExternalLink, FileText, Loader2, Lock, X} from 'lucide-react';
+import {getCategoryLabel, getGradeName, type LibraryItem} from '../types';
+import {useApp} from '../contexts/AppContext';
+import {detectViewerType, getGoogleDriveEmbedUrl} from '../utils/fileStorage';
+
+interface Props {
+  item: LibraryItem;
+  isBookmarked: boolean;
+  onToggleBookmark: () => void;
+  onClose: () => void;
+}
+
+export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggleBookmark, onClose}) => {
+  const {profile, user, isAdmin, settings} = useApp();
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+  const viewerType = detectViewerType(item.fileUrl);
+  const gdriveEmbedUrl = viewerType === 'gdrive' ? getGoogleDriveEmbedUrl(item.fileUrl) : null;
+  const isProtected = settings.pdfProtection && !isAdmin;
+  const watermarkText = isAdmin
+    ? `${user?.displayName || 'إدارة المنصة'} · معاينة إدارية`
+    : `${profile?.displayName || user?.displayName || 'طالب'} · ${profile?.phone || user?.email || ''}`;
+
+  useEffect(() => {
+    setIframeLoaded(false);
+  }, [item.fileUrl]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex flex-col bg-slate-950/90 backdrop-blur-sm"
+      onContextMenu={(e) => {
+        if (isProtected) e.preventDefault();
+      }}
+    >
+      {/* Top Toolbar */}
+      <div className="flex items-center justify-between gap-4 px-4 sm:px-6 h-14 bg-slate-900 border-b border-slate-800 text-white shrink-0">
+        <div className="min-w-0">
+          <h3 className="text-sm font-bold truncate">{item.title}</h3>
+          <p className="text-xs text-slate-400 truncate">
+            {getCategoryLabel(item.category)} · {getGradeName(item.gradeId)} · {item.subject}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={onToggleBookmark}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+          >
+            {isBookmarked ? <BookmarkCheck className="w-4 h-4 text-blue-400" /> : <Bookmark className="w-4 h-4" />}
+            {isBookmarked ? 'محفوظ' : 'حفظ'}
+          </button>
+          {(!isProtected || viewerType === 'office') && (
+            <a
+              href={item.fileUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0]"
+            >
+              {viewerType === 'office' ? <Download className="w-3.5 h-3.5" /> : <ExternalLink className="w-3.5 h-3.5" />}
+              {viewerType === 'office' ? 'فتح / تحميل' : 'فتح خارجي'}
+            </a>
+          )}
+          <button
+            onClick={onClose}
+            className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+            aria-label="إغلاق العارض"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Viewer Surface */}
+      <div className="relative flex-1 overflow-auto flex items-center justify-center p-4 sm:p-8 select-none">
+        <div className="relative w-full max-w-4xl bg-white dark:bg-slate-900 rounded-xl overflow-hidden border border-slate-700 shadow-2xl min-h-[65vh] flex flex-col">
+          {settings.pdfProtection && (
+            <div className="px-4 py-2 bg-slate-800 text-slate-200 text-xs flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              {isAdmin
+                ? 'معاينة الإدارة — يظهر الملف للطلاب محميًا بعلامة مائية باسمهم ورقمهم.'
+                : 'عرض محمي بعلامة مائية خاصة بحسابك — التحميل المباشر معطّل من قِبل الإدارة.'}
+            </div>
+          )}
+
+          {viewerType === 'pdf' ? (
+            <div className="relative flex-1 min-h-[70vh] flex flex-col">
+              {!iframeLoaded && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 z-10 pointer-events-none">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#0B57D0] dark:text-blue-400" />
+                  <span className="text-xs font-semibold">جاري تحميل الملف...</span>
+                </div>
+              )}
+              <iframe
+                src={`${item.fileUrl}${isProtected ? '#toolbar=0&navpanes=0' : ''}`}
+                title={item.title}
+                loading="lazy"
+                onLoad={() => setIframeLoaded(true)}
+                className="w-full flex-1 min-h-[70vh] border-0 bg-white"
+              />
+            </div>
+          ) : viewerType === 'gdrive' && gdriveEmbedUrl ? (
+            <div className="relative flex-1 min-h-[70vh] flex flex-col">
+              {!iframeLoaded && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 z-10 pointer-events-none">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#0B57D0] dark:text-blue-400" />
+                  <span className="text-xs font-semibold">جاري تحميل المعاينة من Google Drive...</span>
+                </div>
+              )}
+              <iframe
+                src={gdriveEmbedUrl}
+                title={item.title}
+                loading="lazy"
+                allow="autoplay"
+                onLoad={() => setIframeLoaded(true)}
+                className="w-full flex-1 min-h-[70vh] border-0 bg-white"
+              />
+            </div>
+          ) : viewerType === 'audio' ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-5">
+              <FileText className="w-12 h-12 text-[#0B57D0] dark:text-blue-400" />
+              <h4 className="text-lg font-bold text-slate-900 dark:text-white">{item.title}</h4>
+              <audio
+                controls
+                controlsList={isProtected ? 'nodownload' : undefined}
+                src={item.fileUrl}
+                className="w-full max-w-md"
+              />
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg">
+                {item.description || 'ملف صوتي دراسي متاح للاستماع داخل منصة المذاكرة.'}
+              </p>
+            </div>
+          ) : viewerType === 'image' ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 text-center">
+              <img
+                src={item.fileUrl}
+                alt={item.title}
+                referrerPolicy="no-referrer"
+                className="max-h-[56vh] w-auto rounded-lg border border-slate-200 dark:border-slate-700 object-contain pointer-events-none"
+              />
+              <h4 className="mt-6 text-lg font-bold text-slate-900 dark:text-white">{item.title}</h4>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
+                {item.description || 'مرجع دراسي معتمد متاح للمراجعة داخل منصة المذاكرة.'}
+              </p>
+              <div className="mt-4 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {item.pagesCount} صفحة · {item.fileSizeMb ? `${item.fileSizeMb} ميجابايت` : 'صورة دراسية'} · {item.folder}
+              </div>
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 sm:p-12 text-center gap-4">
+              <FileText className="w-14 h-14 text-[#0B57D0] dark:text-blue-400" />
+              <h4 className="text-xl font-bold text-slate-900 dark:text-white">{item.title}</h4>
+              <p className="text-sm text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
+                {item.description || 'ملف دراسي (Word / PowerPoint / Excel / مرجع خارجي) متاح داخل منصة المذاكرة.'}
+              </p>
+              <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {item.pagesCount > 0 ? `${item.pagesCount} صفحة · ` : ''}
+                {item.fileSizeMb ? `${item.fileSizeMb} ميجابايت · ` : ''}
+                {item.folder}
+              </div>
+              {(!isProtected || viewerType === 'office') && (
+                <a
+                  href={item.fileUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2 inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0]"
+                >
+                  {viewerType === 'office' ? <Download className="w-4 h-4" /> : <ExternalLink className="w-4 h-4" />}
+                  {viewerType === 'office' ? 'فتح أو تحميل الملف' : 'فتح المرجع'}
+                </a>
+              )}
+            </div>
+          )}
+
+          {/* Watermark Overlay when pdfProtection is enabled */}
+          {settings.pdfProtection && viewerType !== 'audio' && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 pdf-watermark-layer flex flex-wrap items-center justify-around gap-12 p-6 overflow-hidden opacity-25"
+            >
+              {Array.from({length: 6}).map((_, idx) => (
+                <span
+                  key={idx}
+                  className="-rotate-24 text-sm sm:text-base font-bold text-[#0B57D0] whitespace-nowrap"
+                >
+                  {watermarkText}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

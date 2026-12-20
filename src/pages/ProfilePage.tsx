@@ -1,0 +1,358 @@
+import React, {useEffect, useState} from 'react';
+import {Link} from 'react-router-dom';
+import {Bookmark, BookOpen, ClipboardCheck, LogOut, Save, ShieldCheck, Upload} from 'lucide-react';
+import {collection, doc, getDoc, serverTimestamp, setDoc, updateDoc} from 'firebase/firestore';
+import {db} from '../lib/firebase';
+import {useApp} from '../contexts/AppContext';
+import {getCategoryLabel, getGradeName, GRADES, isSupportedGrade, type LibraryCategory} from '../types';
+import {isValidEgyptianPhone, normalizeDigits} from '../utils/arabic';
+import {getBookmarks} from '../utils/storage';
+import {useSEO} from '../utils/seo';
+
+export const ProfilePage: React.FC = () => {
+  const {user, profile, isAdmin, isFullAdmin, refreshProfile, loginWithGoogle, logout, showToast} = useApp();
+  const [displayName, setDisplayName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [school, setSchool] = useState('');
+  const [gradeId, setGradeId] = useState(4);
+  const [hideInLeaderboard, setHideInLeaderboard] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [supportNote, setSupportNote] = useState('');
+  const [sendingSupport, setSendingSupport] = useState(false);
+  const allBookmarks = getBookmarks();
+  const bookmarks =
+    !isAdmin && profile && isSupportedGrade(profile.gradeId)
+      ? allBookmarks.filter((b) => b.gradeId === profile.gradeId)
+      : allBookmarks;
+
+  useSEO({
+    title: 'الملف الشخصي',
+    description: 'تحديث بيانات الطالب والصف الدراسي والمدرسة وخيار الخصوصية في لوحة الشرف.',
+    path: '/profile',
+  });
+
+  useEffect(() => {
+    if (profile) {
+      setDisplayName(profile.displayName || '');
+      setPhone(profile.phone || '');
+      setSchool(profile.school || '');
+      setGradeId(isSupportedGrade(profile.gradeId) ? profile.gradeId : 4);
+      setHideInLeaderboard(Boolean(profile.hideInLeaderboard));
+    }
+  }, [profile]);
+
+  if (!user) {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-4">
+        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">الملف الشخصي</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-300">سجّل الدخول بحساب Google لتعديل بيانات حسابك.</p>
+        <button onClick={() => void loginWithGoogle()} className="rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white cursor-pointer">
+          تسجيل الدخول بحساب Google
+        </button>
+      </main>
+    );
+  }
+
+  if (isAdmin) {
+    return (
+      <main className="mx-auto max-w-3xl px-4 sm:px-6 py-8 sm:py-12 space-y-6">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-400">
+                <ShieldCheck className="w-4 h-4" />
+                {isFullAdmin ? 'مدير المنصة (صلاحيات كاملة)' : 'مشرف (صلاحية عرض ومتابعة)'}
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
+                {user.displayName || 'إدارة منصة المذاكرة'}
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400" dir="ltr">
+                {user.email}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-900 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              خروج
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-4 text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+            حساب الإدارة غير مرتبط بفصل دراسي ولا بمدرسة، ولا يُدرَج ضمن قائمة الطلاب أو لوحة الشرف. يمكنك تصفح ورفع ملفات وامتحانات جميع الصفوف (من الرابع الابتدائي حتى الثالث الإعدادي) وجميع الأقسام.
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+            <Link
+              to="/admin"
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-3 text-sm font-semibold text-white hover:bg-[#0842A0]"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              فتح لوحة الإدارة
+            </Link>
+            <Link
+              to="/admin?tab=content"
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Upload className="w-4 h-4" />
+              رفع ملفات المكتبة (كل الصفوف)
+            </Link>
+            <Link
+              to="/admin?tab=exams"
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              إدارة ورفع الامتحانات
+            </Link>
+            <Link
+              to="/library"
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <BookOpen className="w-4 h-4" />
+              معاينة كل المكتبة
+            </Link>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPhone = normalizeDigits(phone.trim());
+    const cleanSchool = school.trim();
+    if (!displayName.trim() || displayName.trim().length < 2) {
+      showToast('الاسم يجب أن يكون حرفين على الأقل.', 'error');
+      return;
+    }
+    if (!cleanPhone || !/^01[0-9]{9}$/.test(cleanPhone) || !isValidEgyptianPhone(cleanPhone)) {
+      showToast('رقم التليفون مطلوب ويجب أن يكون 11 رقمًا ويبدأ بـ 01 (الأرقام العربية مقبولة).', 'error');
+      return;
+    }
+    if (!isSupportedGrade(gradeId)) {
+      showToast('اختر سنة دراسية من الرابع الابتدائي حتى الثالث الإعدادي.', 'error');
+      return;
+    }
+    if (cleanSchool.length < 2) {
+      showToast('اسم المدرسة مطلوب.', 'error');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await updateDoc(doc(db, 'students', user.uid), {
+        displayName: displayName.trim().slice(0, 100),
+        phone: cleanPhone,
+        school: cleanSchool.slice(0, 120),
+        gradeId,
+        hideInLeaderboard,
+        updatedAt: serverTimestamp(),
+      });
+
+      // Keep public leaderboard entry in sync without resetting existing stats
+      const lbRef = doc(db, 'leaderboardEntries', user.uid);
+      const lbSnap = await getDoc(lbRef);
+      if (lbSnap.exists()) {
+        await updateDoc(lbRef, {
+          displayName: displayName.trim().slice(0, 100),
+          aliasName: `طالب #${user.uid.slice(0, 4).toUpperCase()}`,
+          gradeId,
+          hideInLeaderboard,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(lbRef, {
+          uid: user.uid,
+          displayName: displayName.trim().slice(0, 100),
+          aliasName: `طالب #${user.uid.slice(0, 4).toUpperCase()}`,
+          gradeId,
+          hideInLeaderboard,
+          avgScore: 0,
+          attemptsCount: 0,
+          bestScore: 0,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await refreshProfile();
+      showToast('تم حفظ بيانات الملف الشخصي بنجاح', 'success');
+    } catch {
+      showToast('تعذر حفظ البيانات. حاول مرة أخرى.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSupportRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (supportNote.trim().length < 3) {
+      showToast('اكتب وصف الطلب أولًا.', 'info');
+      return;
+    }
+    setSendingSupport(true);
+    try {
+      await setDoc(doc(collection(db, 'supportRequests')), {
+        uid: user.uid,
+        studentName: (profile?.displayName || displayName || 'طالب').slice(0, 100),
+        phone: normalizeDigits(phone.trim()).slice(0, 20),
+        gradeId,
+        note: supportNote.trim().slice(0, 400),
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setSupportNote('');
+      showToast('تم إرسال طلبك للإدارة بنجاح', 'success');
+    } catch {
+      showToast('تعذر إرسال الطلب حاليًا.', 'error');
+    } finally {
+      setSendingSupport(false);
+    }
+  };
+
+  return (
+    <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      <div>
+        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">الملف الشخصي</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">{user.email}</p>
+      </div>
+
+      <form onSubmit={(e) => void handleSave(e)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">الاسم الكامل</label>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              maxLength={100}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              رقم التليفون (11 رقم يبدأ بـ 01)
+            </label>
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="01012345678"
+              dir="ltr"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white text-right font-mono"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">الصف الدراسي</label>
+            <select
+              value={gradeId}
+              onChange={(e) => setGradeId(Number(e.target.value))}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white"
+            >
+              {GRADES.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">المدرسة</label>
+            <input
+              type="text"
+              value={school}
+              onChange={(e) => setSchool(e.target.value)}
+              placeholder="اسم المدرسة"
+              maxLength={120}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white"
+            />
+          </div>
+        </div>
+
+        <label className="flex items-center gap-3 pt-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={hideInLeaderboard}
+            onChange={(e) => setHideInLeaderboard(e.target.checked)}
+            className="w-4 h-4 accent-[#0B57D0] rounded"
+          />
+          <span className="text-sm text-slate-800 dark:text-slate-200">
+            إخفاء اسمي في لوحة الشرف (يظهر باسم مستعار للطلاب الآخرين بينما يظهر ترتيبي لي)
+          </span>
+        </label>
+
+        <div className="pt-2">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+          >
+            <Save className="w-4 h-4" />
+            {saving ? 'جاري الحفظ...' : 'حفظ التغييرات'}
+          </button>
+        </div>
+      </form>
+
+      {/* Saved Bookmarks in localStorage */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Bookmark className="w-4 h-4 text-[#0B57D0]" />
+            الملفات المحفوظة محليًا ({bookmarks.length})
+          </h2>
+          <Link to="/library" className="text-xs font-semibold text-[#0B57D0] hover:underline">
+            فتح المكتبة
+          </Link>
+        </div>
+        {bookmarks.length === 0 ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400">لم تقم بحفظ أي ملف في المفضلة المحلية بعد.</p>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {bookmarks.map((b) => (
+              <Link
+                key={b.id}
+                to={`/library/${b.category}`}
+                className="flex items-center justify-between py-2.5 text-sm hover:text-[#0B57D0]"
+              >
+                <span className="font-medium text-slate-900 dark:text-white">{b.title}</span>
+                <span className="text-xs text-slate-500">
+                  {getCategoryLabel(b.category as LibraryCategory)} · {getGradeName(b.gradeId)}
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Support / Account Help Request */}
+      <form onSubmit={(e) => void handleSupportRequest(e)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white">طلب مساعدة أو تعديل حساب من الإدارة</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            مخصص لطلبات تغيير الصف أو إعادة ضبط الحساب ومراجعة الإدارة.
+          </p>
+        </div>
+        <textarea
+          rows={3}
+          value={supportNote}
+          onChange={(e) => setSupportNote(e.target.value)}
+          placeholder="اكتب طلبك للإدارة باختصار..."
+          maxLength={400}
+          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 text-sm text-slate-900 dark:text-white"
+        />
+        <button
+          type="submit"
+          disabled={sendingSupport}
+          className="rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          {sendingSupport ? 'جاري الإرسال...' : 'إرسال الطلب للإدارة'}
+        </button>
+      </form>
+    </main>
+  );
+};

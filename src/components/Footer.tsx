@@ -1,0 +1,69 @@
+import React from 'react';
+import {Link} from 'react-router-dom';
+import {Moon, Sun} from 'lucide-react';
+import {useApp} from '../contexts/AppContext';
+import {PWAInstallButton} from './PWAInstallButton';
+
+export const Footer: React.FC = () => {
+  const {theme, toggleTheme, isAdmin} = useApp();
+
+  return (
+    <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 mt-16 no-print">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 py-10">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          <div>
+            <div className="text-lg font-extrabold text-slate-900 dark:text-white">منصة المذاكرة</div>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-xs">
+              مكتبة تعليمية شاملة وامتحانات إلكترونية بتصحيح فوري وذكي للصفوف من الرابع الابتدائي حتى الثالث الإعدادي.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2 text-sm">
+            <span className="font-semibold text-slate-900 dark:text-white mb-1">أقسام المنصة</span>
+            <Link to="/library/textbooks" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+              الكتاب المدرسي
+            </Link>
+            <Link to="/library/notes" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+              الملازم والملخصات
+            </Link>
+            <Link to="/exams" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+              الامتحانات الإلكترونية
+            </Link>
+            <Link to="/practice" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+              تدريب على الأخطاء
+            </Link>
+          </div>
+
+          <div className="flex flex-col items-start gap-3">
+            <span className="text-sm font-semibold text-slate-900 dark:text-white">الإعدادات والتطبيق</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <PWAInstallButton />
+              <button
+                onClick={toggleTheme}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                {theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
+              </button>
+            </div>
+            {isAdmin && (
+              <Link to="/admin" className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline">
+                الدخول إلى لوحة الإدارة
+              </Link>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-8 pt-6 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+          <span>© {new Date().getFullYear()} منصة المذاكرة — جميع الحقوق محفوظة</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link to="/privacy" className="hover:text-[#0B57D0] dark:hover:text-blue-400 underline-offset-4 hover:underline">
+              سياسة الخصوصية والشروط
+            </Link>
+            <span>متوافق مع الهواتف والحاسوب · الصفوف من 4 ابتدائي حتى 3 إعدادي</span>
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+};

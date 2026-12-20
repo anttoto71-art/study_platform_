@@ -1,0 +1,210 @@
+import React, {useState} from 'react';
+import {Link, useLocation} from 'react-router-dom';
+import {Bell, ChevronDown, LogOut, Menu, Moon, ShieldCheck, Sun, User, X} from 'lucide-react';
+import {useApp} from '../contexts/AppContext';
+
+const NAV_LINKS = [
+  {to: '/', label: 'الرئيسية'},
+  {to: '/library', label: 'المكتبة'},
+  {to: '/exams', label: 'الامتحانات'},
+  {to: '/results', label: 'نتايجي'},
+  {to: '/leaderboard', label: 'لوحة الشرف'},
+];
+
+export const Header: React.FC = () => {
+  const {user, profile, isAdmin, isFullAdmin, unreadCount, theme, toggleTheme, loginWithGoogle, logout} = useApp();
+  const location = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const isActive = (path: string) =>
+    path === '/' ? location.pathname === '/' : location.pathname.startsWith(path);
+
+  return (
+    <header className="sticky top-0 z-40 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        {/* Zone 1: Single-line brand wordmark */}
+        <Link
+          to="/"
+          className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B57D0] rounded"
+        >
+          منصة المذاكرة
+        </Link>
+
+        {/* Zone 2: 5 concise single-line navigation links */}
+        <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          {NAV_LINKS.map((link) => (
+            <Link
+              key={link.to}
+              to={link.to}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                isActive(link.to)
+                  ? 'border-[#0B57D0] text-[#0B57D0] dark:text-blue-400 font-semibold'
+                  : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              {link.label}
+            </Link>
+          ))}
+        </nav>
+
+        {/* Zone 3: Single primary action */}
+        <div className="flex items-center gap-2 shrink-0">
+          {user ? (
+            <div className="relative">
+              <button
+                onClick={() => setMenuOpen((o) => !o)}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                aria-expanded={menuOpen}
+              >
+                <span className="max-w-[110px] truncate">
+                  {isAdmin ? user.displayName || 'الإدارة' : profile?.displayName || user.displayName || 'حسابي'}
+                </span>
+                {unreadCount > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
+                    ({unreadCount})
+                  </span>
+                )}
+                <ChevronDown className="w-4 h-4 text-slate-500" />
+              </button>
+
+              {menuOpen && (
+                <>
+                  <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
+                  <div className="absolute left-0 mt-2 w-56 z-20 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg py-1.5">
+                    {isAdmin && (
+                      <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800 mb-1">
+                        <div className="text-xs font-bold text-[#0B57D0] dark:text-blue-400">
+                          {isFullAdmin ? 'حساب إدارة المنصة' : 'حساب مشرف (عرض فقط)'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
+                      </div>
+                    )}
+                    <Link
+                      to="/profile"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <User className="w-4 h-4 text-slate-500" />
+                      {isAdmin ? 'بيانات حساب الإدارة' : 'الملف الشخصي'}
+                    </Link>
+                    <Link
+                      to="/notifications"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex items-center justify-between px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Bell className="w-4 h-4 text-slate-500" />
+                        الإشعارات
+                      </span>
+                      {unreadCount > 0 && (
+                        <span className="text-xs font-mono tabular-nums font-semibold text-[#0B57D0] dark:text-blue-400">
+                          {unreadCount}
+                        </span>
+                      )}
+                    </Link>
+                    {!isAdmin && (
+                      <Link
+                        to="/practice"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        تدريب على الأخطاء
+                      </Link>
+                    )}
+                    {isAdmin && (
+                      <Link
+                        to="/admin"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex items-center gap-2.5 px-4 py-2 text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50/70 dark:hover:bg-slate-800"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        لوحة الإدارة
+                      </Link>
+                    )}
+                    <button
+                      onClick={() => {
+                        toggleTheme();
+                        setMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-slate-500" />}
+                      {theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
+                    </button>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <button
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void logout();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      تسجيل الخروج
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label={theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
+                title={theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4" />}
+              </button>
+              <button
+                onClick={() => void loginWithGoogle()}
+                className="rounded-lg bg-[#0B57D0] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                تسجيل الدخول
+              </button>
+            </div>
+          )}
+
+          <button
+            onClick={() => setMobileNavOpen((o) => !o)}
+            className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+            aria-label="القائمة"
+          >
+            {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Mobile Navigation Panel */}
+      {mobileNavOpen && (
+        <div className="md:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 flex flex-col gap-1">
+          {NAV_LINKS.map((link) => (
+            <Link
+              key={link.to}
+              to={link.to}
+              onClick={() => setMobileNavOpen(false)}
+              className={`rounded-lg px-3 py-2.5 text-sm font-medium ${
+                isActive(link.to)
+                  ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-400 font-semibold'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {link.label}
+            </Link>
+          ))}
+          {isAdmin && (
+            <Link
+              to="/admin"
+              onClick={() => setMobileNavOpen(false)}
+              className="rounded-lg px-3 py-2.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800"
+            >
+              لوحة الإدارة
+            </Link>
+          )}
+        </div>
+      )}
+    </header>
+  );
+};

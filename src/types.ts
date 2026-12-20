@@ -1,0 +1,326 @@
+export type LibraryCategory = 'textbooks' | 'external' | 'notes' | 'summaries';
+export type ExamType = 'lesson' | 'unit' | 'comprehensive' | 'models' | 'timed';
+export type QuestionType = 'true_false' | 'mcq' | 'order' | 'essay';
+export type AdminRole = 'admin' | 'viewer';
+export type GradingStatus = 'graded' | 'grading_ai' | 'pending' | 'manual';
+
+export interface GradeInfo {
+  id: number;
+  name: string;
+  shortName: string;
+  stage: 'ابتدائي' | 'إعدادي' | 'ثانوي';
+}
+
+export const MIN_GRADE_ID = 4;
+export const MAX_GRADE_ID = 9;
+
+export const GRADES: GradeInfo[] = [
+  {id: 4, name: 'الصف الرابع الابتدائي', shortName: '4 ابتدائي', stage: 'ابتدائي'},
+  {id: 5, name: 'الصف الخامس الابتدائي', shortName: '5 ابتدائي', stage: 'ابتدائي'},
+  {id: 6, name: 'الصف السادس الابتدائي', shortName: '6 ابتدائي', stage: 'ابتدائي'},
+  {id: 7, name: 'الصف الأول الإعدادي', shortName: '1 إعدادي', stage: 'إعدادي'},
+  {id: 8, name: 'الصف الثاني الإعدادي', shortName: '2 إعدادي', stage: 'إعدادي'},
+  {id: 9, name: 'الصف الثالث الإعدادي', shortName: '3 إعدادي', stage: 'إعدادي'},
+];
+
+export const isSupportedGrade = (id: number): boolean =>
+  Number.isInteger(id) && id >= MIN_GRADE_ID && id <= MAX_GRADE_ID;
+
+export const LIBRARY_CATEGORIES: Array<{id: LibraryCategory; label: string; description: string}> = [
+  {id: 'textbooks', label: 'الكتاب المدرسي', description: 'الكتب الرسمية المعتمدة لكل مادة وصف دراسي.'},
+  {id: 'external', label: 'الكتب الخارجية', description: 'مراجع تدريبية وأسئلة متنوعة لدعم الفهم.'},
+  {id: 'notes', label: 'الملازم', description: 'مذكرات شرح مرتبة ومنسقة للمراجعة المستمرة.'},
+  {id: 'summaries', label: 'الملخصات', description: 'ملخصات مركّزة لمراجعة ليلة الامتحان.'},
+];
+
+export const EXAM_TYPES: Array<{id: ExamType; label: string; description: string}> = [
+  {id: 'lesson', label: 'اختبار على كل درس', description: 'قياس سريع للفهم بعد الانتهاء من الدرس.'},
+  {id: 'unit', label: 'اختبار على كل وحدة', description: 'اختبار شامل لأفكار الوحدة بالكامل.'},
+  {id: 'comprehensive', label: 'اختبارات شاملة', description: 'اختبارات تغطي المنهج بأسئلة متنوعة.'},
+  {id: 'models', label: 'نماذج امتحانات', description: 'نماذج محاكاة بمؤقت فعلي وتصحيح تلقائي.'},
+  {id: 'timed', label: 'الامتحانات المؤقتة', description: 'امتحانات بموعد بداية ونهاية محدد ومحاولة واحدة فقط.'},
+];
+
+export const HERO_IMAGES = {
+  hero: '/src/assets/images/hero_study_desk_1797683223895.jpg',
+  textbooks: '/src/assets/images/library_textbooks_1797683224365.jpg',
+  notes: '/src/assets/images/library_notes_1797683224580.jpg',
+  exams: '/src/assets/images/exam_focus_1797683224876.jpg',
+};
+
+export const BOOTSTRAP_ADMIN_EMAIL = 'anttoto71@gmail.com';
+
+export interface TimestampLike {
+  toMillis?: () => number;
+  seconds?: number;
+}
+
+export interface AdminMember {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: AdminRole;
+  createdBy?: string;
+  createdAt?: TimestampLike | null;
+}
+
+export interface StudentProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  phone?: string;
+  gradeId: number;
+  school: string;
+  photoURL?: string;
+  hideInLeaderboard: boolean;
+  lastSeenAt?: TimestampLike | null;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface LeaderboardEntry {
+  uid: string;
+  displayName: string;
+  aliasName: string;
+  gradeId: number;
+  hideInLeaderboard: boolean;
+  avgScore: number;
+  attemptsCount: number;
+  bestScore: number;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface LibraryItem {
+  id: string;
+  title: string;
+  category: LibraryCategory;
+  gradeId: number;
+  folder: string;
+  subject: string;
+  description?: string;
+  fileUrl: string;
+  fileSizeMb?: number;
+  pagesCount: number;
+  orderIndex: number;
+  isHealthy: boolean;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface ExamQuestion {
+  id: string;
+  type: QuestionType;
+  prompt: string;
+  options: string[];
+  correctAnswer: string;
+  marks: number;
+  section?: string;
+}
+
+export interface Exam {
+  id: string;
+  title: string;
+  examType: ExamType;
+  gradeId: number;
+  subject: string;
+  durationMinutes: number;
+  totalMarks: number;
+  questionsCount: number;
+  questions: ExamQuestion[];
+  sourceFileName?: string;
+  sourceFileUrl?: string;
+  availableFromMs?: number;
+  availableUntilMs?: number;
+  singleAttempt?: boolean;
+  isPublished: boolean;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface SubjectItem {
+  id: string;
+  name: string;
+  orderIndex: number;
+  isActive: boolean;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export const DEFAULT_SUBJECT_NAMES = ['عربي', 'علوم', 'رياضيات'];
+
+export interface AttemptItem {
+  questionId: string;
+  type: QuestionType;
+  prompt: string;
+  options: string[];
+  studentAnswer: string;
+  correctAnswer: string;
+  maxMarks: number;
+  earnedMarks: number;
+  feedback: string;
+  source: 'local' | 'ai' | 'manual' | 'pending';
+  isCorrect: boolean;
+}
+
+export interface ExamAttempt {
+  id: string;
+  uid: string;
+  studentName: string;
+  gradeId: number;
+  examId: string;
+  examTitle: string;
+  examType: ExamType;
+  subject: string;
+  items: AttemptItem[];
+  objectiveScore: number;
+  essayScore: number;
+  totalScore: number;
+  maxScore: number;
+  percentage: number;
+  hasPendingEssay: boolean;
+  hasManualGrade: boolean;
+  isLate: boolean;
+  durationSeconds: number;
+  gradingStatus: GradingStatus;
+  submittedAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface FileView {
+  id: string;
+  uid: string;
+  itemId: string;
+  itemTitle: string;
+  category: LibraryCategory;
+  gradeId: number;
+  viewedAt?: TimestampLike | null;
+}
+
+export interface MistakeLog {
+  id: string;
+  uid: string;
+  examId: string;
+  examTitle: string;
+  subject: string;
+  questionId: string;
+  prompt: string;
+  questionType: 'true_false' | 'mcq' | 'order';
+  options: string[];
+  correctAnswer: string;
+  wrongCount: number;
+  mastered: boolean;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface NotificationItem {
+  id: string;
+  target: string;
+  targetUid?: string;
+  gradeId?: number;
+  title: string;
+  body: string;
+  type: 'new_exam' | 'manual_grade' | 'ai_graded' | 'announcement';
+  link: string;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+}
+
+export interface PlatformSettings {
+  showModelAnswers: boolean;
+  aiGradingEnabled: boolean;
+  aiDailyLimit: number;
+  pdfProtection: boolean;
+  activityRetentionDays: number;
+  alertPendingThreshold: number;
+  updatedBy?: string;
+  updatedAt?: TimestampLike | null;
+}
+
+export const DEFAULT_SETTINGS: PlatformSettings = {
+  showModelAnswers: true,
+  aiGradingEnabled: true,
+  aiDailyLimit: 250,
+  pdfProtection: true,
+  activityRetentionDays: 90,
+  alertPendingThreshold: 25,
+};
+
+export interface SystemAlert {
+  id: string;
+  title: string;
+  message: string;
+  severity: 'info' | 'warning' | 'critical';
+  category: string;
+  status: 'open' | 'acknowledged' | 'ignored';
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface AiUsageLog {
+  id: string;
+  uid: string;
+  model: string;
+  success: boolean;
+  latencyMs: number;
+  examId: string;
+  attemptId: string;
+  errorMessage?: string;
+  createdAt?: TimestampLike | null;
+}
+
+export interface AdminAudit {
+  id: string;
+  adminUid: string;
+  adminEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details: string;
+  createdAt?: TimestampLike | null;
+}
+
+export interface SupportRequest {
+  id: string;
+  uid: string;
+  studentName: string;
+  phone?: string;
+  gradeId: number;
+  note: string;
+  status: 'pending' | 'resolved' | 'ignored';
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export type SupportChatStatus = 'ai' | 'waiting_admin' | 'admin_active' | 'resolved';
+export type SupportChatMessageSender = 'student' | 'ai' | 'admin' | 'system';
+
+export interface SupportChat {
+  studentUid: string;
+  studentName: string;
+  studentEmail: string;
+  gradeId: number;
+  status: SupportChatStatus;
+  lastMessageText: string;
+  lastMessageSender: SupportChatMessageSender;
+  lastMessageAt?: TimestampLike | null;
+  unreadForAdmin: number;
+  unreadForStudent: number;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface SupportChatMessage {
+  id: string;
+  sender: SupportChatMessageSender;
+  senderName: string;
+  text: string;
+  createdAt?: TimestampLike | null;
+}
+
+export const getGradeName = (id: number) => GRADES.find((g) => g.id === id)?.name ?? `الصف ${id}`;
+export const getGradeShort = (id: number) => GRADES.find((g) => g.id === id)?.shortName ?? `صف ${id}`;
+export const getCategoryLabel = (cat: LibraryCategory) => LIBRARY_CATEGORIES.find((c) => c.id === cat)?.label ?? cat;
+export const getExamTypeLabel = (t: ExamType) => EXAM_TYPES.find((e) => e.id === t)?.label ?? t;

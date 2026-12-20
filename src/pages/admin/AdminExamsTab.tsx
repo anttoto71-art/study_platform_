@@ -1,0 +1,1479 @@
+import React, {useMemo, useRef, useState} from 'react';
+import {Link} from 'react-router-dom';
+import {
+  ArrowDown,
+  ArrowUp,
+  BarChart3,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FileUp,
+  FolderOpen,
+  Loader2,
+  Pencil,
+  Plus,
+  Radio,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import {collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc} from 'firebase/firestore';
+import {db, makeSafeId} from '../../lib/firebase';
+import {useApp} from '../../contexts/AppContext';
+import {
+  EXAM_TYPES,
+  getExamTypeLabel,
+  getGradeName,
+  GRADES,
+  type Exam,
+  type ExamAttempt,
+  type ExamQuestion,
+  type ExamType,
+  type QuestionType,
+} from '../../types';
+import {parseDocxExam} from '../../utils/docxParser';
+import {matchKnownSubject} from '../../components/SubjectBar';
+import {
+  DRIVE_ROOT_FOLDER_ID,
+  DriveAuthExpiredError,
+  getExamDrivePath,
+  uploadFileToDrive,
+} from '../../utils/googleDrive';
+
+interface Props {
+  exams: Exam[];
+  attempts: ExamAttempt[];
+  isFullAdmin: boolean;
+  adminUid: string;
+  onRefresh: () => Promise<void>;
+  onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
+  showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+const emptyQuestion = (id = 'q_1'): ExamQuestion => ({
+  id,
+  type: 'mcq',
+  prompt: '',
+  options: ['', '', '', ''],
+  correctAnswer: '',
+  marks: 2,
+  section: '',
+});
+
+function toLocalDateTimeInput(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatScheduleLabel(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return '—';
+  return new Date(ms).toLocaleString('ar-EG', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const AdminExamsTab: React.FC<Props> = ({
+  exams,
+  attempts,
+  isFullAdmin,
+  adminUid,
+  onRefresh,
+  onAudit,
+  showToast,
+}) => {
+  const {
+    driveConnected,
+    connectGoogleDrive,
+    disconnectGoogleDrive,
+    activeSubjectNames,
+    addSubjectQuick,
+  } = useApp();
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  // Google Drive archiving state (uploaded strictly on Save!)
+  const [archiveToDrive, setArchiveToDrive] = useState(true);
+  const [pendingDocxFile, setPendingDocxFile] = useState<File | null>(null);
+  const [driveArchiving, setDriveArchiving] = useState(false);
+  const [driveConnecting, setDriveConnecting] = useState(false);
+  const [lastDrivePath, setLastDrivePath] = useState<string | null>(null);
+
+  // Inline add-subject state
+  const [addingSubject, setAddingSubject] = useState(false);
+  const [newSubjectName, setNewSubjectName] = useState('');
+
+  // Filters
+  const [searchQuery, setSearchQuery] = useState('');
+  const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
+  const [typeFilter, setTypeFilter] = useState<ExamType | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
+  const [showAnalytics, setShowAnalytics] = useState(false);
+
+  // Creator / Editor State
+  const [showCreator, setShowCreator] = useState(false);
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
+  const [title, setTitle] = useState('');
+  const [subject, setSubject] = useState(() => activeSubjectNames[0] || 'عربي');
+  const [gradeId, setGradeId] = useState(4);
+  const [examType, setExamType] = useState<ExamType>('lesson');
+  const [durationMinutes, setDurationMinutes] = useState(30);
+  const [availableFromStr, setAvailableFromStr] = useState('');
+  const [availableUntilStr, setAvailableUntilStr] = useState('');
+  const [isPublished, setIsPublished] = useState(true);
+  const [sourceFileName, setSourceFileName] = useState('');
+  const [sourceFileUrl, setSourceFileUrl] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [parsingDocx, setParsingDocx] = useState(false);
+  const [parsedBy, setParsedBy] = useState<'ai' | 'local' | null>(null);
+  const [questions, setQuestions] = useState<ExamQuestion[]>([emptyQuestion('q_1')]);
+
+  // Inline delete confirm & busy row
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  const targetDrivePathLabel = useMemo(
+    () => `static data / ${getExamDrivePath(subject || activeSubjectNames[0] || 'عربي', gradeId, examType).join(' / ')}`,
+    [subject, activeSubjectNames, gradeId, examType],
+  );
+
+  const resetForm = () => {
+    setEditingExamId(null);
+    setTitle('');
+    setSubject(activeSubjectNames[0] || 'عربي');
+    setGradeId(4);
+    setExamType('lesson');
+    setDurationMinutes(30);
+    setAvailableFromStr('');
+    setAvailableUntilStr('');
+    setIsPublished(true);
+    setSourceFileName('');
+    setSourceFileUrl('');
+    setPendingDocxFile(null);
+    setWarnings([]);
+    setParsedBy(null);
+    setLastDrivePath(null);
+    setQuestions([emptyQuestion('q_1')]);
+  };
+
+  const scrollToForm = () => {
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'});
+    });
+  };
+
+  const openNewExam = () => {
+    resetForm();
+    setShowCreator(true);
+    scrollToForm();
+  };
+
+  const openEditExam = (ex: Exam) => {
+    setEditingExamId(ex.id);
+    setTitle(ex.title);
+    setSubject(ex.subject);
+    setGradeId(ex.gradeId);
+    setExamType(ex.examType);
+    setDurationMinutes(ex.durationMinutes);
+    setAvailableFromStr(toLocalDateTimeInput(ex.availableFromMs));
+    setAvailableUntilStr(toLocalDateTimeInput(ex.availableUntilMs));
+    setIsPublished(ex.isPublished !== false);
+    setSourceFileName(ex.sourceFileName || '');
+    setSourceFileUrl(ex.sourceFileUrl || '');
+    setPendingDocxFile(null);
+    setWarnings([]);
+    setParsedBy(null);
+    setQuestions(
+      ex.questions.length > 0
+        ? ex.questions.map((q, i) => ({
+            id: q.id || `q_${i + 1}`,
+            type: q.type || 'essay',
+            prompt: q.prompt || '',
+            options: Array.isArray(q.options) ? [...q.options] : [],
+            correctAnswer: q.correctAnswer || '',
+            marks: Math.max(0.5, Number(q.marks) || 1),
+            section: q.section || '',
+          }))
+        : [emptyQuestion('q_1')],
+    );
+    setShowCreator(true);
+    scrollToForm();
+  };
+
+  const openDuplicateExam = (ex: Exam) => {
+    setEditingExamId(null);
+    setTitle(`نسخة من ${ex.title}`.slice(0, 180));
+    setSubject(ex.subject);
+    setGradeId(ex.gradeId);
+    setExamType(ex.examType);
+    setDurationMinutes(ex.durationMinutes);
+    setAvailableFromStr(toLocalDateTimeInput(ex.availableFromMs));
+    setAvailableUntilStr(toLocalDateTimeInput(ex.availableUntilMs));
+    setIsPublished(false);
+    setSourceFileName(ex.sourceFileName || '');
+    setWarnings(['تم نسخ الامتحان كمسودة جديدة. راجع العنوان والصف الدراسي ثم احفظه أو انشره.']);
+    setParsedBy(null);
+    setQuestions(
+      ex.questions.length > 0
+        ? ex.questions.map((q, i) => ({
+            id: `q_${Date.now().toString(36)}_${i + 1}`,
+            type: q.type || 'essay',
+            prompt: q.prompt || '',
+            options: Array.isArray(q.options) ? [...q.options] : [],
+            correctAnswer: q.correctAnswer || '',
+            marks: Math.max(0.5, Number(q.marks) || 1),
+            section: q.section || '',
+          }))
+        : [emptyQuestion('q_1')],
+    );
+    setShowCreator(true);
+    scrollToForm();
+  };
+
+  const handleConnectDrive = async () => {
+    setDriveConnecting(true);
+    try {
+      const token = await connectGoogleDrive();
+      if (token) {
+        showToast('تم ربط Google Drive لحفظ نسخ ملفات الامتحانات', 'success');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر ربط Google Drive', 'error');
+    } finally {
+      setDriveConnecting(false);
+    }
+  };
+
+  const handleDocxUpload = async (file: File | undefined) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.docx')) {
+      showToast('يجب اختيار ملف Word بصيغة .docx', 'error');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('الحد الأقصى لحجم ملف الامتحان 10 ميجابايت.', 'error');
+      return;
+    }
+    setParsingDocx(true);
+    setLastDrivePath(null);
+    try {
+      const parsed = await parseDocxExam(file);
+      setEditingExamId(null);
+      setTitle(parsed.title);
+      setSubject(matchKnownSubject(parsed.subject, activeSubjectNames));
+      setDurationMinutes(parsed.durationMinutes);
+      setIsPublished(true);
+      setSourceFileName(file.name);
+      setSourceFileUrl('');
+      // IMPORTANT: Hold the Word file locally — NEVER upload to Drive until the admin clicks Save/Publish!
+      setPendingDocxFile(file);
+      setWarnings(parsed.warnings);
+      setParsedBy(parsed.parsedBy || 'local');
+      if (parsed.questions.length > 0) setQuestions(parsed.questions);
+      setShowCreator(true);
+      scrollToForm();
+      const answeredCount = parsed.questions.filter((q) => q.correctAnswer.trim().length > 0).length;
+      showToast(
+        `تم استخراج ${parsed.questions.length} سؤال (${answeredCount} بإجابة جاهزة) — راجع البيانات ثم اضغط «نشر/حفظ» للرفع إلى Google Drive`,
+        answeredCount === parsed.questions.length && parsed.questions.length > 0 ? 'success' : 'info',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر قراءة ملف Word', 'error');
+    } finally {
+      setParsingDocx(false);
+    }
+  };
+
+  const handleQuickAddSubject = async () => {
+    const added = await addSubjectQuick(newSubjectName);
+    if (added) {
+      setSubject(added);
+      setNewSubjectName('');
+      setAddingSubject(false);
+    }
+  };
+
+  const addQuestion = (type: QuestionType) => {
+    if (questions.length >= 50) {
+      showToast('الحد الأقصى 50 سؤالًا في الامتحان الواحد.', 'info');
+      return;
+    }
+    setQuestions((prev) => [
+      ...prev,
+      {
+        id: `q_${Date.now().toString(36)}_${prev.length + 1}`,
+        type,
+        prompt: '',
+        options:
+          type === 'true_false' ? ['صح', 'خطأ'] : type === 'mcq' ? ['', '', '', ''] : type === 'order' ? ['', '', ''] : [],
+        correctAnswer: type === 'true_false' ? 'صح' : '',
+        marks: 2,
+        section: '',
+      },
+    ]);
+  };
+
+  const updateQuestion = (idx: number, patch: Partial<ExamQuestion>) => {
+    setQuestions((prev) => prev.map((q, i) => (i === idx ? {...q, ...patch} : q)));
+  };
+
+  const moveQuestion = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= questions.length) return;
+    setQuestions((prev) => {
+      const next = [...prev];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  };
+
+  const duplicateQuestion = (idx: number) => {
+    if (questions.length >= 50) {
+      showToast('الحد الأقصى 50 سؤالًا في الامتحان الواحد.', 'info');
+      return;
+    }
+    setQuestions((prev) => {
+      const copy: ExamQuestion = {
+        ...prev[idx],
+        id: `q_${Date.now().toString(36)}_${prev.length + 1}`,
+        options: [...prev[idx].options],
+      };
+      const next = [...prev];
+      next.splice(idx + 1, 0, copy);
+      return next;
+    });
+  };
+
+  const handleSaveExam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isFullAdmin) return;
+    const cleanQuestions = questions
+      .filter((q) => q.prompt.trim().length > 0)
+      .slice(0, 50)
+      .map((q, idx) => ({
+        id: q.id || `q_${idx + 1}`,
+        type: q.type,
+        prompt: q.prompt.trim().slice(0, 600),
+        options: q.options.map((o) => o.trim()).filter(Boolean).slice(0, 10),
+        correctAnswer: q.correctAnswer.trim().slice(0, 400),
+        marks: Math.max(0.5, Number(q.marks) || 1),
+        section: q.section?.slice(0, 80) || '',
+      }));
+
+    if (title.trim().length < 2 || cleanQuestions.length === 0) {
+      showToast('أدخل عنوان الامتحان وسؤالًا واحدًا على الأقل.', 'error');
+      return;
+    }
+
+    const totalMarks = Math.round(cleanQuestions.reduce((s, q) => s + q.marks, 0) * 100) / 100;
+    if (totalMarks < 1) {
+      showToast('إجمالي درجات الامتحان يجب أن يكون درجة واحدة على الأقل.', 'error');
+      return;
+    }
+    if (totalMarks > 1000) {
+      showToast('إجمالي درجات الامتحان يجب ألا يتجاوز 1000 درجة.', 'error');
+      return;
+    }
+
+    let availableFromMs: number | undefined;
+    let availableUntilMs: number | undefined;
+    if (examType === 'timed') {
+      const fromParsed = availableFromStr ? new Date(availableFromStr).getTime() : NaN;
+      const untilParsed = availableUntilStr ? new Date(availableUntilStr).getTime() : NaN;
+      if (!Number.isFinite(fromParsed) || !Number.isFinite(untilParsed)) {
+        showToast('يرجى تحديد موعد بداية وموعد انتهاء الامتحان المؤقت.', 'error');
+        return;
+      }
+      if (untilParsed <= fromParsed) {
+        showToast('موعد انتهاء الامتحان يجب أن يكون بعد موعد البداية.', 'error');
+        return;
+      }
+      availableFromMs = Math.round(fromParsed);
+      availableUntilMs = Math.round(untilParsed);
+    }
+
+    setSaving(true);
+    const finalSubject = (subject.trim() || activeSubjectNames[0] || 'عربي').slice(0, 80);
+    let finalSourceUrl = sourceFileUrl.trim().slice(0, 1000);
+    try {
+      // Strictly upload pending Word exam file ONLY now (on Save/Publish!) into exact:
+      // static data / {subject} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..نماذج_امتحانات_04}
+      if (pendingDocxFile && archiveToDrive) {
+        let token: string | null = null;
+        if (!driveConnected) {
+          token = await connectGoogleDrive();
+        }
+        if (driveConnected || token) {
+          setDriveArchiving(true);
+          try {
+            const folderSegments = getExamDrivePath(finalSubject, gradeId, examType);
+            const uploaded = await uploadFileToDrive({
+              file: pendingDocxFile,
+              folderSegments,
+              accessToken: token,
+            });
+            finalSourceUrl = uploaded.viewUrl;
+            setLastDrivePath(`static data / ${uploaded.drivePathLabel}`);
+            await onAudit(
+              'archive_exam_docx_drive',
+              'exam_file',
+              uploaded.fileId,
+              `رفع ملف امتحان Word "${pendingDocxFile.name}" عند الحفظ إلى ${uploaded.drivePathLabel}`,
+            );
+            showToast(`تم رفع نسخة Word في: ${uploaded.drivePathLabel}`, 'success');
+            if (uploaded.shareWarning) {
+              showToast(uploaded.shareWarning, 'info');
+            }
+          } catch (driveErr) {
+            if (driveErr instanceof DriveAuthExpiredError) {
+              disconnectGoogleDrive();
+              showToast(driveErr.message, 'error');
+            } else {
+              showToast(
+                driveErr instanceof Error
+                  ? `سيُحفظ الامتحان، لكن تعذر رفع نسخة Word إلى Drive: ${driveErr.message}`
+                  : 'سيُحفظ الامتحان، لكن تعذر رفع نسخة Word إلى Google Drive.',
+                'info',
+              );
+            }
+          } finally {
+            setDriveArchiving(false);
+          }
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        title: title.trim().slice(0, 180),
+        examType,
+        gradeId,
+        subject: finalSubject,
+        durationMinutes: Math.round(Math.max(5, Math.min(300, Number(durationMinutes) || 30))),
+        totalMarks,
+        questionsCount: cleanQuestions.length,
+        questions: cleanQuestions,
+        sourceFileName: sourceFileName.slice(0, 180),
+        isPublished,
+      };
+      if (finalSourceUrl) {
+        payload.sourceFileUrl = finalSourceUrl;
+      }
+      if (examType === 'timed' && availableFromMs && availableUntilMs) {
+        payload.availableFromMs = availableFromMs;
+        payload.availableUntilMs = availableUntilMs;
+        payload.singleAttempt = true;
+      }
+
+      if (editingExamId) {
+        await updateDoc(doc(db, 'exams', makeSafeId(editingExamId)), {
+          ...payload,
+          updatedAt: serverTimestamp(),
+        });
+        await onAudit(
+          'update_exam',
+          'exam',
+          editingExamId,
+          `تعديل امتحان "${String(payload.title)}" (${getGradeName(gradeId)} - ${finalSubject})`,
+        );
+        showToast('تم حفظ تعديلات الامتحان بنجاح', 'success');
+      } else {
+        const ref = doc(collection(db, 'exams'));
+        await setDoc(ref, {
+          ...payload,
+          createdBy: adminUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        // Automatically notify target grade only if published on creation
+        if (isPublished) {
+          try {
+            await setDoc(doc(collection(db, 'notifications')), {
+              target: `grade_${gradeId}`,
+              gradeId,
+              title: `امتحان جديد: ${String(payload.title).slice(0, 100)}`,
+              body: `تم إضافة ${getExamTypeLabel(examType)} في مادة ${finalSubject} لطلاب ${getGradeName(gradeId)}.`,
+              type: 'new_exam',
+              link: `/exams/${ref.id}`,
+              createdBy: adminUid,
+              createdAt: serverTimestamp(),
+            });
+          } catch (notifErr) {
+            console.warn('Exam notification write skipped:', notifErr);
+          }
+        }
+
+        await onAudit(
+          'create_exam',
+          'exam',
+          ref.id,
+          `${isPublished ? 'نشر' : 'حفظ مسودة'} امتحان "${String(payload.title)}" لصف ${getGradeName(gradeId)} (${finalSubject})`,
+        );
+        showToast(
+          isPublished ? 'تم نشر الامتحان بنجاح وإرساله لطلاب الصف' : 'تم حفظ الامتحان كمسودة بنجاح',
+          'success',
+        );
+      }
+
+      setShowCreator(false);
+      resetForm();
+      await onRefresh();
+    } catch (err) {
+      console.error('Failed to save exam:', err);
+      showToast('تعذر حفظ الامتحان. تأكد من اكتمال البيانات وصلاحيات الإدارة.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTogglePublish = async (ex: Exam) => {
+    if (!isFullAdmin) return;
+    setTogglingId(ex.id);
+    const nextState = !ex.isPublished;
+    try {
+      await updateDoc(doc(db, 'exams', makeSafeId(ex.id)), {
+        isPublished: nextState,
+        updatedAt: serverTimestamp(),
+      });
+      await onAudit(
+        nextState ? 'publish_exam' : 'unpublish_exam',
+        'exam',
+        ex.id,
+        `${nextState ? 'نشر' : 'إخفاء'} امتحان "${ex.title}"`,
+      );
+      showToast(nextState ? 'أصبح الامتحان ظاهرًا للطلاب الآن' : 'تم تحويل الامتحان إلى مسودة مخفية', 'success');
+      await onRefresh();
+    } catch {
+      showToast('تعذر تحديث حالة نشر الامتحان.', 'error');
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleDelete = async (ex: Exam) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'exams', makeSafeId(ex.id)));
+      setConfirmDeleteId(null);
+      await onAudit('delete_exam', 'exam', ex.id, `حذف امتحان "${ex.title}"`);
+      showToast('تم حذف الامتحان', 'info');
+      await onRefresh();
+    } catch {
+      showToast('تعذر حذف الامتحان.', 'error');
+    }
+  };
+
+  const examMatrixCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const ex of exams) {
+      const key = `${ex.gradeId}_${ex.examType}`;
+      map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    return map;
+  }, [exams]);
+
+  const filteredExams = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return exams.filter((ex) => {
+      if (gradeFilter !== 'all' && ex.gradeId !== gradeFilter) return false;
+      if (typeFilter !== 'all' && ex.examType !== typeFilter) return false;
+      if (statusFilter === 'published' && !ex.isPublished) return false;
+      if (statusFilter === 'draft' && ex.isPublished) return false;
+      if (q && !`${ex.title} ${ex.subject} ${ex.sourceFileName || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [exams, searchQuery, gradeFilter, typeFilter, statusFilter]);
+
+  const analytics = useMemo(() => {
+    return filteredExams.map((ex) => {
+      const exAttempts = attempts.filter((a) => a.examId === ex.id);
+      const avg = exAttempts.length
+        ? Math.round(exAttempts.reduce((s, a) => s + a.percentage, 0) / exAttempts.length)
+        : 0;
+      const passRate = exAttempts.length
+        ? Math.round((exAttempts.filter((a) => a.percentage >= 50).length / exAttempts.length) * 100)
+        : 0;
+
+      const wrongByQ = new Map<string, {prompt: string; count: number}>();
+      for (const a of exAttempts) {
+        for (const it of a.items) {
+          if (!it.isCorrect && it.source !== 'pending') {
+            const cur = wrongByQ.get(it.questionId) ?? {prompt: it.prompt, count: 0};
+            cur.count += 1;
+            wrongByQ.set(it.questionId, cur);
+          }
+        }
+      }
+      let hardest: {prompt: string; count: number} | null = null;
+      for (const v of wrongByQ.values()) {
+        if (!hardest || v.count > hardest.count) hardest = v;
+      }
+
+      return {exam: ex, count: exAttempts.length, avg, passRate, hardest};
+    });
+  }, [filteredExams, attempts]);
+
+  const liveMarksTotal = useMemo(
+    () => Math.round(questions.filter((q) => q.prompt.trim()).reduce((s, q) => s + (Number(q.marks) || 0), 0) * 100) / 100,
+    [questions],
+  );
+  const missingAnswersCount = useMemo(
+    () => questions.filter((q) => q.prompt.trim() && !q.correctAnswer.trim()).length,
+    [questions],
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">إدارة الامتحانات</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            ارفع أي ملف Word (.docx) يحتوي على الأسئلة وإجاباتها ليُقرأ تلقائيًا، أو أنشئ وعدّل الامتحانات مباشرة.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowAnalytics((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <BarChart3 className="w-4 h-4" />
+            {showAnalytics ? 'عرض القائمة' : 'تحليل الامتحانات'}
+          </button>
+
+          {isFullAdmin && (
+            <>
+              <label
+                className={`inline-flex items-center gap-1.5 rounded-lg border border-[#0B57D0] px-3.5 py-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 ${
+                  parsingDocx ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
+                <FileUp className="w-4 h-4" />
+                {parsingDocx ? 'جاري قراءة الأسئلة والإجابات...' : 'رفع ملف Word'}
+                <input
+                  type="file"
+                  accept=".docx"
+                  disabled={parsingDocx}
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleDocxUpload(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+
+              <button
+                onClick={openNewExam}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                امتحان جديد
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Google Drive Word Archive Bar */}
+      {isFullAdmin && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <FolderOpen className="w-4 h-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+              <span className="font-bold text-slate-900 dark:text-white">أرشفة ملفات الامتحان في Google Drive</span>
+              {driveConnected ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  متصل
+                </span>
+              ) : (
+                <span className="text-slate-500 dark:text-slate-400">غير متصل</span>
+              )}
+              <a
+                href={`https://drive.google.com/drive/folders/${DRIVE_ROOT_FOLDER_ID}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[#0B57D0] dark:text-blue-400 hover:underline font-medium"
+              >
+                فتح مجلد Drive
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              مسار الحفظ عند رفع Word: <span className="font-mono text-slate-700 dark:text-slate-200">{targetDrivePathLabel}</span>
+              {driveArchiving && (
+                <span className="inline-flex items-center gap-1 mr-2 text-[#0B57D0] dark:text-blue-400 font-semibold">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  جاري حفظ نسخة Word...
+                </span>
+              )}
+              {!driveArchiving && lastDrivePath && (
+                <span className="mr-2 text-emerald-700 dark:text-emerald-400 font-semibold">
+                  · تم الحفظ في {lastDrivePath}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {driveConnected ? (
+              <>
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={archiveToDrive}
+                    onChange={(e) => setArchiveToDrive(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#0B57D0]"
+                  />
+                  حفظ نسخة Word في Google Drive
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    disconnectGoogleDrive();
+                    showToast('تم فصل جلسة Google Drive مؤقتًا', 'info');
+                  }}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  فصل الجلسة
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={driveConnecting}
+                onClick={() => void handleConnectDrive()}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              >
+                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                </svg>
+                {driveConnecting ? 'جاري الربط...' : 'ربط Google Drive'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Grade x Exam Type Coverage Matrix */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+        <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            خريطة تغطية الامتحانات (كل مرحلة × كل قسم)
+          </h3>
+          <span className="text-[11px] text-slate-500">
+            اضغط على أي خلية لتصفية القائمة وتحديد الصف والقسم الافتراضي للرفع
+          </span>
+        </div>
+        <table className="w-full text-xs text-right">
+          <thead>
+            <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+              <th className="py-2.5 px-4 font-semibold">الصف الدراسي</th>
+              {EXAM_TYPES.map((t) => (
+                <th key={t.id} className="py-2.5 px-3 text-center font-semibold">
+                  {t.label}
+                </th>
+              ))}
+              <th className="py-2.5 px-3 text-center font-semibold">الإجمالي</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            {GRADES.map((g) => {
+              let rowTotal = 0;
+              return (
+                <tr key={g.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                  <td className="py-2 px-4 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                    {g.name}
+                  </td>
+                  {EXAM_TYPES.map((t) => {
+                    const count = examMatrixCounts.get(`${g.id}_${t.id}`) ?? 0;
+                    rowTotal += count;
+                    const active = gradeFilter === g.id && typeFilter === t.id;
+                    return (
+                      <td key={t.id} className="py-1.5 px-2 text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGradeFilter(g.id);
+                            setTypeFilter(t.id);
+                            setGradeId(g.id);
+                            setExamType(t.id);
+                          }}
+                          className={`inline-flex items-center justify-center min-w-[44px] rounded-md px-2 py-1 font-mono tabular-nums font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#0B57D0] text-white'
+                              : count > 0
+                                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-400 hover:bg-blue-50 hover:text-[#0B57D0] dark:bg-slate-800 dark:text-slate-500'
+                          }`}
+                          title={`اختيار ${g.name} — ${t.label}`}
+                        >
+                          {count}
+                        </button>
+                      </td>
+                    );
+                  })}
+                  <td className="py-2 px-3 text-center font-mono tabular-nums font-bold text-slate-700 dark:text-slate-200">
+                    {rowTotal}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Exam Creator / Editor / Docx Preview */}
+      {showCreator && isFullAdmin && (
+        <form
+          ref={formRef}
+          onSubmit={(e) => void handleSaveExam(e)}
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {editingExamId
+                  ? `تعديل الامتحان: ${title || 'بدون عنوان'}`
+                  : sourceFileName
+                    ? `معاينة الامتحان المستورد (${sourceFileName})`
+                    : 'إنشاء امتحان إلكتروني'}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                {questions.length} سؤال · إجمالي الدرجات: {liveMarksTotal}
+                {missingAnswersCount > 0 ? ` · ${missingAnswersCount} سؤال بدون إجابة` : ' · جميع الإجابات جاهزة'}
+                {parsedBy ? (parsedBy === 'ai' ? ' · استخراج ذكي تلقائي' : ' · استخراج محلي') : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreator(false);
+                resetForm();
+              }}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+            >
+              إلغاء
+            </button>
+          </div>
+
+          {warnings.length > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+              {warnings.map((w, i) => (
+                <div key={i}>• {w}</div>
+              ))}
+            </div>
+          )}
+
+          {pendingDocxFile && archiveToDrive && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-800 px-3.5 py-2.5 text-xs text-slate-800 dark:text-slate-200 space-y-1">
+              <div className="font-bold text-[#0B57D0] dark:text-blue-400">
+                ملف Word مرفق جاهز للرفع عند الحفظ فقط: {pendingDocxFile.name}
+              </div>
+              <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300" dir="ltr">
+                {targetDrivePathLabel}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="عنوان الامتحان"
+              className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+            />
+            <div className="flex gap-1.5">
+              <select
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+              >
+                {activeSubjectNames.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+                {subject && !activeSubjectNames.includes(subject) && (
+                  <option value={subject}>{subject}</option>
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={() => setAddingSubject((v) => !v)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-bold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer shrink-0"
+                title="إضافة مادة جديدة"
+              >
+                + مادة
+              </button>
+            </div>
+            <input
+              type="number"
+              min={5}
+              max={300}
+              value={durationMinutes}
+              onChange={(e) => setDurationMinutes(Number(e.target.value))}
+              placeholder="المدة بالدقائق"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white font-mono"
+            />
+            {addingSubject && (
+              <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2.5">
+                <input
+                  type="text"
+                  value={newSubjectName}
+                  onChange={(e) => setNewSubjectName(e.target.value)}
+                  placeholder="اسم المادة الجديدة (مثال: دراسات اجتماعية، لغة إنجليزية)"
+                  className="flex-1 min-w-[200px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleQuickAddSubject()}
+                  className="rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                >
+                  حفظ المادة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingSubject(false);
+                    setNewSubjectName('');
+                  }}
+                  className="text-xs font-semibold text-slate-500 px-2 py-1 cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            )}
+            <select
+              value={gradeId}
+              onChange={(e) => setGradeId(Number(e.target.value))}
+              className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+            >
+              {GRADES.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={examType}
+              onChange={(e) => {
+                const next = e.target.value as ExamType;
+                setExamType(next);
+                if (next === 'timed' && !availableFromStr && !availableUntilStr) {
+                  const start = Date.now() + 15 * 60 * 1000;
+                  const end = start + Math.max(30, Number(durationMinutes) || 30) * 60 * 1000;
+                  setAvailableFromStr(toLocalDateTimeInput(start));
+                  setAvailableUntilStr(toLocalDateTimeInput(end));
+                }
+              }}
+              className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+            >
+              {EXAM_TYPES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {examType === 'timed' && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 dark:border-amber-800/70 dark:bg-amber-950/30 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                  إعدادات الامتحان المؤقت (متاح لمحاولة واحدة فقط لكل طالب)
+                </div>
+                <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                  يظهر عدّ تنازلي تلقائي في أعلى المنصة حتى موعد البداية
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200 block">موعد بداية الإتاحة</span>
+                  <input
+                    type="datetime-local"
+                    required
+                    value={availableFromStr}
+                    onChange={(e) => setAvailableFromStr(e.target.value)}
+                    className="w-full rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white font-mono"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200 block">موعد انتهاء الإتاحة</span>
+                  <input
+                    type="datetime-local"
+                    required
+                    value={availableUntilStr}
+                    onChange={(e) => setAvailableUntilStr(e.target.value)}
+                    className="w-full rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white font-mono"
+                  />
+                </label>
+              </div>
+              <p className="text-[11px] text-amber-900/80 dark:text-amber-200/80">
+                بمجرد أن يضغط الطالب على بدء الامتحان المؤقت يُقفل عليه إعادة الدخول نهائيًا، وعند انتهاء مدة الحل ({durationMinutes} دقيقة) أو حلول موعد النهاية (أيهما أقرب) يُغلق الامتحان تلقائيًا وتُسجَّل درجته الحالية.
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isPublished}
+                onChange={(e) => setIsPublished(e.target.checked)}
+                className="w-4 h-4 accent-[#0B57D0]"
+              />
+              نشر الامتحان وإتاحته لطلاب الصف مباشرة
+            </label>
+            {pendingDocxFile && (
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={archiveToDrive}
+                  onChange={(e) => setArchiveToDrive(e.target.checked)}
+                  className="w-4 h-4 accent-[#0B57D0]"
+                />
+                رفع ملف Word إلى Google Drive عند الضغط على حفظ
+              </label>
+            )}
+          </div>
+
+          <div className="space-y-4">
+            {questions.map((q, idx) => {
+              const missingAnswer = !q.correctAnswer.trim();
+              return (
+                <div
+                  key={q.id}
+                  className={`rounded-lg border p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40 ${
+                    missingAnswer
+                      ? 'border-amber-300 dark:border-amber-700'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      <span className="tabular-nums">سؤال {idx + 1}</span>
+                      <select
+                        value={q.type}
+                        onChange={(e) => {
+                          const nextType = e.target.value as QuestionType;
+                          updateQuestion(idx, {
+                            type: nextType,
+                            options:
+                              nextType === 'true_false'
+                                ? ['صح', 'خطأ']
+                                : nextType === 'essay'
+                                  ? []
+                                  : q.options.length > 0
+                                    ? q.options
+                                    : ['', '', '', ''],
+                            correctAnswer:
+                              nextType === 'true_false' && !['صح', 'خطأ'].includes(q.correctAnswer)
+                                ? 'صح'
+                                : q.correctAnswer,
+                          });
+                        }}
+                        className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs"
+                      >
+                        <option value="mcq">اختيار من متعدد</option>
+                        <option value="true_false">صح / خطأ</option>
+                        <option value="order">ترتيب</option>
+                        <option value="essay">مقالي</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0.5"
+                        value={q.marks}
+                        onChange={(e) => updateQuestion(idx, {marks: Number(e.target.value)})}
+                        className="w-16 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono"
+                      />
+                      <span className="text-slate-400">درجة</span>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveQuestion(idx, -1)}
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                        title="تحريك لأعلى"
+                        aria-label="تحريك السؤال لأعلى"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === questions.length - 1}
+                        onClick={() => moveQuestion(idx, 1)}
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                        title="تحريك لأسفل"
+                        aria-label="تحريك السؤال لأسفل"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => duplicateQuestion(idx)}
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                        title="نسخ السؤال"
+                        aria-label="نسخ السؤال"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuestions((p) => p.filter((_, i) => i !== idx))}
+                        className="mr-1 text-xs text-red-600 hover:underline cursor-pointer"
+                      >
+                        حذف
+                      </button>
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={q.prompt}
+                    onChange={(e) => updateQuestion(idx, {prompt: e.target.value})}
+                    placeholder="نص السؤال..."
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                  />
+
+                  {(q.type === 'mcq' || q.type === 'order') && (
+                    <input
+                      type="text"
+                      value={q.options.join(' | ')}
+                      onChange={(e) =>
+                        updateQuestion(idx, {
+                          options: e.target.value.split('|').map((s) => s.trim()),
+                        })
+                      }
+                      placeholder="الاختيارات أو العناصر مفصولة بعلامة | (مثال: خيار 1 | خيار 2 | خيار 3)"
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-200"
+                    />
+                  )}
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <label className="font-semibold text-slate-600 dark:text-slate-300">
+                        {q.type === 'essay'
+                          ? 'الإجابة النموذجية (تُستخدم لتصحيح الذكاء الاصطناعي)'
+                          : 'الإجابة الصحيحة (تُستخدم للتصحيح التلقائي)'}
+                      </label>
+                      {missingAnswer && (
+                        <span className="font-semibold text-amber-700 dark:text-amber-400">
+                          أضف الإجابة قبل النشر
+                        </span>
+                      )}
+                    </div>
+                    {q.type === 'true_false' ? (
+                      <div className="flex gap-2">
+                        {['صح', 'خطأ'].map((val) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => updateQuestion(idx, {correctAnswer: val})}
+                            className={`rounded-lg border px-4 py-1.5 text-xs font-semibold cursor-pointer ${
+                              q.correctAnswer === val
+                                ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {val}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        value={q.correctAnswer}
+                        onChange={(e) => updateQuestion(idx, {correctAnswer: e.target.value})}
+                        placeholder={q.type === 'essay' ? 'الإجابة النموذجية للتصحيح بالذكاء الاصطناعي' : 'الإجابة الصحيحة'}
+                        className={`w-full rounded-lg border bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 ${
+                          missingAnswer
+                            ? 'border-amber-400 dark:border-amber-600'
+                            : 'border-slate-200 dark:border-slate-700'
+                        }`}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => addQuestion('mcq')} className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold cursor-pointer">+ اختيار</button>
+              <button type="button" onClick={() => addQuestion('true_false')} className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold cursor-pointer">+ صح/خطأ</button>
+              <button type="button" onClick={() => addQuestion('order')} className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold cursor-pointer">+ ترتيب</button>
+              <button type="button" onClick={() => addQuestion('essay')} className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold cursor-pointer">+ مقالي</button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+            >
+              {saving
+                ? 'جاري الحفظ...'
+                : editingExamId
+                  ? 'حفظ تعديلات الامتحان'
+                  : isPublished
+                    ? 'نشر الامتحان وإرسال إشعار للصف'
+                    : 'حفظ كمسودة'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreator(false);
+                resetForm();
+              }}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              إلغاء
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Search & Filter Toolbar */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="بحث بعنوان الامتحان أو المادة..."
+            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-xs text-slate-900 dark:text-white"
+          />
+        </div>
+        <select
+          value={gradeFilter}
+          onChange={(e) => setGradeFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+        >
+          <option value="all">كل الصفوف</option>
+          {GRADES.map((g) => (
+            <option key={g.id} value={g.id}>{g.name}</option>
+          ))}
+        </select>
+        <select
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value as ExamType | 'all')}
+          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+        >
+          <option value="all">كل الأنواع</option>
+          {EXAM_TYPES.map((t) => (
+            <option key={t.id} value={t.id}>{t.label}</option>
+          ))}
+        </select>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'all' | 'published' | 'draft')}
+          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+        >
+          <option value="all">كل الحالات</option>
+          <option value="published">منشور للطلاب</option>
+          <option value="draft">مسودة مخفية</option>
+        </select>
+      </div>
+
+      {/* Analytics Table or Exam Listing */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+        {showAnalytics ? (
+          <table className="w-full text-sm text-right">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                <th className="py-3 px-4">الامتحان</th>
+                <th className="py-3 px-4">الصف</th>
+                <th className="py-3 px-4">المحاولات</th>
+                <th className="py-3 px-4">المتوسط</th>
+                <th className="py-3 px-4">نسبة النجاح</th>
+                <th className="py-3 px-4">أصعب سؤال</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {analytics.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-sm text-slate-500">
+                    لا توجد امتحانات مطابقة للبحث.
+                  </td>
+                </tr>
+              ) : (
+                analytics.map((row) => (
+                  <tr key={row.exam.id}>
+                    <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">{row.exam.title}</td>
+                    <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">{getGradeName(row.exam.gradeId)}</td>
+                    <td className="py-3 px-4 font-mono tabular-nums">{row.count}</td>
+                    <td className="py-3 px-4 font-mono tabular-nums font-semibold text-[#0B57D0]">{row.avg}%</td>
+                    <td className="py-3 px-4 font-mono tabular-nums">{row.passRate}%</td>
+                    <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 max-w-xs truncate">
+                      {row.hardest ? `${row.hardest.prompt} (${row.hardest.count} خطأ)` : '—'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        ) : (
+          <table className="w-full text-sm text-right">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                <th className="py-3 px-4">الامتحان</th>
+                <th className="py-3 px-4">الصف</th>
+                <th className="py-3 px-4">الأسئلة</th>
+                <th className="py-3 px-4">المدة</th>
+                <th className="py-3 px-4">المحاولات</th>
+                <th className="py-3 px-4">الحالة</th>
+                <th className="py-3 px-4">إجراءات</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredExams.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
+                    لا توجد امتحانات مطابقة. ارفع ملف Word أو أنشئ امتحانًا جديدًا.
+                  </td>
+                </tr>
+              ) : (
+                filteredExams.map((ex) => {
+                  const cnt = attempts.filter((a) => a.examId === ex.id).length;
+                  const confirming = confirmDeleteId === ex.id;
+                  return (
+                    <tr key={ex.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">
+                        <Link to={`/exams/${ex.id}`} className="hover:text-[#0B57D0] dark:hover:text-blue-400">
+                          {ex.title}
+                        </Link>
+                        <div className="text-xs font-normal text-slate-500">
+                          {ex.subject} · {getExamTypeLabel(ex.examType)}
+                        </div>
+                        {ex.examType === 'timed' && ex.availableFromMs && ex.availableUntilMs && (
+                          <div className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                            {Date.now() < ex.availableFromMs
+                              ? 'قادم'
+                              : Date.now() >= ex.availableUntilMs
+                                ? 'انتهى'
+                                : 'متاح الآن'}{' '}
+                            · من {formatScheduleLabel(ex.availableFromMs)} إلى {formatScheduleLabel(ex.availableUntilMs)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {getGradeName(ex.gradeId)}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums">{ex.questionsCount}</td>
+                      <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">{ex.durationMinutes} د</td>
+                      <td className="py-3 px-4 font-mono tabular-nums">{cnt}</td>
+                      <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
+                        {isFullAdmin ? (
+                          <button
+                            type="button"
+                            disabled={togglingId === ex.id}
+                            onClick={() => void handleTogglePublish(ex)}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold cursor-pointer ${
+                              ex.isPublished
+                                ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950/30'
+                                : 'border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                            }`}
+                            title={ex.isPublished ? 'إخفاء عن الطلاب' : 'نشر للطلاب'}
+                          >
+                            {ex.isPublished ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                            {ex.isPublished ? 'منشور' : 'مسودة'}
+                          </button>
+                        ) : (
+                          <span className={ex.isPublished ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}>
+                            {ex.isPublished ? 'منشور' : 'مسودة'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {ex.examType === 'timed' && (
+                            <Link
+                              to={`/admin?tab=monitor&exam=${ex.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40 px-2 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100"
+                            >
+                              <Radio className="w-3.5 h-3.5" />
+                              مراقبة
+                            </Link>
+                          )}
+                          <Link
+                            to={`/exams/${ex.id}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            عرض
+                          </Link>
+                          {isFullAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditExam(ex)}
+                                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                                title="تعديل الامتحان"
+                                aria-label="تعديل الامتحان"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openDuplicateExam(ex)}
+                                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                                title="نسخ الامتحان"
+                                aria-label="نسخ الامتحان"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                              {confirming ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDelete(ex)}
+                                    className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                                  >
+                                    تأكيد
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
+                                  >
+                                    إلغاء
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(ex.id)}
+                                  className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                  title="حذف الامتحان"
+                                  aria-label="حذف الامتحان"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+};

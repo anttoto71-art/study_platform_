@@ -1,0 +1,424 @@
+{
+  "entities": {
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Administrative or read-only viewer role record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "viewer"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt"]
+    },
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Private student profile containing PII (phone, email) isolated per owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 20, "pattern": "^(01[0-9]{9})?$" },
+        "gradeId": { "type": "integer" },
+        "school": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "hideInLeaderboard": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "gradeId", "school", "hideInLeaderboard", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Non-PII public grade ranking summary for students.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "aliasName": { "type": "string", "maxLength": 60 },
+        "gradeId": { "type": "integer" },
+        "hideInLeaderboard": { "type": "boolean" },
+        "avgScore": { "type": "number" },
+        "attemptsCount": { "type": "integer" },
+        "bestScore": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "aliasName", "gradeId", "hideInLeaderboard", "avgScore", "attemptsCount", "bestScore", "updatedAt"]
+    },
+    "LibraryItem": {
+      "title": "LibraryItem",
+      "description": "Study material PDF resource organized by category, grade, and folder.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "category": { "type": "string", "enum": ["textbooks", "external", "notes", "summaries"] },
+        "gradeId": { "type": "integer" },
+        "folder": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 500 },
+        "fileUrl": { "type": "string", "maxLength": 1000 },
+        "fileSizeMb": { "type": "number" },
+        "pagesCount": { "type": "integer" },
+        "orderIndex": { "type": "integer" },
+        "isHealthy": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "gradeId", "folder", "subject", "fileUrl", "pagesCount", "orderIndex", "isHealthy", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "Electronic exam parsed from Word or authored directly in the admin console.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "examType": { "type": "string", "enum": ["lesson", "unit", "comprehensive", "models", "timed"] },
+        "gradeId": { "type": "integer" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "durationMinutes": { "type": "integer" },
+        "totalMarks": { "type": "number" },
+        "questionsCount": { "type": "integer" },
+        "questions": { "type": "array", "description": "Bounded list of up to 50 structured exam questions." },
+        "sourceFileName": { "type": "string", "maxLength": 180 },
+        "sourceFileUrl": { "type": "string", "maxLength": 1000 },
+        "availableFromMs": { "type": "integer" },
+        "availableUntilMs": { "type": "integer" },
+        "singleAttempt": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "examType", "gradeId", "subject", "durationMinutes", "totalMarks", "questionsCount", "questions", "isPublished", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ExamOpen": {
+      "title": "ExamOpen",
+      "description": "Server-anchored timestamp when a student started an exam.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "durationMinutes": { "type": "integer" },
+        "openedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "examId", "durationMinutes", "openedAtMs", "createdAt"]
+    },
+    "ExamDraft": {
+      "title": "ExamDraft",
+      "description": "Cloud-synced autosaved draft answers for an in-progress exam.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "answers": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "examId", "answers", "updatedAt"]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "Submitted student exam attempt with objective, AI essay, or manual grading.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 100 },
+        "gradeId": { "type": "integer" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examTitle": { "type": "string", "maxLength": 180 },
+        "examType": { "type": "string", "enum": ["lesson", "unit", "comprehensive", "models", "timed"] },
+        "subject": { "type": "string", "maxLength": 80 },
+        "items": { "type": "array", "description": "Bounded list of up to 50 graded question records." },
+        "objectiveScore": { "type": "number" },
+        "essayScore": { "type": "number" },
+        "totalScore": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "percentage": { "type": "number" },
+        "hasPendingEssay": { "type": "boolean" },
+        "hasManualGrade": { "type": "boolean" },
+        "isLate": { "type": "boolean" },
+        "durationSeconds": { "type": "integer" },
+        "gradingStatus": { "type": "string", "enum": ["graded", "grading_ai", "pending", "manual"] },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "studentName", "gradeId", "examId", "examTitle", "examType", "subject", "items", "objectiveScore", "essayScore", "totalScore", "maxScore", "percentage", "hasPendingEssay", "hasManualGrade", "isLate", "durationSeconds", "gradingStatus", "submittedAt", "updatedAt"]
+    },
+    "FileView": {
+      "title": "FileView",
+      "description": "Tracks a library item opened by a student for viewed checkmarks and resume banner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemTitle": { "type": "string", "maxLength": 180 },
+        "category": { "type": "string", "enum": ["textbooks", "external", "notes", "summaries"] },
+        "gradeId": { "type": "integer" },
+        "viewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "itemId", "itemTitle", "category", "gradeId", "viewedAt"]
+    },
+    "MistakeLog": {
+      "title": "MistakeLog",
+      "description": "Objective question mistake record used by the /practice mistake trainer.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examTitle": { "type": "string", "maxLength": 180 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "questionId": { "type": "string", "maxLength": 100 },
+        "prompt": { "type": "string", "maxLength": 600 },
+        "questionType": { "type": "string", "enum": ["true_false", "mcq", "order"] },
+        "options": { "type": "array" },
+        "correctAnswer": { "type": "string", "maxLength": 400 },
+        "wrongCount": { "type": "integer" },
+        "mastered": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "examId", "examTitle", "subject", "questionId", "prompt", "questionType", "options", "correctAnswer", "wrongCount", "mastered", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Broadcast or targeted student notification.",
+      "type": "object",
+      "properties": {
+        "target": { "type": "string", "maxLength": 140 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "gradeId": { "type": "integer" },
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 500 },
+        "type": { "type": "string", "enum": ["new_exam", "manual_grade", "ai_graded", "announcement"] },
+        "link": { "type": "string", "maxLength": 240 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["target", "title", "body", "type", "link", "createdBy", "createdAt"]
+    },
+    "NotificationRead": {
+      "title": "NotificationRead",
+      "description": "Per-student read receipt for notifications.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "notifId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "notifId", "readAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform configuration toggled by admins.",
+      "type": "object",
+      "properties": {
+        "showModelAnswers": { "type": "boolean" },
+        "aiGradingEnabled": { "type": "boolean" },
+        "aiDailyLimit": { "type": "integer" },
+        "pdfProtection": { "type": "boolean" },
+        "activityRetentionDays": { "type": "integer" },
+        "alertPendingThreshold": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["showModelAnswers", "aiGradingEnabled", "aiDailyLimit", "pdfProtection", "activityRetentionDays", "alertPendingThreshold", "updatedAt"]
+    },
+    "SystemAlert": {
+      "title": "SystemAlert",
+      "description": "Monitoring alert displayed in the admin dashboard.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 500 },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "category": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["open", "acknowledged", "ignored"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "severity", "category", "status", "createdAt", "updatedAt"]
+    },
+    "AiUsageLog": {
+      "title": "AiUsageLog",
+      "description": "Telemetry entry for Gemini essay grading requests.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "model": { "type": "string", "maxLength": 80 },
+        "success": { "type": "boolean" },
+        "latencyMs": { "type": "integer" },
+        "examId": { "type": "string", "maxLength": 128 },
+        "attemptId": { "type": "string", "maxLength": 128 },
+        "errorMessage": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "model", "success", "latencyMs", "examId", "attemptId", "createdAt"]
+    },
+    "AdminAudit": {
+      "title": "AdminAudit",
+      "description": "Audit log for administrative actions.",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "adminEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminUid", "adminEmail", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "SupportRequest": {
+      "title": "SupportRequest",
+      "description": "Student account recovery or change requests reviewed by admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "gradeId": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "resolved", "ignored"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "studentName", "gradeId", "note", "status", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Dynamic school subject managed by admins and mapped 1:1 to top-level Google Drive folders inside static data.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "orderIndex": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "orderIndex", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SupportChat": {
+      "title": "SupportChat",
+      "description": "Real-time floating support chat thread per student preserving AI and admin history.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "studentEmail": { "type": "string", "maxLength": 160 },
+        "gradeId": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ai", "waiting_admin", "admin_active", "resolved"] },
+        "lastMessageText": { "type": "string", "maxLength": 300 },
+        "lastMessageSender": { "type": "string", "enum": ["student", "ai", "admin", "system"] },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "unreadForAdmin": { "type": "integer" },
+        "unreadForStudent": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "studentName", "studentEmail", "gradeId", "status", "lastMessageText", "lastMessageSender", "lastMessageAt", "unreadForAdmin", "unreadForStudent", "createdAt", "updatedAt"]
+    },
+    "SupportChatMessage": {
+      "title": "SupportChatMessage",
+      "description": "Immutable message inside a student support chat thread (student, AI, admin, or system handoff).",
+      "type": "object",
+      "properties": {
+        "sender": { "type": "string", "enum": ["student", "ai", "admin", "system"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sender", "senderName", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Admin and viewer roles."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Private student profiles with PII."
+    },
+    "/leaderboardEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public non-PII grade ranking records."
+    },
+    "/libraryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/LibraryItem" },
+      "description": "Study library PDF resources."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Electronic exams and questions."
+    },
+    "/examOpens/{openId}": {
+      "schema": { "$ref": "#/entities/ExamOpen" },
+      "description": "Per-student exam start timestamps."
+    },
+    "/examDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/ExamDraft" },
+      "description": "Per-student autosaved exam drafts."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamAttempt" },
+      "description": "Submitted student exam attempts."
+    },
+    "/fileViews/{viewId}": {
+      "schema": { "$ref": "#/entities/FileView" },
+      "description": "Per-student viewed library items."
+    },
+    "/mistakeLogs/{logId}": {
+      "schema": { "$ref": "#/entities/MistakeLog" },
+      "description": "Per-student objective question mistakes for /practice."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Notifications sent to grades or individual students."
+    },
+    "/notificationReads/{readId}": {
+      "schema": { "$ref": "#/entities/NotificationRead" },
+      "description": "Per-student read tracking for notifications."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global platform configuration."
+    },
+    "/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SystemAlert" },
+      "description": "Admin monitoring alerts."
+    },
+    "/aiUsageLog/{logId}": {
+      "schema": { "$ref": "#/entities/AiUsageLog" },
+      "description": "AI essay grading usage telemetry."
+    },
+    "/adminAudit/{auditId}": {
+      "schema": { "$ref": "#/entities/AdminAudit" },
+      "description": "Administrative action audit log."
+    },
+    "/supportRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/SupportRequest" },
+      "description": "Student account assistance requests."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Dynamic subjects configured by admins (e.g. عربي، علوم، رياضيات)."
+    },
+    "/supportChats/{studentId}": {
+      "schema": { "$ref": "#/entities/SupportChat" },
+      "description": "Real-time floating support chat threads keyed by student UID."
+    },
+    "/supportChats/{studentId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportChatMessage" },
+      "description": "Immutable message history for student support chats (AI + admin + student)."
+    }
+  }
+}

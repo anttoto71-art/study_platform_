@@ -1,0 +1,56 @@
+import {BrowserRouter, Route, Routes} from 'react-router-dom';
+import {AppProvider} from './contexts/AppContext';
+import {ErrorBoundary} from './components/ErrorBoundary';
+import {Header} from './components/Header';
+import {Footer} from './components/Footer';
+import {OfflineIndicator} from './components/PWAInstallButton';
+import {FloatingSupportChat} from './components/FloatingSupportChat';
+import {TimedExamBanner} from './components/TimedExamBanner';
+import {HomePage} from './pages/HomePage';
+import {LibraryPage} from './pages/LibraryPage';
+import {ExamsPage} from './pages/ExamsPage';
+import {ExamRunnerPage} from './pages/ExamRunnerPage';
+import {PracticePage} from './pages/PracticePage';
+import {ResultsPage} from './pages/ResultsPage';
+import {LeaderboardPage} from './pages/LeaderboardPage';
+import {NotificationsPage} from './pages/NotificationsPage';
+import {ProfilePage} from './pages/ProfilePage';
+import {AdminPage} from './pages/AdminPage';
+import {PrivacyPage} from './pages/PrivacyPage';
+import {NotFoundPage} from './pages/NotFoundPage';
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppProvider>
+        <BrowserRouter>
+          <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+            <Header />
+            <TimedExamBanner />
+            <div className="flex-1">
+              <Routes>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/library" element={<LibraryPage />} />
+                <Route path="/library/:category" element={<LibraryPage />} />
+                <Route path="/exams" element={<ExamsPage />} />
+                <Route path="/exams/:examId" element={<ExamRunnerPage />} />
+                <Route path="/practice" element={<PracticePage />} />
+                <Route path="/results" element={<ResultsPage />} />
+                <Route path="/results/:attemptId" element={<ResultsPage />} />
+                <Route path="/leaderboard" element={<LeaderboardPage />} />
+                <Route path="/notifications" element={<NotificationsPage />} />
+                <Route path="/profile" element={<ProfilePage />} />
+                <Route path="/admin" element={<AdminPage />} />
+                <Route path="/privacy" element={<PrivacyPage />} />
+                <Route path="*" element={<NotFoundPage />} />
+              </Routes>
+            </div>
+            <Footer />
+            <OfflineIndicator />
+            <FloatingSupportChat />
+          </div>
+        </BrowserRouter>
+      </AppProvider>
+    </ErrorBoundary>
+  );
+}

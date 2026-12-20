@@ -1,0 +1,2015 @@
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {useSearchParams} from 'react-router-dom';
+import {
+  Activity,
+  AlertCircle,
+  Bell,
+  BookMarked,
+  BookOpen,
+  ClipboardList,
+  Database,
+  Download,
+  FileBarChart,
+  LayoutDashboard,
+  MessageSquare,
+  Pencil,
+  Radio,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  Shield,
+  Sparkles,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import {authedFetch, db, makeSafeId} from '../lib/firebase';
+import {useApp} from '../contexts/AppContext';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  DEFAULT_SETTINGS,
+  getGradeName,
+  getGradeShort,
+  GRADES,
+  type AdminAudit,
+  type AdminMember,
+  type AiUsageLog,
+  type Exam,
+  type ExamAttempt,
+  type LibraryItem,
+  type NotificationItem,
+  type PlatformSettings,
+  type StudentProfile,
+  type SupportRequest,
+  type SystemAlert,
+} from '../types';
+import {
+  downloadCsv,
+  formatArabicDate,
+  getTimestampMs,
+  isValidEgyptianPhone,
+  normalizeDigits,
+} from '../utils/arabic';
+import {seedStarterContent} from '../utils/seedData';
+import {useSEO} from '../utils/seo';
+import {AdminExamsTab} from './admin/AdminExamsTab';
+import {AdminResultsTab} from './admin/AdminResultsTab';
+import {AdminContentTab} from './admin/AdminContentTab';
+import {AdminSubjectsTab} from './admin/AdminSubjectsTab';
+import {AdminMonitorTab} from './admin/AdminMonitorTab';
+
+type AdminTab =
+  | 'overview'
+  | 'students'
+  | 'results'
+  | 'exams'
+  | 'monitor'
+  | 'content'
+  | 'subjects'
+  | 'notifications'
+  | 'ai'
+  | 'alerts'
+  | 'support'
+  | 'settings'
+  | 'admins';
+
+const VALID_TABS: AdminTab[] = [
+  'overview',
+  'students',
+  'results',
+  'exams',
+  'monitor',
+  'content',
+  'subjects',
+  'notifications',
+  'ai',
+  'alerts',
+  'support',
+  'settings',
+  'admins',
+];
+
+export const AdminPage: React.FC = () => {
+  const {user, authReady, isAdmin, isFullAdmin, adminRole, settings, refreshSettings, loginWithGoogle, showToast, activeSubjectNames} = useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab') as AdminTab | null;
+
+  const [tab, setTabState] = useState<AdminTab>(
+    tabParam && VALID_TABS.includes(tabParam) ? tabParam : 'overview',
+  );
+  const setTab = useCallback(
+    (next: AdminTab) => {
+      setTabState(next);
+      const sp = new URLSearchParams(searchParams);
+      if (next === 'overview') sp.delete('tab');
+      else sp.set('tab', next);
+      setSearchParams(sp, {replace: true});
+    },
+    [searchParams, setSearchParams],
+  );
+  useEffect(() => {
+    if (tabParam && VALID_TABS.includes(tabParam) && tabParam !== tab) {
+      setTabState(tabParam);
+    }
+  }, [tabParam, tab]);
+  const [loading, setLoading] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [rawStudents, setRawStudents] = useState<StudentProfile[]>([]);
+  const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [alerts, setAlerts] = useState<SystemAlert[]>([]);
+  const [aiLogs, setAiLogs] = useState<AiUsageLog[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AdminAudit[]>([]);
+  const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
+  const [adminMembers, setAdminMembers] = useState<AdminMember[]>([]);
+
+  // Students filters & edit modal
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentGradeFilter, setStudentGradeFilter] = useState<number | 'all'>('all');
+  const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
+  const [editingStudent, setEditingStudent] = useState<StudentProfile | null>(null);
+  const [editStuName, setEditStuName] = useState('');
+  const [editStuPhone, setEditStuPhone] = useState('');
+  const [editStuGrade, setEditStuGrade] = useState(4);
+  const [editStuSchool, setEditStuSchool] = useState('');
+  const [editStuHideLb, setEditStuHideLb] = useState(false);
+  const [savingStudent, setSavingStudent] = useState(false);
+
+  // Broadcast notifications form
+  const [notifTargetMode, setNotifTargetMode] = useState<'all' | 'grade' | 'student'>('all');
+  const [notifGradeId, setNotifGradeId] = useState(4);
+  const [notifStudentUid, setNotifStudentUid] = useState('');
+  const [notifTitle, setNotifTitle] = useState('');
+  const [notifBody, setNotifBody] = useState('');
+  const [notifLink, setNotifLink] = useState('/notifications');
+  const [sendingNotif, setSendingNotif] = useState(false);
+  const [confirmDeleteNotifId, setConfirmDeleteNotifId] = useState<string | null>(null);
+
+  // Alerts creation
+  const [alertTitle, setAlertTitle] = useState('');
+  const [alertMessage, setAlertMessage] = useState('');
+  const [alertSeverity, setAlertSeverity] = useState<'info' | 'warning' | 'critical'>('info');
+  const [alertCategory, setAlertCategory] = useState('عام');
+  const [creatingAlert, setCreatingAlert] = useState(false);
+
+  // Support delete confirm
+  const [confirmDeleteSupportId, setConfirmDeleteSupportId] = useState<string | null>(null);
+
+  // Settings & AI
+  const [draftSettings, setDraftSettings] = useState<PlatformSettings>(settings);
+  const [aiHealthResult, setAiHealthResult] = useState<{ok: boolean; latencyMs: number; message: string} | null>(null);
+  const [seeding, setSeeding] = useState(false);
+
+  // Add / manage admin form
+  const [newAdminUid, setNewAdminUid] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminRole, setNewAdminRole] = useState<'admin' | 'viewer'>('viewer');
+  const [confirmDeleteAdminId, setConfirmDeleteAdminId] = useState<string | null>(null);
+  const [auditSearch, setAuditSearch] = useState('');
+
+  useSEO({
+    title: 'لوحة الإدارة',
+    description: 'إدارة الطلاب والنتائج والامتحانات والمحتوى والذكاء الاصطناعي وإعدادات منصة المذاكرة.',
+    path: '/admin',
+  });
+
+  useEffect(() => {
+    setDraftSettings(settings);
+  }, [settings]);
+
+  const userUid = user?.uid ?? null;
+
+  // Derive pure students (admins are NEVER students)
+  const students = useMemo(() => {
+    const adminUids = new Set(adminMembers.map((a) => a.uid));
+    const adminEmails = new Set(adminMembers.map((a) => a.email.trim().toLowerCase()));
+    if (userUid) adminUids.add(userUid);
+    adminEmails.add(BOOTSTRAP_ADMIN_EMAIL.toLowerCase());
+    return rawStudents.filter(
+      (s) => !adminUids.has(s.uid) && !adminEmails.has((s.email || '').trim().toLowerCase()),
+    );
+  }, [rawStudents, adminMembers, userUid]);
+
+  // Live real-time listeners for all admin collections
+  useEffect(() => {
+    if (!authReady) return;
+    if (!userUid || !isAdmin) {
+      setRawStudents([]);
+      setAttempts([]);
+      setExams([]);
+      setLibraryItems([]);
+      setNotifications([]);
+      setAlerts([]);
+      setAiLogs([]);
+      setAuditLogs([]);
+      setSupportRequests([]);
+      setAdminMembers([]);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    let settled = false;
+    const markReady = () => {
+      if (!settled) {
+        settled = true;
+        setLoading(false);
+      }
+    };
+
+    const unsubs = [
+      onSnapshot(
+        query(collection(db, 'students'), limit(200)),
+        (snap) => {
+          setRawStudents(snap.docs.map((d) => d.data() as StudentProfile));
+          markReady();
+        },
+        (err) => {
+          console.error('Admin live students error:', err);
+          markReady();
+        },
+      ),
+      onSnapshot(
+        query(collection(db, 'attempts'), orderBy('submittedAt', 'desc'), limit(200)),
+        (snap) => {
+          setAttempts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
+          markReady();
+        },
+        (err) => {
+          console.error('Admin live attempts error:', err);
+          markReady();
+        },
+      ),
+      onSnapshot(
+        query(collection(db, 'exams'), limit(150)),
+        (snap) => {
+          setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
+        },
+        (err) => console.error('Admin live exams error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'libraryItems'), limit(200)),
+        (snap) => {
+          setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
+        },
+        (err) => console.error('Admin live library error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) => {
+          setNotifications(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)})));
+        },
+        (err) => console.error('Admin live notifications error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'alerts'), limit(100)),
+        (snap) => {
+          setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
+        },
+        (err) => console.error('Admin live alerts error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'aiUsageLog'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setAiLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AiUsageLog, 'id'>)})));
+        },
+        (err) => console.error('Admin live aiLogs error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'adminAudit'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setAuditLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AdminAudit, 'id'>)})));
+        },
+        (err) => console.error('Admin live audit error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'supportRequests'), limit(100)),
+        (snap) => {
+          setSupportRequests(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>)})));
+        },
+        (err) => console.error('Admin live support error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'admins'), limit(50)),
+        (snap) => {
+          setAdminMembers(snap.docs.map((d) => d.data() as AdminMember));
+        },
+        (err) => console.error('Admin live admins error:', err),
+      ),
+    ];
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [authReady, userUid, isAdmin, reloadKey]);
+
+  const loadAll = useCallback(async () => {
+    setReloadKey((k) => k + 1);
+  }, []);
+
+  const recordAudit = useCallback(
+    async (action: string, targetType: string, targetId: string, details: string) => {
+      if (!user || !isFullAdmin) return;
+      try {
+        await setDoc(doc(collection(db, 'adminAudit')), {
+          adminUid: user.uid,
+          adminEmail: (user.email || '').slice(0, 160),
+          action: action.slice(0, 80),
+          targetType: targetType.slice(0, 60),
+          targetId: targetId.slice(0, 128),
+          details: details.slice(0, 400),
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // non-blocking
+      }
+    },
+    [user, isFullAdmin],
+  );
+
+  // KPI calculations
+  const onlineStudents = useMemo(() => {
+    const cutoff = Date.now() - 5 * 60 * 1000;
+    return students.filter((s) => getTimestampMs(s.lastSeenAt) > cutoff);
+  }, [students]);
+
+  const pendingAttempts = useMemo(
+    () => attempts.filter((a) => a.hasPendingEssay || a.gradingStatus === 'pending'),
+    [attempts],
+  );
+
+  const openAlerts = useMemo(() => alerts.filter((a) => a.status === 'open'), [alerts]);
+  const pendingSupport = useMemo(() => supportRequests.filter((r) => r.status === 'pending'), [supportRequests]);
+
+  const gradeChartData = useMemo(
+    () =>
+      GRADES.map((g) => ({
+        name: getGradeShort(g.id),
+        طلاب: students.filter((s) => s.gradeId === g.id).length,
+        امتحانات: exams.filter((e) => e.gradeId === g.id).length,
+        محاولات: attempts.filter((a) => a.gradeId === g.id).length,
+      })),
+    [students, exams, attempts],
+  );
+
+  const aiStats = useMemo(() => {
+    const total = aiLogs.length;
+    const ok = aiLogs.filter((l) => l.success).length;
+    const avgLatency = total ? Math.round(aiLogs.reduce((s, l) => s + l.latencyMs, 0) / total) : 0;
+    return {total, ok, failed: total - ok, avgLatency};
+  }, [aiLogs]);
+
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    return students.filter((s) => {
+      if (studentGradeFilter !== 'all' && s.gradeId !== studentGradeFilter) return false;
+      if (q && !`${s.displayName} ${s.email} ${s.phone || ''} ${s.school}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [students, studentSearch, studentGradeFilter]);
+
+  const filteredAudits = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter((a) =>
+      `${a.adminEmail} ${a.action} ${a.details} ${a.targetType}`.toLowerCase().includes(q),
+    );
+  }, [auditLogs, auditSearch]);
+
+  const handleSeedContent = async () => {
+    if (!user || !isFullAdmin) return;
+    setSeeding(true);
+    try {
+      const res = await seedStarterContent(user.uid);
+      await recordAudit('seed_starter_content', 'system', 'starter', `إضافة ${res.libraryCount} ملف و${res.examCount} امتحانات نموذجية`);
+      showToast(`تم تحميل ${res.libraryCount} ملفات مكتبة و${res.examCount} امتحانات نموذجية`, 'success');
+      await refreshSettings();
+      await loadAll();
+    } catch {
+      showToast('تعذر تحميل المحتوى النموذجي.', 'error');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleTestAi = async () => {
+    setAiHealthResult(null);
+    try {
+      const res = await authedFetch('/api/ai-health');
+      const data = (await res.json()) as {
+        ok: boolean;
+        model?: string;
+        latencyMs: number;
+        reply?: string;
+        error?: string;
+      };
+      const modelLabel = data.model ? ` (${data.model})` : '';
+      setAiHealthResult({
+        ok: data.ok,
+        latencyMs: data.latencyMs,
+        message: data.ok ? `متصل وجاهز${modelLabel} — الرد: ${data.reply}` : data.error || 'فشل الاتصال',
+      });
+    } catch {
+      setAiHealthResult({ok: false, latencyMs: 0, message: 'تعذر الوصول لنقطة فحص الذكاء الاصطناعي'});
+    }
+  };
+
+  const handleExportFullBackup = () => {
+    const backup = {
+      exportedAt: new Date().toISOString(),
+      platform: 'منصة المذاكرة',
+      counts: {
+        students: students.length,
+        exams: exams.length,
+        libraryItems: libraryItems.length,
+        attempts: attempts.length,
+        notifications: notifications.length,
+        alerts: alerts.length,
+        supportRequests: supportRequests.length,
+      },
+      settings,
+      students,
+      exams,
+      libraryItems,
+      attempts,
+      notifications,
+      alerts,
+      supportRequests,
+      adminMembers,
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json;charset=utf-8;'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `study-platform-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    void recordAudit('export_backup', 'system', 'backup', 'تصدير نسخة احتياطية كاملة JSON');
+    showToast('تم تحميل النسخة الاحتياطية الكاملة بنجاح', 'success');
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !isFullAdmin) return;
+    try {
+      await setDoc(doc(db, 'settings', 'platform'), {
+        showModelAnswers: Boolean(draftSettings.showModelAnswers),
+        aiGradingEnabled: Boolean(draftSettings.aiGradingEnabled),
+        aiDailyLimit: Math.max(0, Math.min(100000, Math.round(Number(draftSettings.aiDailyLimit) || 250))),
+        pdfProtection: Boolean(draftSettings.pdfProtection),
+        activityRetentionDays: Math.max(7, Math.min(3650, Math.round(Number(draftSettings.activityRetentionDays) || 90))),
+        alertPendingThreshold: Math.max(1, Math.min(100, Math.round(Number(draftSettings.alertPendingThreshold) || 25))),
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+      await recordAudit('update_settings', 'settings', 'platform', 'تحديث إعدادات المنصة');
+      await refreshSettings();
+      showToast('تم حفظ إعدادات المنصة', 'success');
+    } catch {
+      showToast('تعذر حفظ الإعدادات.', 'error');
+    }
+  };
+
+  const exportStudentsCsv = () => {
+    downloadCsv(
+      'طلاب_منصة_المذاكرة.csv',
+      ['الاسم', 'البريد الإلكتروني', 'رقم التليفون', 'الصف الدراسي', 'المدرسة', 'إخفاء في لوحة الشرف', 'آخر ظهور'],
+      filteredStudents.map((s) => [
+        s.displayName,
+        s.email,
+        s.phone || '',
+        getGradeName(s.gradeId),
+        s.school || '',
+        s.hideInLeaderboard ? 'نعم' : 'لا',
+        formatArabicDate(s.lastSeenAt),
+      ]),
+    );
+    showToast('تم تصدير قائمة الطلاب بصيغة CSV', 'success');
+  };
+
+  const openEditStudent = (s: StudentProfile) => {
+    setEditingStudent(s);
+    setEditStuName(s.displayName);
+    setEditStuPhone(s.phone || '');
+    setEditStuGrade(s.gradeId);
+    setEditStuSchool(s.school || '');
+    setEditStuHideLb(Boolean(s.hideInLeaderboard));
+  };
+
+  const handleSaveStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent || !isFullAdmin) return;
+    const cleanName = editStuName.trim().slice(0, 100);
+    const cleanPhone = normalizeDigits(editStuPhone.trim());
+    const cleanSchool = editStuSchool.trim().slice(0, 120);
+    if (cleanName.length < 2) {
+      showToast('الاسم يجب أن يكون حرفين على الأقل.', 'error');
+      return;
+    }
+    if (cleanPhone && !isValidEgyptianPhone(cleanPhone)) {
+      showToast('أدخل رقم تليفون مصري صحيح (11 رقمًا يبدأ بـ 01).', 'error');
+      return;
+    }
+    setSavingStudent(true);
+    try {
+      await updateDoc(doc(db, 'students', editingStudent.uid), {
+        displayName: cleanName,
+        phone: cleanPhone,
+        gradeId: editStuGrade,
+        school: cleanSchool,
+        hideInLeaderboard: editStuHideLb,
+        updatedAt: serverTimestamp(),
+      });
+
+      // Keep leaderboard entry synced while preserving scores
+      const lbRef = doc(db, 'leaderboardEntries', editingStudent.uid);
+      const lbSnap = await getDoc(lbRef);
+      if (lbSnap.exists()) {
+        await updateDoc(lbRef, {
+          displayName: cleanName,
+          gradeId: editStuGrade,
+          hideInLeaderboard: editStuHideLb,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await recordAudit(
+        'update_student',
+        'student',
+        editingStudent.uid,
+        `تعديل بيانات الطالب "${cleanName}" (${getGradeName(editStuGrade)})`,
+      );
+      showToast('تم حفظ بيانات الطالب بنجاح', 'success');
+      setEditingStudent(null);
+      await loadAll();
+    } catch {
+      showToast('تعذر تحديث بيانات الطالب.', 'error');
+    } finally {
+      setSavingStudent(false);
+    }
+  };
+
+  const handleDeleteStudent = async (stu: StudentProfile) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'students', stu.uid));
+      await deleteDoc(doc(db, 'leaderboardEntries', stu.uid)).catch(() => {});
+      setConfirmDeleteStudentId(null);
+      await recordAudit('delete_student', 'student', stu.uid, `حذف الطالب ${stu.displayName}`);
+      showToast('تم حذف الطالب بنجاح', 'info');
+      await loadAll();
+    } catch {
+      showToast('تعذر حذف الطالب.', 'error');
+    }
+  };
+
+  const handleSendNotification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !isFullAdmin) return;
+    const cleanTitle = notifTitle.trim().slice(0, 140);
+    const cleanBody = notifBody.trim().slice(0, 500);
+    const cleanLink = (notifLink.trim() || '/notifications').slice(0, 240);
+    if (cleanTitle.length < 2 || cleanBody.length < 2) {
+      showToast('أدخل عنوان ونص الإشعار.', 'error');
+      return;
+    }
+    if (notifTargetMode === 'student' && !notifStudentUid) {
+      showToast('اختر الطالب المستهدف.', 'error');
+      return;
+    }
+
+    setSendingNotif(true);
+    try {
+      const payload: Record<string, unknown> = {
+        target:
+          notifTargetMode === 'all'
+            ? 'all'
+            : notifTargetMode === 'grade'
+              ? `grade_${notifGradeId}`
+              : `user_${notifStudentUid}`,
+        title: cleanTitle,
+        body: cleanBody,
+        type: 'announcement',
+        link: cleanLink,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+      };
+      if (notifTargetMode === 'grade') payload.gradeId = notifGradeId;
+      if (notifTargetMode === 'student') payload.targetUid = notifStudentUid;
+
+      const ref = doc(collection(db, 'notifications'));
+      await setDoc(ref, payload);
+      await recordAudit(
+        'send_notification',
+        'notification',
+        ref.id,
+        `إرسال إشعار "${cleanTitle}" إلى ${payload.target}`,
+      );
+      setNotifTitle('');
+      setNotifBody('');
+      setNotifLink('/notifications');
+      showToast('تم إرسال الإشعار بنجاح', 'success');
+      await loadAll();
+    } catch {
+      showToast('تعذر إرسال الإشعار.', 'error');
+    } finally {
+      setSendingNotif(false);
+    }
+  };
+
+  const handleDeleteNotification = async (id: string) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'notifications', id));
+      setConfirmDeleteNotifId(null);
+      await recordAudit('delete_notification', 'notification', id, 'حذف إشعار');
+      showToast('تم حذف الإشعار', 'info');
+      await loadAll();
+    } catch {
+      showToast('تعذر حذف الإشعار.', 'error');
+    }
+  };
+
+  const handleAddAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !isFullAdmin) return;
+    const safeUid = makeSafeId(newAdminUid.trim());
+    if (!safeUid || !newAdminEmail.trim() || !newAdminName.trim()) {
+      showToast('أكمل بيانات المشرف أولًا.', 'error');
+      return;
+    }
+    try {
+      await setDoc(doc(db, 'admins', safeUid), {
+        uid: safeUid,
+        email: newAdminEmail.trim().slice(0, 160),
+        displayName: newAdminName.trim().slice(0, 120),
+        role: newAdminRole,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+      });
+      // Ensure a promoted admin is immediately removed from students & leaderboard
+      await deleteDoc(doc(db, 'students', safeUid)).catch(() => {});
+      await deleteDoc(doc(db, 'leaderboardEntries', safeUid)).catch(() => {});
+      await recordAudit('add_admin', 'admin', safeUid, `إضافة مشرف ${newAdminEmail} بدور ${newAdminRole}`);
+      setNewAdminUid('');
+      setNewAdminEmail('');
+      setNewAdminName('');
+      showToast('تمت إضافة المشرف بنجاح', 'success');
+      await loadAll();
+    } catch {
+      showToast('تعذر إضافة المشرف.', 'error');
+    }
+  };
+
+  const handleToggleAdminRole = async (m: AdminMember) => {
+    if (!isFullAdmin) return;
+    const nextRole: AdminMember['role'] = m.role === 'admin' ? 'viewer' : 'admin';
+    try {
+      await updateDoc(doc(db, 'admins', m.uid), {
+        role: nextRole,
+        displayName: m.displayName,
+        email: m.email,
+      });
+      await recordAudit('update_admin_role', 'admin', m.uid, `تغيير دور ${m.email} إلى ${nextRole}`);
+      showToast('تم تحديث صلاحية المشرف', 'success');
+      await loadAll();
+    } catch {
+      showToast('تعذر تحديث صلاحية المشرف.', 'error');
+    }
+  };
+
+  const handleDeleteAdmin = async (m: AdminMember) => {
+    if (!isFullAdmin || m.uid === user?.uid) return;
+    try {
+      await deleteDoc(doc(db, 'admins', m.uid));
+      setConfirmDeleteAdminId(null);
+      await recordAudit('delete_admin', 'admin', m.uid, `إزالة المشرف ${m.email}`);
+      showToast('تمت إزالة المشرف', 'info');
+      await loadAll();
+    } catch {
+      showToast('تعذر إزالة المشرف.', 'error');
+    }
+  };
+
+  const handleCreateAlert = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isFullAdmin) return;
+    if (alertTitle.trim().length < 2 || alertMessage.trim().length < 2) {
+      showToast('أدخل عنوان ونص التنبيه.', 'error');
+      return;
+    }
+    setCreatingAlert(true);
+    try {
+      const ref = doc(collection(db, 'alerts'));
+      await setDoc(ref, {
+        title: alertTitle.trim().slice(0, 140),
+        message: alertMessage.trim().slice(0, 500),
+        severity: alertSeverity,
+        category: (alertCategory.trim() || 'عام').slice(0, 60),
+        status: 'open',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await recordAudit('create_alert', 'alert', ref.id, `إضافة تنبيه "${alertTitle.trim()}"`);
+      setAlertTitle('');
+      setAlertMessage('');
+      showToast('تم تسجيل التنبيه بنجاح', 'success');
+      await loadAll();
+    } catch {
+      showToast('تعذر إنشاء التنبيه.', 'error');
+    } finally {
+      setCreatingAlert(false);
+    }
+  };
+
+  const handleAlertStatus = async (alert: SystemAlert, status: SystemAlert['status']) => {
+    if (!isFullAdmin) return;
+    try {
+      await updateDoc(doc(db, 'alerts', alert.id), {status, updatedAt: serverTimestamp()});
+      await recordAudit('update_alert', 'alert', alert.id, `تغيير حالة التنبيه إلى ${status}`);
+      await loadAll();
+    } catch {
+      showToast('تعذر تحديث التنبيه.', 'error');
+    }
+  };
+
+  const handleDeleteAlert = async (alertId: string) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'alerts', alertId));
+      await recordAudit('delete_alert', 'alert', alertId, 'حذف تنبيه');
+      showToast('تم حذف التنبيه', 'info');
+      await loadAll();
+    } catch {
+      showToast('تعذر حذف التنبيه.', 'error');
+    }
+  };
+
+  const handleSupportStatus = async (req: SupportRequest, status: SupportRequest['status']) => {
+    if (!isFullAdmin) return;
+    try {
+      await updateDoc(doc(db, 'supportRequests', req.id), {status, updatedAt: serverTimestamp()});
+      await recordAudit('update_support', 'supportRequest', req.id, `تحديث طلب ${req.studentName} إلى ${status}`);
+      await loadAll();
+    } catch {
+      showToast('تعذر تحديث الطلب.', 'error');
+    }
+  };
+
+  const handleDeleteSupport = async (req: SupportRequest) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'supportRequests', req.id));
+      setConfirmDeleteSupportId(null);
+      await recordAudit('delete_support', 'supportRequest', req.id, `حذف طلب ${req.studentName}`);
+      showToast('تم حذف الطلب', 'info');
+      await loadAll();
+    } catch {
+      showToast('تعذر حذف الطلب.', 'error');
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <main className="mx-auto max-w-7xl px-4 py-12">
+        <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+      </main>
+    );
+  }
+
+  if (!user) {
+    return (
+      <main className="mx-auto max-w-xl px-4 py-20 text-center space-y-5">
+        <Shield className="w-10 h-10 text-[#0B57D0] mx-auto" />
+        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">لوحة إدارة منصة المذاكرة</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-300">سجّل الدخول بحساب Google المصرّح له للوصول إلى لوحة التحكم.</p>
+        <button onClick={() => void loginWithGoogle()} className="rounded-lg bg-[#0B57D0] px-6 py-3 text-sm font-semibold text-white cursor-pointer">
+          تسجيل الدخول بحساب Google
+        </button>
+      </main>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <main className="mx-auto max-w-xl px-4 py-20 text-center space-y-4">
+        <Shield className="w-10 h-10 text-red-600 mx-auto" />
+        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">غير مصرّح بالدخول</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          هذا الحساب ({user.email}) ليس لديه صلاحية مدير أو مشاهد في لوحة الإدارة.
+        </p>
+      </main>
+    );
+  }
+
+  const navItems: Array<{id: AdminTab; label: string; icon: React.ReactNode; badge?: number}> = [
+    {id: 'overview', label: 'الرئيسية', icon: <LayoutDashboard className="w-4 h-4" />},
+    {id: 'students', label: 'الطلاب', icon: <Users className="w-4 h-4" />, badge: students.length},
+    {id: 'results', label: 'النتائج', icon: <ClipboardList className="w-4 h-4" />, badge: pendingAttempts.length || undefined},
+    {id: 'exams', label: 'الامتحانات', icon: <FileBarChart className="w-4 h-4" />, badge: exams.length},
+    {id: 'monitor', label: 'مراقبة الامتحانات', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
+    {id: 'content', label: 'المحتوى والمكتبة', icon: <BookOpen className="w-4 h-4" />, badge: libraryItems.length || undefined},
+    {id: 'subjects', label: 'المواد الدراسية', icon: <BookMarked className="w-4 h-4" />, badge: activeSubjectNames.length || undefined},
+    {id: 'notifications', label: 'إرسال إشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
+    {id: 'ai', label: 'الذكاء الاصطناعي', icon: <Sparkles className="w-4 h-4" />},
+    {id: 'alerts', label: 'التنبيهات والتقرير', icon: <AlertCircle className="w-4 h-4" />, badge: openAlerts.length || undefined},
+    {id: 'support', label: 'طلبات الطلاب', icon: <MessageSquare className="w-4 h-4" />, badge: pendingSupport.length || undefined},
+    {id: 'settings', label: 'الإعدادات', icon: <Settings className="w-4 h-4" />},
+    {id: 'admins', label: 'المشرفون والسجل', icon: <Shield className="w-4 h-4" />},
+  ];
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
+      {/* Sidebar */}
+      <aside className="lg:w-60 shrink-0 space-y-4">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1">
+          <div className="px-3 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
+            <div className="text-sm font-bold text-slate-900 dark:text-white">لوحة الإدارة</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              الدور: {adminRole === 'admin' ? 'مدير (كامل)' : 'مشاهد (قراءة فقط)'}
+            </div>
+          </div>
+
+          <nav className="flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  tab === item.id
+                    ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-400'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  {item.icon}
+                  {item.label}
+                </span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="font-mono tabular-nums text-[11px] opacity-80">{item.badge}</span>
+                )}
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        <button
+          onClick={() => void loadAll()}
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          تحديث البيانات
+        </button>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 min-w-0 space-y-6">
+        {tab === 'overview' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">نظرة عامة على المنصة</h1>
+                <p className="text-xs text-slate-500 mt-0.5">بيانات لحظية من Cloud Firestore للصفوف من الرابع الابتدائي حتى الثالث الإعدادي.</p>
+              </div>
+              {isFullAdmin && libraryItems.length === 0 && exams.length === 0 && (
+                <button
+                  onClick={() => void handleSeedContent()}
+                  disabled={seeding}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer"
+                >
+                  <Database className="w-4 h-4" />
+                  {seeding ? 'جاري التحميل...' : 'إضافة محتوى وامتحانات نموذجية للبداية'}
+                </button>
+              )}
+            </div>
+
+            {/* Quick Actions */}
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => setTab('exams')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer"
+              >
+                <FileBarChart className="w-3.5 h-3.5" />
+                إدارة الامتحانات
+              </button>
+              <button
+                onClick={() => setTab('content')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                إدارة المكتبة
+              </button>
+              <button
+                onClick={() => setTab('notifications')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                إرسال إشعار
+              </button>
+              <button
+                onClick={() => setTab('results')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                مراجعة النتائج {pendingAttempts.length > 0 ? `(${pendingAttempts.length})` : ''}
+              </button>
+            </div>
+
+            {/* 5 KPI Stats */}
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+              {[
+                {label: 'الطلاب', val: students.length},
+                {label: 'المحاولات', val: attempts.length},
+                {label: 'نشطون مؤخرًا', val: onlineStudents.length},
+                {label: 'معلّق للتصحيح', val: pendingAttempts.length},
+                {label: 'تنبيهات مفتوحة', val: openAlerts.length},
+              ].map((kpi) => (
+                <div key={kpi.label} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{kpi.label}</div>
+                  <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{kpi.val}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Grade Distribution Chart */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">توزيع الطلاب والامتحانات والمحاولات حسب الصف</h2>
+              </div>
+              <div className="h-64 w-full" dir="ltr">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={gradeChartData} margin={{top: 8, right: 12, left: 0, bottom: 4}}>
+                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
+                    <XAxis dataKey="name" tick={{fontSize: 12}} />
+                    <YAxis allowDecimals={false} tick={{fontSize: 12}} />
+                    <Tooltip />
+                    <Legend />
+                    <Bar dataKey="طلاب" fill="#0B57D0" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="امتحانات" fill="#10B981" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="محاولات" fill="#F59E0B" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* Recent Attempts & Online Students */}
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-[#0B57D0]" />
+                  الطلاب النشطون مؤخرًا
+                </h2>
+                {onlineStudents.length === 0 ? (
+                  <p className="text-xs text-slate-500">لا يوجد طلاب نشطون خلال آخر 5 دقائق.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {onlineStudents.slice(0, 8).map((s) => (
+                      <div key={s.uid} className="py-2.5 flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-900 dark:text-white">{s.displayName}</span>
+                        <span className="text-slate-500">{getGradeName(s.gradeId)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">أحدث النتائج</h2>
+                {attempts.length === 0 ? (
+                  <p className="text-xs text-slate-500">لا توجد محاولات مسجّلة حتى الآن.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {attempts.slice(0, 6).map((a) => (
+                      <div key={a.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-white truncate">{a.studentName}</div>
+                          <div className="text-slate-500 truncate">{a.examTitle}</div>
+                        </div>
+                        <span className="font-mono tabular-nums font-bold text-[#0B57D0] shrink-0">{Math.round(a.percentage)}%</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'students' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="بحث بالاسم أو البريد أو التليفون أو المدرسة..."
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <select
+                  value={studentGradeFilter}
+                  onChange={(e) => setStudentGradeFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">كل الصفوف</option>
+                  {GRADES.map((g) => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={exportStudentsCsv}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                تصدير الطلاب CSV
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <table className="w-full text-sm text-right">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                    <th className="py-3 px-4">الاسم</th>
+                    <th className="py-3 px-4">الصف</th>
+                    <th className="py-3 px-4">التليفون</th>
+                    <th className="py-3 px-4">المدرسة</th>
+                    <th className="py-3 px-4">المحاولات</th>
+                    <th className="py-3 px-4">آخر ظهور</th>
+                    {isFullAdmin && <th className="py-3 px-4">إجراءات</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredStudents.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
+                        لا يوجد طلاب مطابقون للبحث.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredStudents.map((s) => {
+                      const stuAttCount = attempts.filter((a) => a.uid === s.uid).length;
+                      const confirming = confirmDeleteStudentId === s.uid;
+                      return (
+                        <tr key={s.uid} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-900 dark:text-white">{s.displayName}</div>
+                            <div className="text-xs text-slate-500">{s.email}</div>
+                          </td>
+                          <td className="py-3 px-4 text-xs whitespace-nowrap">{getGradeName(s.gradeId)}</td>
+                          <td className="py-3 px-4 text-xs font-mono whitespace-nowrap">{s.phone || '—'}</td>
+                          <td className="py-3 px-4 text-xs">{s.school || '—'}</td>
+                          <td className="py-3 px-4 text-xs font-mono tabular-nums">{stuAttCount}</td>
+                          <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">{formatArabicDate(s.lastSeenAt)}</td>
+                          {isFullAdmin && (
+                            <td className="py-3 px-4 text-left whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditStudent(s)}
+                                  className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                                  title="تعديل بيانات الطالب"
+                                  aria-label="تعديل بيانات الطالب"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setNotifTargetMode('student');
+                                    setNotifStudentUid(s.uid);
+                                    setTab('notifications');
+                                  }}
+                                  className="p-1.5 text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 rounded cursor-pointer"
+                                  title="إرسال إشعار للطالب"
+                                  aria-label="إرسال إشعار للطالب"
+                                >
+                                  <Bell className="w-3.5 h-3.5" />
+                                </button>
+                                {confirming ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteStudent(s)}
+                                      className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                                    >
+                                      تأكيد
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteStudentId(null)}
+                                      className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
+                                    >
+                                      إلغاء
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteStudentId(s.uid)}
+                                    className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                    title="حذف الطالب"
+                                    aria-label="حذف الطالب"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'results' && (
+          <AdminResultsTab
+            attempts={attempts}
+            isFullAdmin={isFullAdmin}
+            adminUid={user.uid}
+            onRefresh={loadAll}
+            onAudit={recordAudit}
+            showToast={showToast}
+          />
+        )}
+
+        {tab === 'exams' && (
+          <AdminExamsTab
+            exams={exams}
+            attempts={attempts}
+            isFullAdmin={isFullAdmin}
+            adminUid={user.uid}
+            onRefresh={loadAll}
+            onAudit={recordAudit}
+            showToast={showToast}
+          />
+        )}
+
+        {tab === 'monitor' && (
+          <AdminMonitorTab
+            exams={exams}
+            students={students}
+            isFullAdmin={isFullAdmin}
+            onAudit={recordAudit}
+            showToast={showToast}
+          />
+        )}
+
+        {tab === 'content' && (
+          <AdminContentTab
+            items={libraryItems}
+            isFullAdmin={isFullAdmin}
+            adminUid={user.uid}
+            onRefresh={loadAll}
+            onAudit={recordAudit}
+            showToast={showToast}
+          />
+        )}
+
+        {tab === 'subjects' && (
+          <AdminSubjectsTab
+            libraryItems={libraryItems}
+            exams={exams}
+            isFullAdmin={isFullAdmin}
+            adminUid={user.uid}
+            onAudit={recordAudit}
+            showToast={showToast}
+          />
+        )}
+
+        {tab === 'notifications' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-white">إرسال إشعارات وتنويهات للطلاب</h2>
+              <p className="text-xs text-slate-500">أرسل إشعارًا فوريًا لجميع الطلاب، أو لصف دراسي معين، أو لطالب محدد.</p>
+            </div>
+
+            {isFullAdmin && (
+              <form
+                onSubmit={(e) => void handleSendNotification(e)}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <select
+                    value={notifTargetMode}
+                    onChange={(e) => setNotifTargetMode(e.target.value as 'all' | 'grade' | 'student')}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                  >
+                    <option value="all">جميع الطلاب</option>
+                    <option value="grade">صف دراسي محدد</option>
+                    <option value="student">طالب محدد</option>
+                  </select>
+
+                  {notifTargetMode === 'grade' && (
+                    <select
+                      value={notifGradeId}
+                      onChange={(e) => setNotifGradeId(Number(e.target.value))}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                    >
+                      {GRADES.map((g) => (
+                        <option key={g.id} value={g.id}>{g.name}</option>
+                      ))}
+                    </select>
+                  )}
+
+                  {notifTargetMode === 'student' && (
+                    <select
+                      value={notifStudentUid}
+                      onChange={(e) => setNotifStudentUid(e.target.value)}
+                      required
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                    >
+                      <option value="">اختر الطالب...</option>
+                      {students.map((s) => (
+                        <option key={s.uid} value={s.uid}>
+                          {s.displayName} ({getGradeShort(s.gradeId)})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <input
+                    type="text"
+                    value={notifLink}
+                    onChange={(e) => setNotifLink(e.target.value)}
+                    placeholder="رابط داخلي (مثال: /exams)"
+                    dir="ltr"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-right text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <input
+                  type="text"
+                  required
+                  value={notifTitle}
+                  onChange={(e) => setNotifTitle(e.target.value)}
+                  placeholder="عنوان الإشعار (مثال: موعد مراجعة الوحدة الثانية)"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                />
+                <textarea
+                  rows={3}
+                  required
+                  value={notifBody}
+                  onChange={(e) => setNotifBody(e.target.value)}
+                  placeholder="نص الرسالة أو التنويه للطالب..."
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                />
+
+                <button
+                  type="submit"
+                  disabled={sendingNotif}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  {sendingNotif ? 'جاري الإرسال...' : 'إرسال الإشعار الآن'}
+                </button>
+              </form>
+            )}
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 font-bold text-sm">
+                آخر الإشعارات المرسلة ({notifications.length})
+              </div>
+              <table className="w-full text-xs text-right">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-3 px-4">العنوان والرسالة</th>
+                    <th className="py-3 px-4">المستهدف</th>
+                    <th className="py-3 px-4">النوع</th>
+                    <th className="py-3 px-4">التاريخ</th>
+                    {isFullAdmin && <th className="py-3 px-4"></th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {notifications.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-500">لا توجد إشعارات مرسلة حتى الآن.</td>
+                    </tr>
+                  ) : (
+                    notifications.map((n) => {
+                      const confirming = confirmDeleteNotifId === n.id;
+                      const targetLabel =
+                        n.target === 'all'
+                          ? 'جميع الطلاب'
+                          : n.gradeId
+                            ? getGradeName(n.gradeId)
+                            : n.targetUid
+                              ? students.find((s) => s.uid === n.targetUid)?.displayName || 'طالب محدد'
+                              : n.target;
+                      return (
+                        <tr key={n.id}>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-900 dark:text-white">{n.title}</div>
+                            <div className="text-slate-500 max-w-md truncate">{n.body}</div>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">{targetLabel}</td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {n.type === 'new_exam'
+                              ? 'امتحان جديد'
+                              : n.type === 'manual_grade'
+                                ? 'مراجعة يدوية'
+                                : n.type === 'ai_graded'
+                                  ? 'تصحيح ذكي'
+                                  : 'إعلان'}
+                          </td>
+                          <td className="py-3 px-4 text-slate-500 tabular-nums whitespace-nowrap">{formatArabicDate(n.createdAt)}</td>
+                          {isFullAdmin && (
+                            <td className="py-3 px-4 text-left whitespace-nowrap">
+                              {confirming ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteNotification(n.id)}
+                                    className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                                  >
+                                    تأكيد
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteNotifId(null)}
+                                    className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
+                                  >
+                                    إلغاء
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteNotifId(n.id)}
+                                  className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                  aria-label="حذف الإشعار"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'ai' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900 dark:text-white">حالة الذكاء الاصطناعي</h2>
+                <p className="text-xs text-slate-500">المزوّد: Groq (متوافق مع OpenAI) — النموذج الافتراضي لتصحيح المقالي وقراءة Word: openai/gpt-oss-120b</p>
+              </div>
+              <button
+                onClick={() => void handleTestAi()}
+                className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer"
+              >
+                اختبار الاتصال المباشر
+              </button>
+            </div>
+
+            {aiHealthResult && (
+              <div
+                className={`rounded-xl border p-4 text-sm ${
+                  aiHealthResult.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300'
+                    : 'border-red-200 bg-red-50 text-red-900 dark:bg-red-950/30 dark:border-red-800 dark:text-red-300'
+                }`}
+              >
+                {aiHealthResult.message} ({aiHealthResult.latencyMs}ms)
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500">إجمالي النداءات</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1">{aiStats.total}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500">نجاح</div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">{aiStats.ok}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500">فشل</div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-red-700 dark:text-red-400 mt-1">{aiStats.failed}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500">متوسط زمن الرد</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1">{aiStats.avgLatency}ms</div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <table className="w-full text-xs text-right">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-3 px-4">النموذج</th>
+                    <th className="py-3 px-4">النتيجة</th>
+                    <th className="py-3 px-4">الزمن</th>
+                    <th className="py-3 px-4">الخطأ</th>
+                    <th className="py-3 px-4">التاريخ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {aiLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-500">لا توجد سجلات استخدام بعد.</td>
+                    </tr>
+                  ) : (
+                    aiLogs.slice(0, 30).map((log) => (
+                      <tr key={log.id}>
+                        <td className="py-2.5 px-4 font-mono">{log.model}</td>
+                        <td className={`py-2.5 px-4 font-semibold ${log.success ? 'text-emerald-700' : 'text-red-600'}`}>
+                          {log.success ? 'نجح' : 'فشل'}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono tabular-nums">{log.latencyMs}ms</td>
+                        <td className="py-2.5 px-4 text-slate-500 max-w-xs truncate">{log.errorMessage || '—'}</td>
+                        <td className="py-2.5 px-4 text-slate-500 tabular-nums">{formatArabicDate(log.createdAt)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'alerts' && (
+          <div className="space-y-6">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-3">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">التقرير الملخّص للمنصة</h2>
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed tabular-nums">
+                إجمالي الطلاب المسجّلين: <strong>{students.length}</strong> · إجمالي المحاولات: <strong>{attempts.length}</strong> ·
+                الأسئلة المقالية المعلّقة: <strong>{pendingAttempts.length}</strong> · الامتحانات المنشورة: <strong>{exams.filter((e) => e.isPublished).length}</strong> ·
+                ملفات المكتبة: <strong>{libraryItems.length}</strong>.
+              </p>
+              <button
+                onClick={() => {
+                  const summary = `تقرير منصة المذاكرة: ${students.length} طالب، ${attempts.length} محاولة، ${pendingAttempts.length} معلّق، ${exams.filter((e) => e.isPublished).length} امتحان منشور، ${libraryItems.length} ملف مكتبة.`;
+                  void navigator.clipboard?.writeText(summary);
+                  showToast('تم نسخ ملخص التقرير', 'success');
+                }}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-1.5 text-xs font-semibold cursor-pointer"
+              >
+                نسخ التقرير
+              </button>
+            </div>
+
+            {isFullAdmin && (
+              <form
+                onSubmit={(e) => void handleCreateAlert(e)}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
+              >
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">إضافة تنبيه إداري داخلي</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={alertTitle}
+                    onChange={(e) => setAlertTitle(e.target.value)}
+                    placeholder="عنوان التنبيه"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                  <select
+                    value={alertSeverity}
+                    onChange={(e) => setAlertSeverity(e.target.value as 'info' | 'warning' | 'critical')}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="info">معلومة</option>
+                    <option value="warning">تحذير</option>
+                    <option value="critical">مهم جدًا</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={alertCategory}
+                    onChange={(e) => setAlertCategory(e.target.value)}
+                    placeholder="التصنيف (مثال: محتوى / امتحانات)"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={alertMessage}
+                    onChange={(e) => setAlertMessage(e.target.value)}
+                    placeholder="تفاصيل التنبيه..."
+                    className="flex-1 min-w-[220px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={creatingAlert}
+                    className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    تسجيل التنبيه
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">التنبيهات ({alerts.length})</h3>
+              {alerts.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-sm text-slate-500">
+                  لا توجد تنبيهات مسجّلة حاليًا — المنصة تعمل بسلاسة.
+                </div>
+              ) : (
+                alerts.map((al) => (
+                  <div key={al.id} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">
+                        {al.title}{' '}
+                        <span className="text-[11px] font-normal text-slate-500">
+                          · {al.status === 'open' ? 'مفتوح' : al.status === 'acknowledged' ? 'تم الاطلاع' : 'متجاهَل'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500">{al.message}</div>
+                    </div>
+                    {isFullAdmin && (
+                      <div className="flex items-center gap-2 text-xs">
+                        {al.status === 'open' && (
+                          <>
+                            <button onClick={() => void handleAlertStatus(al, 'acknowledged')} className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer">تم الاطلاع</button>
+                            <button onClick={() => void handleAlertStatus(al, 'ignored')} className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-500 cursor-pointer">تجاهل</button>
+                          </>
+                        )}
+                        <button
+                          onClick={() => void handleDeleteAlert(al.id)}
+                          className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                          aria-label="حذف التنبيه"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'support' && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                  <th className="py-3 px-4">الطالب</th>
+                  <th className="py-3 px-4">الصف</th>
+                  <th className="py-3 px-4">الطلب</th>
+                  <th className="py-3 px-4">الحالة</th>
+                  {isFullAdmin && <th className="py-3 px-4">إجراء</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {supportRequests.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-slate-500">لا توجد طلبات حالية.</td>
+                  </tr>
+                ) : (
+                  supportRequests.map((r) => {
+                    const confirming = confirmDeleteSupportId === r.id;
+                    return (
+                      <tr key={r.id}>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900 dark:text-white">{r.studentName}</div>
+                          <div className="text-xs font-mono text-slate-500">{r.phone || '—'}</div>
+                        </td>
+                        <td className="py-3 px-4 text-xs whitespace-nowrap">{getGradeName(r.gradeId)}</td>
+                        <td className="py-3 px-4 text-xs max-w-sm">{r.note}</td>
+                        <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
+                          {r.status === 'pending' ? 'قيد الانتظار' : r.status === 'resolved' ? 'تم الحل' : 'متجاهَل'}
+                        </td>
+                        {isFullAdmin && (
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <button onClick={() => void handleSupportStatus(r, 'resolved')} className="text-xs text-emerald-700 font-semibold hover:underline cursor-pointer">تم الحل</button>
+                              <button onClick={() => void handleSupportStatus(r, 'ignored')} className="text-xs text-slate-500 hover:underline cursor-pointer">تجاهل</button>
+                              {confirming ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteSupport(r)}
+                                    className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white cursor-pointer"
+                                  >
+                                    تأكيد
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSupportId(null)}
+                                    className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 text-[11px] cursor-pointer"
+                                  >
+                                    إلغاء
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteSupportId(r.id)}
+                                  className="p-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                  aria-label="حذف الطلب"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'settings' && (
+          <form onSubmit={(e) => void handleSaveSettings(e)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">إعدادات المنصة</h2>
+            <div className="space-y-4">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!isFullAdmin}
+                  checked={draftSettings.showModelAnswers}
+                  onChange={(e) => setDraftSettings((p) => ({...p, showModelAnswers: e.target.checked}))}
+                  className="w-4 h-4 accent-[#0B57D0]"
+                />
+                <span className="text-sm text-slate-800 dark:text-slate-200">إظهار الإجابات النموذجية للطالب بعد التسليم</span>
+              </label>
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!isFullAdmin}
+                  checked={draftSettings.aiGradingEnabled}
+                  onChange={(e) => setDraftSettings((p) => ({...p, aiGradingEnabled: e.target.checked}))}
+                  className="w-4 h-4 accent-[#0B57D0]"
+                />
+                <span className="text-sm text-slate-800 dark:text-slate-200">تشغيل تصحيح الأسئلة المقالية بالذكاء الاصطناعي تلقائيًا</span>
+              </label>
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!isFullAdmin}
+                  checked={draftSettings.pdfProtection}
+                  onChange={(e) => setDraftSettings((p) => ({...p, pdfProtection: e.target.checked}))}
+                  className="w-4 h-4 accent-[#0B57D0]"
+                />
+                <span className="text-sm text-slate-800 dark:text-slate-200">تفعيل حماية ملفات PDF بعلامة مائية باسم الطالب ومنع التحميل المباشر</span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">الحد اليومي لنداءات AI</label>
+                  <input
+                    type="number"
+                    disabled={!isFullAdmin}
+                    value={draftSettings.aiDailyLimit}
+                    onChange={(e) => setDraftSettings((p) => ({...p, aiDailyLimit: Number(e.target.value)}))}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">مدة حفظ سجل النشاط (يوم)</label>
+                  <input
+                    type="number"
+                    disabled={!isFullAdmin}
+                    value={draftSettings.activityRetentionDays}
+                    onChange={(e) => setDraftSettings((p) => ({...p, activityRetentionDays: Number(e.target.value)}))}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">حد تنبيه نسبة المعلّق (%)</label>
+                  <input
+                    type="number"
+                    disabled={!isFullAdmin}
+                    value={draftSettings.alertPendingThreshold}
+                    onChange={(e) => setDraftSettings((p) => ({...p, alertPendingThreshold: Number(e.target.value)}))}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {isFullAdmin && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="submit" className="rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] cursor-pointer">
+                    حفظ الإعدادات
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraftSettings(DEFAULT_SETTINGS)}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-semibold cursor-pointer"
+                  >
+                    استعادة الافتراضي
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportFullBackup}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  تصدير نسخة احتياطية كاملة (JSON)
+                </button>
+              </div>
+            )}
+          </form>
+        )}
+
+        {tab === 'admins' && (
+          <div className="space-y-6">
+            {isFullAdmin && (
+              <form onSubmit={(e) => void handleAddAdmin(e)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">إضافة مدير أو مشاهد جديد</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={newAdminUid}
+                    onChange={(e) => setNewAdminUid(e.target.value)}
+                    placeholder="Firebase UID"
+                    dir="ltr"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={newAdminEmail}
+                    onChange={(e) => setNewAdminEmail(e.target.value)}
+                    placeholder="البريد الإلكتروني"
+                    dir="ltr"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={newAdminName}
+                    onChange={(e) => setNewAdminName(e.target.value)}
+                    placeholder="الاسم"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  />
+                  <select
+                    value={newAdminRole}
+                    onChange={(e) => setNewAdminRole(e.target.value as 'admin' | 'viewer')}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  >
+                    <option value="viewer">مشاهد (قراءة فقط)</option>
+                    <option value="admin">مدير (صلاحيات كاملة)</option>
+                  </select>
+                </div>
+                <button type="submit" className="rounded-lg bg-[#0B57D0] px-5 py-2 text-xs font-semibold text-white cursor-pointer">
+                  إضافة المشرف
+                </button>
+              </form>
+            )}
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">المشرفون المسجّلون</h3>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                <div className="py-2.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white">مالك المنصة الأساسي</div>
+                    <div className="text-xs text-slate-500">anttoto71@gmail.com</div>
+                  </div>
+                  <span className="text-xs font-semibold text-[#0B57D0]">مدير رئيسي</span>
+                </div>
+                {adminMembers.map((m) => {
+                  const isSelf = m.uid === user.uid;
+                  const confirming = confirmDeleteAdminId === m.uid;
+                  return (
+                    <div key={m.uid} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-slate-900 dark:text-white">{m.displayName}</div>
+                        <div className="text-xs text-slate-500">{m.email}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {isFullAdmin && !isSelf ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleAdminRole(m)}
+                              className="rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              {m.role === 'admin' ? 'مدير (تحويل لمشاهد)' : 'مشاهد (ترقية لمدير)'}
+                            </button>
+                            {confirming ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteAdmin(m)}
+                                  className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                                >
+                                  تأكيد
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteAdminId(null)}
+                                  className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
+                                >
+                                  إلغاء
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAdminId(m.uid)}
+                                className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                aria-label="إزالة المشرف"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-xs font-semibold">{m.role === 'admin' ? 'مدير' : 'مشاهد'}</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="font-bold text-sm">سجل المراجعة الإداري ({filteredAudits.length})</div>
+                <input
+                  type="search"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="بحث في السجل..."
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
+                />
+              </div>
+              <table className="w-full text-xs text-right">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-2.5 px-4">المسؤول</th>
+                    <th className="py-2.5 px-4">العملية</th>
+                    <th className="py-2.5 px-4">التفاصيل</th>
+                    <th className="py-2.5 px-4">الوقت</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredAudits.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-6 text-center text-slate-500">لا توجد سجلات مطابقة.</td>
+                    </tr>
+                  ) : (
+                    filteredAudits.map((aud) => (
+                      <tr key={aud.id}>
+                        <td className="py-2.5 px-4 font-mono whitespace-nowrap">{aud.adminEmail}</td>
+                        <td className="py-2.5 px-4 font-semibold whitespace-nowrap">{aud.action}</td>
+                        <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">{aud.details}</td>
+                        <td className="py-2.5 px-4 text-slate-500 tabular-nums whitespace-nowrap">{formatArabicDate(aud.createdAt)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Edit Student Modal */}
+      {editingStudent && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleSaveStudent(e)}
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">تعديل بيانات الطالب</h3>
+                <p className="text-xs text-slate-500">{editingStudent.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="p-1 text-slate-500 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">الاسم الكامل</label>
+                <input
+                  type="text"
+                  required
+                  value={editStuName}
+                  onChange={(e) => setEditStuName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">رقم التليفون</label>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={editStuPhone}
+                  onChange={(e) => setEditStuPhone(e.target.value)}
+                  placeholder="01012345678"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-right font-mono text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">الصف الدراسي</label>
+                <select
+                  value={editStuGrade}
+                  onChange={(e) => setEditStuGrade(Number(e.target.value))}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                >
+                  {GRADES.map((g) => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">المدرسة</label>
+                <input
+                  type="text"
+                  value={editStuSchool}
+                  onChange={(e) => setEditStuSchool(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={editStuHideLb}
+                  onChange={(e) => setEditStuHideLb(e.target.checked)}
+                  className="w-4 h-4 accent-[#0B57D0]"
+                />
+                إخفاء اسم الطالب في لوحة الشرف
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                disabled={savingStudent}
+                className="rounded-lg bg-[#0B57D0] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+              >
+                {savingStudent ? 'جاري الحفظ...' : 'حفظ البيانات'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

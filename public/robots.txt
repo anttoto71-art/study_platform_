@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /profile
+Disallow: /results
+Disallow: /notifications
+Sitemap: https://ais-pre-yawuwh4p7tyrvkl5a62ntp-786847113089.europe-west1.run.app/sitemap.xml
