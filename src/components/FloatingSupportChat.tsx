@@ -444,30 +444,16 @@ export const FloatingSupportChat: React.FC = () => {
       // 1. Permanently store the student's message
       await appendMessage(user.uid, 'student', studentNameClean, cleanText);
 
-      // 2. If handed off to admin already, DO NOT call AI — route straight to admin
-      if (isHandedOff) {
-        await updateDoc(chatRef, {
-          studentName: studentNameClean,
-          studentEmail: studentEmailClean,
-          gradeId: studentGradeId,
-          lastMessageText: cleanText.slice(0, 300),
-          lastMessageSender: 'student',
-          lastMessageAt: serverTimestamp(),
-          unreadForAdmin: Math.min(10000, prevUnreadAdmin + 1),
-          updatedAt: serverTimestamp(),
-        });
-        return;
-      }
-
-      // Update preview immediately while AI processes
+      // Update preview immediately while AI evaluates (preserve admin handoff status if active)
       await updateDoc(chatRef, {
         studentName: studentNameClean,
         studentEmail: studentEmailClean,
         gradeId: studentGradeId,
-        status: 'ai',
+        status: isHandedOff ? prevStatus : 'ai',
         lastMessageText: cleanText.slice(0, 300),
         lastMessageSender: 'student',
         lastMessageAt: serverTimestamp(),
+        ...(isHandedOff ? {unreadForAdmin: Math.min(10000, prevUnreadAdmin + 1)} : {}),
         updatedAt: serverTimestamp(),
       });
 
@@ -512,7 +498,7 @@ export const FloatingSupportChat: React.FC = () => {
       if (mode === 'ai') {
         await appendMessage(user.uid, 'ai', 'مساعد المنصة الذكي', replyText);
         await updateDoc(chatRef, {
-          status: 'ai',
+          status: isHandedOff ? prevStatus : 'ai',
           lastMessageText: replyText.slice(0, 300),
           lastMessageSender: 'ai',
           lastMessageAt: serverTimestamp(),
@@ -987,13 +973,13 @@ export const FloatingSupportChat: React.FC = () => {
               <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
                 {studentChat?.status === 'waiting_admin' ? (
                   <span className="flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-300">
-                    <Clock className="h-3.5 w-3.5" />
-                    تم إبلاغ الإدارة، سيردون عليك في أسرع وقت
+                    <Clock className="h-3.5 w-3.5 shrink-0" />
+                    تم إبلاغ الإدارة • والمساعد الذكي متاح لأسئلة المنصة
                   </span>
                 ) : studentChat?.status === 'admin_active' ? (
                   <span className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    أنت تتحدث الآن مع إدارة المنصة مباشرة
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    الإدارة تتابع المحادثة • والمساعد الذكي متاح لأسئلة المنصة
                   </span>
                 ) : (
                   <>
@@ -1041,16 +1027,14 @@ export const FloatingSupportChat: React.FC = () => {
                 ) : (
                   studentMessages.map((m, idx) => renderMessageBubble(m, idx, 'student'))
                 )}
-                {sending &&
-                  studentChat?.status !== 'waiting_admin' &&
-                  studentChat?.status !== 'admin_active' && (
-                    <div className="flex justify-end">
-                      <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-blue-200/80 bg-blue-50/70 px-3.5 py-2 text-xs text-slate-600 dark:border-blue-800/60 dark:bg-blue-950/35 dark:text-slate-300">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0B57D0]" />
-                        <span>جاري الرد...</span>
-                      </div>
+                {sending && (
+                  <div className="flex justify-end">
+                    <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-blue-200/80 bg-blue-50/70 px-3.5 py-2 text-xs text-slate-600 dark:border-blue-800/60 dark:bg-blue-950/35 dark:text-slate-300">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0B57D0]" />
+                      <span>جاري الرد...</span>
                     </div>
-                  )}
+                  </div>
+                )}
                 <div ref={messagesEndRef} />
               </div>
 
@@ -1062,11 +1046,7 @@ export const FloatingSupportChat: React.FC = () => {
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={handleKeyDown}
-                    placeholder={
-                      studentChat?.status === 'waiting_admin' || studentChat?.status === 'admin_active'
-                        ? 'اكتب متابعتك لإدارة المنصة...'
-                        : 'اكتب سؤالك عن المنصة أو محتوياتها...'
-                    }
+                    placeholder="اكتب سؤالك عن المنصة أو رسالة للإدارة..."
                     className="max-h-24 min-h-[38px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
                   />
                   <button
