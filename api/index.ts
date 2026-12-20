@@ -1,63 +1,121 @@
 import express, {type NextFunction, type Request, type Response} from 'express';
-import dotenv from 'dotenv';
-import path from 'path';
-import fs from 'fs';
-import {fileURLToPath} from 'url';
-import {getApp, getApps, initializeApp} from 'firebase-admin/app';
-import {getAuth, type DecodedIdToken} from 'firebase-admin/auth';
-
-if (process.env.VERCEL !== '1') {
-  dotenv.config();
-}
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import crypto from 'crypto';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'anttoto71@gmail.com';
 const PUBLIC_FIREBASE_PROJECT_ID = 'gen-lang-client-0491724109';
 const PUBLIC_FIRESTORE_DB_ID = 'ai-studio-dc6186a4-d7d0-45b0-b2d2-c01484c822e4';
 
-interface FirebaseAppletConfig {
-  projectId: string;
-  firestoreDatabaseId?: string;
+const FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || PUBLIC_FIREBASE_PROJECT_ID).trim();
+const FIRESTORE_DB_ID = (process.env.FIREBASE_DATABASE_ID || PUBLIC_FIRESTORE_DB_ID).trim();
+const FIREBASE_ISSUER = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+const GOOGLE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+interface DecodedIdToken {
+  uid: string;
+  email?: string;
+  email_verified: boolean;
 }
 
-function loadFirebaseConfig(): FirebaseAppletConfig {
-  const candidates = [
-    path.join(process.cwd(), 'firebase-applet-config.json'),
-    path.join(__dirname, 'firebase-applet-config.json'),
-    path.join(__dirname, '..', 'firebase-applet-config.json'),
-  ];
-  for (const candidate of candidates) {
-    try {
-      if (fs.existsSync(candidate)) {
-        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as Partial<FirebaseAppletConfig>;
-        if (parsed.projectId) {
-          return {
-            projectId: parsed.projectId,
-            firestoreDatabaseId: parsed.firestoreDatabaseId || PUBLIC_FIRESTORE_DB_ID,
-          };
-        }
-      }
-    } catch {
-      // Try next candidate
-    }
+interface CertCache {
+  certs: Record<string, string>;
+  expiresAt: number;
+  fetchedAt: number;
+}
+
+let certCache: CertCache | null = null;
+
+async function getGoogleCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && certCache && now < certCache.expiresAt) {
+    return certCache.certs;
   }
+  const resp = await fetch(GOOGLE_CERTS_URL, {signal: AbortSignal.timeout(10_000)});
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Google certs: HTTP ${resp.status}`);
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const match = cc.match(/max-age=(\d+)/i);
+  const maxAgeSec = match ? Math.max(60, Math.min(86400, Number(match[1]))) : 3600;
+  certCache = {certs, expiresAt: now + maxAgeSec * 1000, fetchedAt: now};
+  return certs;
+}
+
+function base64UrlDecode(segment: string): Buffer {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<DecodedIdToken> {
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed token');
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(base64UrlDecode(headerB64).toString('utf8')) as {
+    alg?: unknown;
+    kid?: unknown;
+  };
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    throw new Error('Unsupported token header');
+  }
+
+  let certs = await getGoogleCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem && (!certCache || Date.now() - certCache.fetchedAt > 60_000)) {
+    certs = await getGoogleCerts(true);
+    certPem = certs[header.kid];
+  }
+  if (!certPem) {
+    throw new Error('Unknown signing key');
+  }
+
+  const verified = crypto
+    .createVerify('RSA-SHA256')
+    .update(`${headerB64}.${payloadB64}`)
+    .verify(certPem, base64UrlDecode(sigB64));
+  if (!verified) {
+    throw new Error('Invalid token signature');
+  }
+
+  const payload = JSON.parse(base64UrlDecode(payloadB64).toString('utf8')) as {
+    aud?: unknown;
+    iss?: unknown;
+    sub?: unknown;
+    exp?: unknown;
+    iat?: unknown;
+    auth_time?: unknown;
+    email?: unknown;
+    email_verified?: unknown;
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== FIREBASE_PROJECT_ID) {
+    throw new Error('Invalid audience');
+  }
+  if (payload.iss !== FIREBASE_ISSUER) {
+    throw new Error('Invalid issuer');
+  }
+  if (typeof payload.sub !== 'string' || payload.sub.length === 0 || payload.sub.length > 128) {
+    throw new Error('Invalid subject');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Token expired');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Invalid iat');
+  }
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
+    throw new Error('Invalid auth_time');
+  }
+
   return {
-    projectId: (process.env.FIREBASE_PROJECT_ID || PUBLIC_FIREBASE_PROJECT_ID).trim(),
-    firestoreDatabaseId: (process.env.FIREBASE_DATABASE_ID || PUBLIC_FIRESTORE_DB_ID).trim(),
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+    email_verified: payload.email_verified === true,
   };
 }
-
-const firebaseConfig: FirebaseAppletConfig = loadFirebaseConfig();
-
-// Initialize Admin SDK strictly with projectId for IAM-free verifyIdToken() only
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp({projectId: firebaseConfig.projectId});
-const adminAuth = getAuth(adminApp);
-
-const FIRESTORE_DB_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 
 const DEFAULT_AI_BASE_URL = 'https://api.groq.com/openai/v1';
 const DEFAULT_AI_MODEL = 'openai/gpt-oss-120b';
@@ -266,7 +324,7 @@ async function fetchPlatformSettings(idToken: string): Promise<CachedPlatformSet
   };
   try {
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseConfig.projectId,
+      FIREBASE_PROJECT_ID,
     )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/settings/platform`;
     const resp = await fetch(url, {
       headers: {Authorization: `Bearer ${idToken}`},
@@ -301,7 +359,7 @@ async function isCallerAdmin(decoded: DecodedIdToken, idToken: string): Promise<
   }
   try {
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseConfig.projectId,
+      FIREBASE_PROJECT_ID,
     )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/admins/${encodeURIComponent(
       decoded.uid,
     )}`;
@@ -335,7 +393,7 @@ async function requireVerifiedUser(req: AuthedRequest, res: Response, next: Next
     return;
   }
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await verifyFirebaseIdToken(token);
     if (!decoded.email_verified) {
       res.status(403).json({ok: false, error: 'يجب توثيق البريد الإلكتروني أولًا.'});
       return;
