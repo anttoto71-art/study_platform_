@@ -1,6 +1,6 @@
 import React from 'react';
 import {Link} from 'react-router-dom';
-import {Moon, Sun} from 'lucide-react';
+import {MessageCircle, Moon, Sun} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
 import {PWAInstallButton} from './PWAInstallButton';
 
@@ -55,7 +55,22 @@ export const Footer: React.FC = () => {
         </div>
 
         <div className="mt-8 pt-6 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-          <span>© {new Date().getFullYear()} منصة المذاكرة — جميع الحقوق محفوظة</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>© {new Date().getFullYear()} جميع الحقوق محفوظة لـ</span>
+            <span className="font-bold text-slate-800 dark:text-slate-200">مهندس نادي عباس</span>
+            <span>·</span>
+            <a
+              href="https://wa.me/201095468793"
+              target="_blank"
+              rel="noopener noreferrer"
+              dir="ltr"
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono font-bold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+              title="تواصل عبر واتساب"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              01095468793
+            </a>
+          </div>
           <div className="flex flex-wrap items-center gap-4">
             <Link to="/privacy" className="hover:text-[#0B57D0] dark:hover:text-blue-400 underline-offset-4 hover:underline">
               سياسة الخصوصية والشروط

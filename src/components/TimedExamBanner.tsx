@@ -1,10 +1,11 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
 import {ArrowLeft, Clock, Eye, Timer} from 'lucide-react';
 import {collection, limit, onSnapshot, query, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {getGradeShort, isSupportedGrade, type Exam} from '../types';
+import {playAlertChime, showAppNotification} from '../utils/browserNotifications';
 
 function formatLiveDiff(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -26,6 +27,8 @@ export const TimedExamBanner: React.FC = () => {
   const [timedExams, setTimedExams] = useState<Exam[]>([]);
   const [enteredExamIds, setEnteredExamIds] = useState<Set<string>>(new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const notifiedMilestonesRef = useRef<Set<string>>(new Set());
+  const prevStateByExamRef = useRef<Map<string, 'upcoming' | 'live'>>(new Map());
 
   const isOnActiveExam = /^\/exams\/[^/]+$/.test(location.pathname);
   const studentGradeId =
@@ -133,6 +136,47 @@ export const TimedExamBanner: React.FC = () => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [hasRelevantSchedule]);
+
+  // Notify admin/student on timed exam 10-minute warning or exact transition to LIVE
+  useEffect(() => {
+    if (!user || entries.length === 0) return;
+    const prevMap = prevStateByExamRef.current;
+
+    for (const {exam, state} of entries) {
+      const prevState = prevMap.get(exam.id);
+      if (state === 'live' && prevState === 'upcoming') {
+        const liveKey = `${exam.id}:live`;
+        if (!notifiedMilestonesRef.current.has(liveKey)) {
+          notifiedMilestonesRef.current.add(liveKey);
+          playAlertChime();
+          void showAppNotification({
+            title: isAdmin ? `بدأ امتحان مؤقت الآن: ${exam.title}` : `امتحان مؤقت متاح الآن: ${exam.title}`,
+            body: isAdmin
+              ? `مادة ${exam.subject} (${getGradeShort(exam.gradeId)}) — اضغط لفتح شاشة المراقبة.`
+              : `مادة ${exam.subject} — اضغط للدخول إلى الامتحان.`,
+            tag: `timed-live-${exam.id}`,
+            url: isAdmin ? `/admin?tab=monitor&exam=${exam.id}` : `/exams/${exam.id}`,
+          });
+        }
+      } else if (state === 'upcoming') {
+        const untilStartMs = (exam.availableFromMs ?? 0) - nowMs;
+        if (untilStartMs > 0 && untilStartMs <= 10 * 60 * 1000) {
+          const warnKey = `${exam.id}:10m`;
+          if (!notifiedMilestonesRef.current.has(warnKey)) {
+            notifiedMilestonesRef.current.add(warnKey);
+            const minsLeft = Math.max(1, Math.ceil(untilStartMs / 60000));
+            void showAppNotification({
+              title: `اقترب موعد امتحان: ${exam.title}`,
+              body: `يبدأ خلال ${minsLeft} دقائق (${exam.subject} · ${getGradeShort(exam.gradeId)}).`,
+              tag: `timed-warn-${exam.id}`,
+              url: isAdmin ? `/admin?tab=monitor&exam=${exam.id}` : `/exams`,
+            });
+          }
+        }
+      }
+      prevMap.set(exam.id, state);
+    }
+  }, [entries, user, isAdmin, nowMs]);
 
   if (isOnActiveExam || entries.length === 0) {
     return null;

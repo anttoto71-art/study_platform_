@@ -15,6 +15,8 @@ import {
 } from 'firebase/firestore';
 import {
   ArrowRight,
+  Bell,
+  BellOff,
   CheckCircle2,
   Clock,
   Headphones,
@@ -27,6 +29,13 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
+import {
+  getNotificationPermission,
+  playAlertChime,
+  requestNotificationPermission,
+  showAppNotification,
+  type AppNotificationPermission,
+} from '../utils/browserNotifications';
 import {authedFetch, db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
@@ -116,11 +125,25 @@ export const FloatingSupportChat: React.FC = () => {
   const [adminFilter, setAdminFilter] = useState<AdminFilter>('all');
   const [adminSearch, setAdminSearch] = useState('');
 
-  // Composer state
+  // Composer & notification state
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<AppNotificationPermission>(() => getNotificationPermission());
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const adminChatsInitializedRef = useRef(false);
+  const prevAdminChatStampRef = useRef<Map<string, {ms: number; unread: number; status: SupportChatStatus}>>(
+    new Map(),
+  );
+  const prevStudentAdminReplyMsRef = useRef<number | null>(null);
+  const isOpenRef = useRef(isOpen);
+  const selectedStudentUidRef = useRef(selectedStudentUid);
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
+  useEffect(() => {
+    selectedStudentUidRef.current = selectedStudentUid;
+  }, [selectedStudentUid]);
 
   const isOnActiveExam = /^\/exams\/[^/]+$/.test(location.pathname);
   const userUid = user?.uid ?? null;
@@ -173,12 +196,38 @@ export const FloatingSupportChat: React.FC = () => {
     };
   }, [authReady, userUid, isAdmin]);
 
-  // Admin real-time listener for ALL conversations
+  // Student notification when admin replies live
+  useEffect(() => {
+    if (isAdmin || !studentChat) return;
+    if (studentChat.lastMessageSender !== 'admin') return;
+    const ms = tsToMs(studentChat.lastMessageAt);
+    if (prevStudentAdminReplyMsRef.current === null) {
+      prevStudentAdminReplyMsRef.current = ms;
+      return;
+    }
+    if (ms > prevStudentAdminReplyMsRef.current) {
+      prevStudentAdminReplyMsRef.current = ms;
+      if (!isOpen || document.hidden) {
+        playAlertChime();
+        showToast('رد جديد من إدارة المنصة في المحادثة', 'info');
+        void showAppNotification({
+          title: 'رد جديد من إدارة منصة المذاكرة',
+          body: (studentChat.lastMessageText || 'اضغط لفتح المحادثة').slice(0, 140),
+          tag: 'student-admin-reply',
+          url: '/',
+        });
+      }
+    }
+  }, [isAdmin, studentChat, isOpen, showToast]);
+
+  // Admin real-time listener for ALL conversations (+ live notifications on incoming student messages/handoffs)
   useEffect(() => {
     if (!authReady || !userUid || !isAdmin) {
       setAdminChats([]);
       setSelectedStudentUid(null);
       setAdminMessages([]);
+      adminChatsInitializedRef.current = false;
+      prevAdminChatStampRef.current.clear();
       return;
     }
 
@@ -189,13 +238,56 @@ export const FloatingSupportChat: React.FC = () => {
           const data = d.data() as SupportChat;
           return {...data, studentUid: data.studentUid || d.id};
         });
+
+        const prevMap = prevAdminChatStampRef.current;
+        if (!adminChatsInitializedRef.current) {
+          list.forEach((c) => {
+            prevMap.set(c.studentUid, {
+              ms: tsToMs(c.lastMessageAt),
+              unread: c.unreadForAdmin || 0,
+              status: c.status,
+            });
+          });
+          adminChatsInitializedRef.current = true;
+        } else {
+          for (const c of list) {
+            const ms = tsToMs(c.lastMessageAt);
+            const unread = c.unreadForAdmin || 0;
+            const prev = prevMap.get(c.studentUid);
+            const isNewStudentMsg =
+              c.lastMessageSender === 'student' && (!prev || ms > prev.ms || unread > prev.unread);
+            const isNewHandoff =
+              c.status === 'waiting_admin' && (!prev || prev.status !== 'waiting_admin' || unread > prev.unread);
+
+            if (isNewStudentMsg || isNewHandoff) {
+              const title = isNewHandoff
+                ? `طلب تواصل مع الإدارة: ${c.studentName}`
+                : `رسالة جديدة من: ${c.studentName}`;
+              const body = `${getGradeShort(c.gradeId)} · ${(c.lastMessageText || 'رسالة جديدة').slice(0, 120)}`;
+              const isViewingSame =
+                isOpenRef.current && selectedStudentUidRef.current === c.studentUid && !document.hidden;
+              if (!isViewingSame) {
+                playAlertChime();
+                showToast(title, 'info');
+                void showAppNotification({
+                  title,
+                  body,
+                  tag: `admin-chat-${c.studentUid}`,
+                  url: '/admin',
+                });
+              }
+            }
+            prevMap.set(c.studentUid, {ms, unread, status: c.status});
+          }
+        }
+
         setAdminChats(list);
       },
       () => {},
     );
 
     return unsub;
-  }, [authReady, userUid, isAdmin]);
+  }, [authReady, userUid, isAdmin, showToast]);
 
   // Admin real-time listener for the selected conversation's FULL history (including earlier AI exchanges)
   useEffect(() => {
@@ -744,14 +836,55 @@ export const FloatingSupportChat: React.FC = () => {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="rounded-lg p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
-              aria-label="إغلاق المحادثة"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              {notifPerm !== 'unsupported' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void (async () => {
+                      const next = await requestNotificationPermission();
+                      setNotifPerm(next);
+                      if (next === 'granted') {
+                        showToast('تم تفعيل إشعارات الجهاز بنجاح', 'success');
+                        void showAppNotification({
+                          title: 'منصة المذاكرة',
+                          body: isAdmin
+                            ? 'ستصلك تنبيهات فورية عند رسائل الطلاب ومواعيد الامتحانات.'
+                            : 'ستصلك تنبيهات فورية عند رد الإدارة أو بدء الامتحانات المؤقتة.',
+                          tag: 'notif-test',
+                        });
+                      } else if (next === 'denied') {
+                        showToast('الإشعارات محظورة من إعدادات المتصفح — يمكنك تفعيلها من إعدادات الموقع.', 'error');
+                      }
+                    })();
+                  }}
+                  className="rounded-lg p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
+                  title={
+                    notifPerm === 'granted'
+                      ? 'إشعارات الجهاز مفعّلة'
+                      : notifPerm === 'denied'
+                        ? 'الإشعارات محظورة من المتصفح'
+                        : 'تفعيل إشعارات الجهاز'
+                  }
+                  aria-label="تفعيل إشعارات الجهاز"
+                >
+                  {notifPerm === 'granted' ? (
+                    <Bell className="h-4.5 w-4.5 text-emerald-200" />
+                  ) : (
+                    <BellOff className="h-4.5 w-4.5" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                className="rounded-lg p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
+                aria-label="إغلاق المحادثة"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
 
           {/* Body: Admin split inbox OR Student single thread */}
