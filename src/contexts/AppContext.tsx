@@ -458,6 +458,38 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return unsub;
   }, [authReady, userUid, isAdminAccount, updateHint]);
 
+  const studentDisplayName = profile?.displayName ?? '';
+
+  // Sync non-PII classmate directory entry for same-grade @mentions (guarded against no-op writes)
+  useEffect(() => {
+    if (!authReady || !profileReady || !userUid || !userEmailVerified || isAdminAccount || !hasProfile) return;
+    const cleanName = studentDisplayName.trim().slice(0, 100);
+    if (!cleanName || studentGradeForBadge === null || !isSupportedGrade(studentGradeForBadge)) return;
+    const syncKey = `classmate_synced_${userUid}`;
+    const signature = `${cleanName}|${studentGradeForBadge}`;
+    try {
+      if (localStorage.getItem(syncKey) === signature) return;
+    } catch {
+      // ignore storage errors
+    }
+    void setDoc(doc(db, 'classmates', userUid), {
+      uid: userUid,
+      displayName: cleanName,
+      gradeId: studentGradeForBadge,
+      updatedAt: serverTimestamp(),
+    })
+      .then(() => {
+        try {
+          localStorage.setItem(syncKey, signature);
+        } catch {
+          // ignore storage errors
+        }
+      })
+      .catch((err) => {
+        console.warn('Classmate directory sync failed:', err);
+      });
+  }, [authReady, profileReady, userUid, userEmailVerified, isAdminAccount, hasProfile, studentDisplayName, studentGradeForBadge]);
+
   // Live real-time listener for student unread notification count (admins always see 0)
   useEffect(() => {
     if (!authReady || !profileReady || !userUid || isAdminAccount || !hasProfile) {
@@ -702,11 +734,18 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           const text =
             act.kind === 'reaction'
               ? `${act.userName}${gradeLabel} تفاعل بـ ${act.emoji || '👍'} على «${shortTitle}»`
-              : `${act.userName}${gradeLabel}${replyInfo} علّق على «${shortTitle}»: ${(act.text || '').slice(0, 80)}`;
+              : act.kind === 'comment_reaction'
+                ? `${act.userName}${gradeLabel} تفاعل بـ ${act.emoji || '👍'} على تعليق في «${shortTitle}»${act.commentText ? `: ${(act.commentText || '').slice(0, 60)}` : ''}`
+                : `${act.userName}${gradeLabel}${replyInfo} علّق على «${shortTitle}»: ${(act.text || '').slice(0, 80)}`;
           playAlertChime();
           showToast(text, 'info');
           void showAppNotification({
-            title: act.kind === 'reaction' ? 'تفاعل جديد على إشعار' : 'تعليق جديد على إشعار',
+            title:
+              act.kind === 'reaction'
+                ? 'تفاعل جديد على إشعار'
+                : act.kind === 'comment_reaction'
+                  ? 'تفاعل جديد على تعليق'
+                  : 'تعليق جديد على إشعار',
             body: text,
             tag: `notif-act-${change.doc.id}`,
             url: '/admin?tab=notifications',

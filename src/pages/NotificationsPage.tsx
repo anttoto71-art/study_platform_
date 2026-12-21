@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -14,7 +15,7 @@ import {
 } from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import {isSupportedGrade, type NotificationItem} from '../types';
+import {isSupportedGrade, type ClassmateEntry, type NotificationItem} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {subscribeToUserNotifications} from '../utils/notificationQueries';
@@ -38,6 +39,7 @@ export const NotificationsPage: React.FC = () => {
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
   const [isCurrentUserBlocked, setIsCurrentUserBlocked] = useState(false);
   const [blockedUids, setBlockedUids] = useState<Set<string>>(new Set());
+  const [gradeClassmates, setGradeClassmates] = useState<ClassmateEntry[]>([]);
   const [confirmDeleteNotifId, setConfirmDeleteNotifId] = useState<string | null>(null);
   const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -140,6 +142,73 @@ export const NotificationsPage: React.FC = () => {
       unsubMyBlock();
     };
   }, [authReady, profileReady, userUid, studentGradeId, isAdmin]);
+
+  // One-time load of non-PII classmates for @mentions (same grade for students; all grades for admins)
+  useEffect(() => {
+    if (!authReady || !profileReady || !userUid) {
+      setGradeClassmates([]);
+      return;
+    }
+    if (!isAdmin && (studentGradeId === null || !isSupportedGrade(studentGradeId))) {
+      setGradeClassmates([]);
+      return;
+    }
+    let cancelled = false;
+
+    const loadClassmates = async () => {
+      try {
+        const classmatesQuery = isAdmin
+          ? query(collection(db, 'classmates'), limit(300))
+          : query(collection(db, 'classmates'), where('gradeId', '==', studentGradeId), limit(300));
+        const leaderboardQuery = isAdmin
+          ? query(collection(db, 'leaderboardEntries'), limit(300))
+          : query(collection(db, 'leaderboardEntries'), where('gradeId', '==', studentGradeId), limit(300));
+
+        const [classmatesRes, leaderboardRes] = await Promise.allSettled([
+          getDocs(classmatesQuery),
+          getDocs(leaderboardQuery),
+        ]);
+
+        const byUid = new Map<string, ClassmateEntry>();
+
+        if (leaderboardRes.status === 'fulfilled') {
+          for (const d of leaderboardRes.value.docs) {
+            const data = d.data() as {uid?: string; displayName?: string; gradeId?: number};
+            const uid = String(data.uid || d.id);
+            const name = String(data.displayName || '').trim();
+            if (!uid || uid === userUid || !name || typeof data.gradeId !== 'number') continue;
+            if (!isAdmin && data.gradeId !== studentGradeId) continue;
+            byUid.set(uid, {uid, displayName: name, gradeId: data.gradeId});
+          }
+        }
+
+        if (classmatesRes.status === 'fulfilled') {
+          for (const d of classmatesRes.value.docs) {
+            const data = d.data() as {uid?: string; displayName?: string; gradeId?: number};
+            const uid = String(data.uid || d.id);
+            const name = String(data.displayName || '').trim();
+            if (!uid || uid === userUid || !name || typeof data.gradeId !== 'number') continue;
+            if (!isAdmin && data.gradeId !== studentGradeId) continue;
+            byUid.set(uid, {uid, displayName: name, gradeId: data.gradeId});
+          }
+        }
+
+        if (!cancelled) {
+          const list = Array.from(byUid.values()).sort((a, b) =>
+            a.displayName.localeCompare(b.displayName, 'ar'),
+          );
+          setGradeClassmates(list);
+        }
+      } catch (err) {
+        console.error('Load classmates error:', err);
+      }
+    };
+
+    void loadClassmates();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, profileReady, userUid, isAdmin, studentGradeId]);
 
   const visibleItems = useMemo(
     () => (isAdmin ? items : items.filter((n) => !hiddenIds.has(n.id))),
@@ -413,6 +482,7 @@ export const NotificationsPage: React.FC = () => {
                       : profile?.displayName || user.displayName || 'طالب'
                   }
                   studentGradeId={!isAdmin ? profile?.gradeId : null}
+                  gradeClassmates={gradeClassmates}
                   isCurrentUserBlocked={!isAdmin && isCurrentUserBlocked}
                   blockedUids={isAdmin ? blockedUids : undefined}
                   onToggleBlockStudent={isFullAdmin ? handleToggleBlockStudent : undefined}

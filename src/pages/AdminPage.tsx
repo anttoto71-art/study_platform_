@@ -1435,7 +1435,7 @@ export const AdminPage: React.FC = () => {
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
                           <span className="text-base leading-none">
-                            {act.kind === 'reaction' ? act.emoji || '👍' : '💬'}
+                            {act.kind === 'reaction' || act.kind === 'comment_reaction' ? act.emoji || '👍' : '💬'}
                           </span>
                           <span className="font-bold text-slate-900 dark:text-white">
                             {act.userName}
@@ -1448,9 +1448,11 @@ export const AdminPage: React.FC = () => {
                           <span className="text-slate-500">
                             {act.kind === 'reaction'
                               ? 'تفاعل مع'
-                              : act.replyToName
-                                ? `ردّ على ${act.replyToName} في`
-                                : 'علّق على'}
+                              : act.kind === 'comment_reaction'
+                                ? 'تفاعل على تعليق في'
+                                : act.replyToName
+                                  ? `ردّ على ${act.replyToName} في`
+                                  : 'علّق على'}
                           </span>
                           <span className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-xs">
                             «{act.notifTitle}»
@@ -1459,6 +1461,11 @@ export const AdminPage: React.FC = () => {
                         {act.kind === 'comment' && act.text && (
                           <p className="text-xs text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-lg px-3 py-2 whitespace-pre-wrap break-words">
                             {act.text}
+                          </p>
+                        )}
+                        {act.kind === 'comment_reaction' && act.commentText && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-lg px-3 py-1.5 truncate">
+                            على التعليق: «{act.commentText}»
                           </p>
                         )}
                         <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400">

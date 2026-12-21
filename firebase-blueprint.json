@@ -50,6 +50,18 @@
       },
       "required": ["uid", "displayName", "aliasName", "gradeId", "hideInLeaderboard", "avgScore", "attemptsCount", "bestScore", "updatedAt"]
     },
+    "Classmate": {
+      "title": "Classmate",
+      "description": "Non-PII directory entry of a student's name and grade used for @mentions on notifications.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "gradeId": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "gradeId", "updatedAt"]
+    },
     "LibraryItem": {
       "title": "LibraryItem",
       "description": "Study material PDF resource organized by category, grade, and folder.",
@@ -257,10 +269,12 @@
         "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
         "gradeId": { "type": "integer" },
-        "kind": { "type": "string", "enum": ["reaction", "comment"] },
+        "kind": { "type": "string", "enum": ["reaction", "comment", "comment_reaction"] },
         "emoji": { "type": "string", "maxLength": 16 },
         "text": { "type": "string", "maxLength": 600 },
         "replyToName": { "type": "string", "maxLength": 100 },
+        "commentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "commentText": { "type": "string", "maxLength": 140 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["notifId", "notifTitle", "uid", "userName", "role", "kind", "createdAt"]
@@ -472,6 +486,10 @@
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
       "description": "Public non-PII grade ranking records."
     },
+    "/classmates/{uid}": {
+      "schema": { "$ref": "#/entities/Classmate" },
+      "description": "Non-PII grade directory used for same-grade @mentions."
+    },
     "/libraryItems/{itemId}": {
       "schema": { "$ref": "#/entities/LibraryItem" },
       "description": "Study library PDF resources."
@@ -511,6 +529,10 @@
     "/notifications/{notifId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/NotificationComment" },
       "description": "Comment thread on a notification."
+    },
+    "/notifications/{notifId}/comments/{commentId}/reactions/{userId}": {
+      "schema": { "$ref": "#/entities/NotificationReaction" },
+      "description": "Per-user emoji reactions on a notification comment."
     },
     "/notificationActivity/{activityId}": {
       "schema": { "$ref": "#/entities/NotificationActivity" },

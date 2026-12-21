@@ -90,6 +90,13 @@ export interface LeaderboardEntry {
   updatedAt?: TimestampLike | null;
 }
 
+export interface ClassmateEntry {
+  uid: string;
+  displayName: string;
+  gradeId: number;
+  updatedAt?: TimestampLike | null;
+}
+
 export interface LibraryItem {
   id: string;
   title: string;
@@ -262,10 +269,12 @@ export interface NotificationActivityItem {
   userName: string;
   role: 'student' | 'admin' | 'viewer';
   gradeId?: number;
-  kind: 'reaction' | 'comment';
+  kind: 'reaction' | 'comment' | 'comment_reaction';
   emoji?: string;
   text?: string;
   replyToName?: string;
+  commentId?: string;
+  commentText?: string;
   createdAt?: TimestampLike | null;
 }
 
