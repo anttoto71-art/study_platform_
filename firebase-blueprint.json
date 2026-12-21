@@ -518,6 +518,40 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["text", "createdBy", "createdAt"]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "Embedded Jitsi Meet live classroom session scheduled for all or a specific grade.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 500 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "gradeId": { "type": "integer", "description": "0 for all grades or a supported grade ID (1..12)." },
+        "teacherName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "roomName": { "type": "string", "minLength": 8, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "durationMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["scheduled", "live", "ended"] },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "gradeId", "teacherName", "roomName", "scheduledAt", "durationMinutes", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LiveAttendance": {
+      "title": "LiveAttendance",
+      "description": "Per-student attendance record inside a live session.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "gradeId": { "type": "integer" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "joinCount": { "type": "integer" }
+      },
+      "required": ["uid", "studentName", "gradeId", "joinedAt", "lastActiveAt", "joinCount"]
     }
   },
   "firestore": {
@@ -652,6 +686,14 @@
     "/quickReplies/{replyId}": {
       "schema": { "$ref": "#/entities/QuickReply" },
       "description": "Reusable chat quick replies for admins."
+    },
+    "/liveSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/LiveSession" },
+      "description": "Scheduled and active embedded Jitsi Meet live classes."
+    },
+    "/liveSessions/{sessionId}/attendance/{uid}": {
+      "schema": { "$ref": "#/entities/LiveAttendance" },
+      "description": "Per-student attendance record for a live session (PII isolated to owner and admins)."
     }
   }
 }

@@ -7,6 +7,7 @@ const NAV_LINKS = [
   {to: '/', label: 'الرئيسية'},
   {to: '/library', label: 'المكتبة'},
   {to: '/exams', label: 'الامتحانات'},
+  {to: '/live', label: 'الحصص المباشرة'},
   {to: '/results', label: 'نتايجي'},
   {to: '/leaderboard', label: 'لوحة الشرف'},
 ];

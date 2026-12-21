@@ -28,6 +28,7 @@ import {
   Sparkles,
   Trash2,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -98,6 +99,7 @@ import {AdminResultsTab} from './admin/AdminResultsTab';
 import {AdminContentTab} from './admin/AdminContentTab';
 import {AdminSubjectsTab} from './admin/AdminSubjectsTab';
 import {AdminMonitorTab} from './admin/AdminMonitorTab';
+import {AdminLiveTab} from './admin/AdminLiveTab';
 
 const STARTER_NOTIF_TEMPLATES: Array<{id: string; label: string; title: string; body: string; link: string}> = [
   {
@@ -136,6 +138,7 @@ type AdminTab =
   | 'results'
   | 'exams'
   | 'monitor'
+  | 'live'
   | 'content'
   | 'subjects'
   | 'notifications'
@@ -151,6 +154,7 @@ const VALID_TABS: AdminTab[] = [
   'results',
   'exams',
   'monitor',
+  'live',
   'content',
   'subjects',
   'notifications',
@@ -1104,6 +1108,7 @@ export const AdminPage: React.FC = () => {
     {id: 'results', label: 'النتائج', icon: <ClipboardList className="w-4 h-4" />, badge: pendingAttempts.length || undefined},
     {id: 'exams', label: 'الامتحانات', icon: <FileBarChart className="w-4 h-4" />, badge: exams.length},
     {id: 'monitor', label: 'مراقبة الامتحانات', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
+    {id: 'live', label: 'الحصص المباشرة', icon: <Video className="w-4 h-4" />},
     {id: 'content', label: 'المحتوى والمكتبة', icon: <BookOpen className="w-4 h-4" />, badge: libraryItems.length || undefined},
     {id: 'subjects', label: 'المواد الدراسية', icon: <BookMarked className="w-4 h-4" />, badge: activeSubjectNames.length || undefined},
     {id: 'notifications', label: 'إرسال إشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
@@ -1482,6 +1487,17 @@ export const AdminPage: React.FC = () => {
             onRefresh={loadAll}
             onAudit={recordAudit}
             showToast={showToast}
+          />
+        )}
+
+        {tab === 'live' && (
+          <AdminLiveTab
+            userUid={user.uid}
+            adminDisplayName={user.displayName || 'إدارة المنصة'}
+            isFullAdmin={isFullAdmin}
+            subjects={activeSubjectNames}
+            showToast={showToast}
+            recordAudit={recordAudit}
           />
         )}
 
@@ -1991,7 +2007,9 @@ export const AdminPage: React.FC = () => {
                                   ? 'تصحيح ذكي'
                                   : n.type === 'reply_mention'
                                     ? 'رد / إشارة'
-                                    : 'إعلان'}
+                                    : n.type === 'live_session'
+                                      ? 'حصة مباشرة'
+                                      : 'إعلان'}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap font-mono tabular-nums text-slate-700 dark:text-slate-200">
                             <span className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[11px] font-bold text-[#0B57D0] dark:text-blue-300">

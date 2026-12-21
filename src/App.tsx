@@ -17,6 +17,7 @@ import {LeaderboardPage} from './pages/LeaderboardPage';
 import {NotificationsPage} from './pages/NotificationsPage';
 import {ProfilePage} from './pages/ProfilePage';
 import {AdminPage} from './pages/AdminPage';
+import {LiveClassesPage} from './pages/LiveClassesPage';
 import {PrivacyPage} from './pages/PrivacyPage';
 import {NotFoundPage} from './pages/NotFoundPage';
 
@@ -42,6 +43,7 @@ export default function App() {
                 <Route path="/notifications" element={<NotificationsPage />} />
                 <Route path="/profile" element={<ProfilePage />} />
                 <Route path="/admin" element={<AdminPage />} />
+                <Route path="/live" element={<LiveClassesPage />} />
                 <Route path="/privacy" element={<PrivacyPage />} />
                 <Route path="*" element={<NotFoundPage />} />
               </Routes>

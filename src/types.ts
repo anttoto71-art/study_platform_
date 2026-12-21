@@ -229,7 +229,7 @@ export interface NotificationItem {
   gradeId?: number;
   title: string;
   body: string;
-  type: 'new_exam' | 'manual_grade' | 'ai_graded' | 'announcement' | 'reply_mention';
+  type: 'new_exam' | 'manual_grade' | 'ai_graded' | 'announcement' | 'reply_mention' | 'live_session';
   link: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
@@ -449,6 +449,33 @@ export interface QuickReply {
   text: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
+}
+
+export type LiveSessionStatus = 'scheduled' | 'live' | 'ended';
+
+export interface LiveSession {
+  id: string;
+  title: string;
+  description?: string;
+  subject: string;
+  gradeId: number; // 0 = all grades, or supported grade id
+  teacherName: string;
+  roomName: string;
+  scheduledAt?: TimestampLike | null;
+  durationMinutes: number;
+  status: LiveSessionStatus;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface LiveAttendance {
+  uid: string;
+  studentName: string;
+  gradeId: number;
+  joinedAt?: TimestampLike | null;
+  lastActiveAt?: TimestampLike | null;
+  joinCount: number;
 }
 
 export const getGradeName = (id: number) => GRADES.find((g) => g.id === id)?.name ?? `الصف ${id}`;
