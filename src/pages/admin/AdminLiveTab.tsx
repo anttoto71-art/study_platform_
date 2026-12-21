@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {
   CalendarClock,
@@ -7,6 +7,7 @@ import {
   Play,
   Plus,
   Radio,
+  ShieldCheck,
   Square,
   Trash2,
   Users,
@@ -31,8 +32,10 @@ import {
   getGradeName,
   getGradeShort,
   GRADES,
+  type AdminMember,
   type LiveAttendance,
   type LiveSession,
+  type StudentProfile,
 } from '../../types';
 import {downloadCsv, formatArabicDate} from '../../utils/arabic';
 import {triggerPushToStudents} from '../../utils/browserNotifications';
@@ -42,6 +45,8 @@ interface AdminLiveTabProps {
   adminDisplayName: string;
   isFullAdmin: boolean;
   subjects: string[];
+  students: StudentProfile[];
+  adminMembers: AdminMember[];
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
   recordAudit?: (action: string, targetType: string, targetId: string, summary: string) => Promise<void>;
 }
@@ -64,6 +69,8 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   adminDisplayName,
   isFullAdmin,
   subjects,
+  students,
+  adminMembers,
   showToast,
   recordAudit,
 }) => {
@@ -75,16 +82,49 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   const [subject, setSubject] = useState(subjects[0] || 'عام');
   const [gradeId, setGradeId] = useState<number>(0);
   const [teacherName, setTeacherName] = useState(adminDisplayName || 'إدارة المنصة');
+  const [selectedHostUid, setSelectedHostUid] = useState<string>(userUid);
   const [scheduledInput, setScheduledInput] = useState(defaultDateTimeInput);
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [description, setDescription] = useState('');
+  const [allowStudentMic, setAllowStudentMic] = useState(true);
+  const [allowStudentCamera, setAllowStudentCamera] = useState(true);
+  const [allowStudentScreenShare, setAllowStudentScreenShare] = useState(false);
   const [notifyStudents, setNotifyStudents] = useState(true);
   const [startImmediately, setStartImmediately] = useState(false);
 
+  const [editingHostSessionId, setEditingHostSessionId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [rosterSession, setRosterSession] = useState<LiveSession | null>(null);
   const [rosterRows, setRosterRows] = useState<LiveAttendance[]>([]);
   const [loadingRoster, setLoadingRoster] = useState(false);
+
+  const hostOptions = useMemo(() => {
+    const map = new Map<string, {uid: string; name: string; label: string}>();
+    map.set(userUid, {
+      uid: userUid,
+      name: (adminDisplayName || 'إدارة المنصة').slice(0, 100),
+      label: `${adminDisplayName || 'إدارة المنصة'} (أنا - مدير)`,
+    });
+    for (const a of adminMembers) {
+      if (!a.uid || map.has(a.uid)) continue;
+      const name = (a.displayName || a.email || 'مشرف').trim().slice(0, 100);
+      map.set(a.uid, {
+        uid: a.uid,
+        name,
+        label: `${name} (${a.role === 'admin' ? 'مدير' : 'مشرف'})`,
+      });
+    }
+    for (const s of students) {
+      if (!s.uid || map.has(s.uid)) continue;
+      const name = (s.displayName || 'طالب').trim().slice(0, 100);
+      map.set(s.uid, {
+        uid: s.uid,
+        name,
+        label: `${name} (${getGradeShort(s.gradeId)})`,
+      });
+    }
+    return Array.from(map.values());
+  }, [userUid, adminDisplayName, adminMembers, students]);
 
   useEffect(() => {
     setLoading(true);
@@ -154,6 +194,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       return;
     }
     const clampedDuration = Math.min(300, Math.max(15, Number(durationMinutes) || 60));
+    const chosenHost = hostOptions.find((h) => h.uid === selectedHostUid) || hostOptions[0];
 
     setCreating(true);
     try {
@@ -164,10 +205,16 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         subject: cleanSubject,
         gradeId,
         teacherName: cleanTeacher,
+        hostUid: chosenHost.uid,
+        hostName: chosenHost.name,
         roomName,
         scheduledAt: Timestamp.fromMillis(parsedMs),
         durationMinutes: clampedDuration,
         status: startImmediately ? 'live' : 'scheduled',
+        allowStudentMic,
+        allowStudentCamera,
+        allowStudentScreenShare,
+        isLocked: false,
         createdBy: userUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -186,7 +233,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
           'create_live_session',
           'liveSessions',
           ref.id,
-          `إنشاء حصة مباشرة "${cleanTitle}"`,
+          `إنشاء حصة مباشرة "${cleanTitle}" (المضيف: ${chosenHost.name})`,
         );
       }
       setTitle('');
@@ -201,6 +248,35 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       showToast('تعذر إنشاء الحصة المباشرة.', 'error');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleReassignHost = async (session: LiveSession, newHostUid: string) => {
+    if (!isFullAdmin) return;
+    const chosen = hostOptions.find((h) => h.uid === newHostUid);
+    if (!chosen) return;
+    try {
+      await updateDoc(doc(db, 'liveSessions', session.id), {
+        hostUid: chosen.uid,
+        hostName: chosen.name,
+        updatedAt: serverTimestamp(),
+      });
+      if (chosen.uid !== userUid) {
+        await setDoc(doc(collection(db, 'notifications')), {
+          target: `user_${chosen.uid}`,
+          targetUid: chosen.uid,
+          title: `تم تعيينك مضيفًا للحصة: ${session.title}`.slice(0, 140),
+          body: 'لديك الآن صلاحيات المضيف لإدارة المايك والكاميرا ومشاركة الشاشة والحضور وإخراج الطلاب داخل الحصة.',
+          type: 'live_session',
+          link: '/live',
+          createdBy: userUid,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      setEditingHostSessionId(null);
+      showToast(`تم تعيين ${chosen.name} مضيفًا للحصة`, 'success');
+    } catch {
+      showToast('تعذر تغيير مضيف الحصة.', 'error');
     }
   };
 
@@ -268,9 +344,9 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 dark:text-white">الحصص المباشرة (Jitsi Meet مدمج)</h2>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">الحصص المباشرة والصلاحيات</h2>
           <p className="text-xs text-slate-500">
-            أنشئ حصة صوت وفيديو ومشاركة شاشة مجانية تعمل مباشرة داخل المنصة مع تسجيل حضور تلقائي.
+            حدد مضيف الحصة (أدمن، مشرف، أو أي طالب) وتحكّم في صلاحيات المايك والكاميرا ومشاركة الشاشة وقفل الغرفة.
           </p>
         </div>
         <Link
@@ -338,6 +414,19 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
             />
 
+            <select
+              value={selectedHostUid}
+              onChange={(e) => setSelectedHostUid(e.target.value)}
+              className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/30 px-3 py-2 text-sm text-slate-900 dark:text-white font-semibold"
+              title="تحديد مضيف الحصة"
+            >
+              {hostOptions.map((h) => (
+                <option key={h.uid} value={h.uid}>
+                  المضيف: {h.label}
+                </option>
+              ))}
+            </select>
+
             <input
               type="number"
               min={15}
@@ -355,7 +444,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                 required
                 value={scheduledInput}
                 onChange={(e) => setScheduledInput(e.target.value)}
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white sm:col-span-2 lg:col-span-1"
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white sm:col-span-2"
               />
             )}
           </div>
@@ -368,6 +457,28 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
             placeholder="وصف أو ملاحظات للطلاب (اختياري)..."
             className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
           />
+
+          {/* Default student permissions */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 space-y-2">
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#0B57D0]" />
+              صلاحيات الطلاب الافتراضية داخل الحصة (يمكن تغييرها لحظيًا أثناء البث):
+            </div>
+            <div className="flex flex-wrap items-center gap-5 text-xs">
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
+                <input type="checkbox" checked={allowStudentMic} onChange={(e) => setAllowStudentMic(e.target.checked)} className="rounded" />
+                <span>السماح بفتح المايك</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
+                <input type="checkbox" checked={allowStudentCamera} onChange={(e) => setAllowStudentCamera(e.target.checked)} className="rounded" />
+                <span>السماح بفتح الكاميرا</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
+                <input type="checkbox" checked={allowStudentScreenShare} onChange={(e) => setAllowStudentScreenShare(e.target.checked)} className="rounded" />
+                <span>السماح بمشاركة الشاشة</span>
+              </label>
+            </div>
+          </div>
 
           <div className="flex flex-wrap items-center gap-5 text-xs">
             <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
@@ -416,6 +527,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
               <th className="py-3 px-4">الحصة</th>
+              <th className="py-3 px-4">المضيف (Host)</th>
               <th className="py-3 px-4">الصف والمادة</th>
               <th className="py-3 px-4">الموعد</th>
               <th className="py-3 px-4">الحالة</th>
@@ -425,22 +537,62 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {loading ? (
               <tr>
-                <td colSpan={5} className="py-8 text-center text-slate-500">جاري التحميل...</td>
+                <td colSpan={6} className="py-8 text-center text-slate-500">جاري التحميل...</td>
               </tr>
             ) : sessions.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-8 text-center text-slate-500">
+                <td colSpan={6} className="py-8 text-center text-slate-500">
                   لا توجد حصص مباشرة بعد. أنشئ أول حصة من النموذج بالأعلى.
                 </td>
               </tr>
             ) : (
               sessions.map((s) => {
                 const confirming = confirmDeleteId === s.id;
+                const editingHost = editingHostSessionId === s.id;
                 return (
                   <tr key={s.id}>
                     <td className="py-3 px-4">
                       <div className="font-bold text-slate-900 dark:text-white">{s.title}</div>
                       <div className="text-[11px] text-slate-500">{s.teacherName} · {s.durationMinutes} د</div>
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {editingHost && isFullAdmin ? (
+                        <div className="flex items-center gap-1">
+                          <select
+                            defaultValue={s.hostUid || userUid}
+                            onChange={(e) => void handleReassignHost(s, e.target.value)}
+                            className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px]"
+                          >
+                            {hostOptions.map((h) => (
+                              <option key={h.uid} value={h.uid}>{h.label}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => setEditingHostSessionId(null)}
+                            className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            aria-label="إلغاء"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 font-semibold text-[#0B57D0] dark:text-blue-400">
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            {s.hostName || 'الإدارة'}
+                          </span>
+                          {isFullAdmin && s.status !== 'ended' && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingHostSessionId(s.id)}
+                              className="text-[10px] text-slate-500 hover:text-[#0B57D0] hover:underline cursor-pointer"
+                            >
+                              تغيير
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <div>{s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)}</div>

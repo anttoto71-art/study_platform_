@@ -529,10 +529,16 @@
         "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
         "gradeId": { "type": "integer", "description": "0 for all grades or a supported grade ID (1..12)." },
         "teacherName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "hostUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "roomName": { "type": "string", "minLength": 8, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "scheduledAt": { "type": "string", "format": "date-time" },
         "durationMinutes": { "type": "integer" },
         "status": { "type": "string", "enum": ["scheduled", "live", "ended"] },
+        "allowStudentMic": { "type": "boolean" },
+        "allowStudentCamera": { "type": "boolean" },
+        "allowStudentScreenShare": { "type": "boolean" },
+        "isLocked": { "type": "boolean" },
         "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -552,6 +558,18 @@
         "joinCount": { "type": "integer" }
       },
       "required": ["uid", "studentName", "gradeId", "joinedAt", "lastActiveAt", "joinCount"]
+    },
+    "LiveKick": {
+      "title": "LiveKick",
+      "description": "Student removed from a live session by an admin or assigned host.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "kickedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "studentName", "kickedBy", "createdAt"]
     }
   },
   "firestore": {
@@ -693,7 +711,11 @@
     },
     "/liveSessions/{sessionId}/attendance/{uid}": {
       "schema": { "$ref": "#/entities/LiveAttendance" },
-      "description": "Per-student attendance record for a live session (PII isolated to owner and admins)."
+      "description": "Per-student attendance record for a live session (PII isolated to owner, host, and admins)."
+    },
+    "/liveSessions/{sessionId}/kicked/{uid}": {
+      "schema": { "$ref": "#/entities/LiveKick" },
+      "description": "Students removed from a live session by an admin or assigned host."
     }
   }
 }

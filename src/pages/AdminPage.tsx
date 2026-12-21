@@ -1496,6 +1496,8 @@ export const AdminPage: React.FC = () => {
             adminDisplayName={user.displayName || 'إدارة المنصة'}
             isFullAdmin={isFullAdmin}
             subjects={activeSubjectNames}
+            students={students}
+            adminMembers={adminMembers}
             showToast={showToast}
             recordAudit={recordAudit}
           />

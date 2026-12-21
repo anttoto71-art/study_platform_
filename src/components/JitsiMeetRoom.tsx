@@ -1,8 +1,20 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {AlertCircle, ExternalLink, Loader2, Maximize2, Minimize2, PhoneOff} from 'lucide-react';
+import {
+  AlertCircle,
+  ExternalLink,
+  Loader2,
+  Maximize2,
+  MicOff,
+  Minimize2,
+  MonitorOff,
+  PhoneOff,
+  ShieldCheck,
+  VideoOff,
+} from 'lucide-react';
 
 interface JitsiMeetExternalAPI {
-  addListener: (event: string, cb: () => void) => void;
+  addListener: (event: string, cb: (payload?: unknown) => void) => void;
+  executeCommand: (command: string, ...args: unknown[]) => void;
   dispose: () => void;
 }
 
@@ -59,6 +71,9 @@ interface JitsiMeetRoomProps {
   title: string;
   displayName: string;
   isHost: boolean;
+  allowStudentMic?: boolean;
+  allowStudentCamera?: boolean;
+  allowStudentScreenShare?: boolean;
   onLeave: () => void;
 }
 
@@ -67,11 +82,19 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
   title,
   displayName,
   isHost,
+  allowStudentMic = true,
+  allowStudentCamera = true,
+  allowStudentScreenShare = false,
   onLeave,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<JitsiMeetExternalAPI | null>(null);
   const onLeaveRef = useRef(onLeave);
+  const allowMicRef = useRef(allowStudentMic);
+  const allowCamRef = useRef(allowStudentCamera);
+  const audioMutedRef = useRef(true);
+  const videoMutedRef = useRef(true);
+
   const [loading, setLoading] = useState(true);
   const [useIframeFallback, setUseIframeFallback] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -81,15 +104,70 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
     onLeaveRef.current = onLeave;
   }, [onLeave]);
 
+  // Live enforcement when host toggles mic/camera permissions mid-session
+  useEffect(() => {
+    allowMicRef.current = allowStudentMic;
+    if (!isHost && !allowStudentMic && !audioMutedRef.current && apiRef.current) {
+      try {
+        apiRef.current.executeCommand('toggleAudio');
+      } catch {
+        // ignore
+      }
+    }
+  }, [isHost, allowStudentMic]);
+
+  useEffect(() => {
+    allowCamRef.current = allowStudentCamera;
+    if (!isHost && !allowStudentCamera && !videoMutedRef.current && apiRef.current) {
+      try {
+        apiRef.current.executeCommand('toggleVideo');
+      } catch {
+        // ignore
+      }
+    }
+  }, [isHost, allowStudentCamera]);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setUseIframeFallback(false);
+    setMediaBlocked(false);
 
     const mount = async () => {
       try {
         await loadJitsiScript();
         if (cancelled || !containerRef.current || !window.JitsiMeetExternalAPI) return;
+
+        const studentToolbar: string[] = [];
+        if (allowMicRef.current) studentToolbar.push('microphone');
+        if (allowCamRef.current) studentToolbar.push('camera');
+        if (allowStudentScreenShare) studentToolbar.push('desktop');
+        studentToolbar.push(
+          'chat',
+          'raisehand',
+          'participants-pane',
+          'tileview',
+          'fullscreen',
+          'settings',
+          'videoquality',
+          'hangup',
+        );
+
+        const hostToolbar = [
+          'microphone',
+          'camera',
+          'desktop',
+          'mute-everyone',
+          'chat',
+          'raisehand',
+          'participants-pane',
+          'tileview',
+          'fullscreen',
+          'settings',
+          'videoquality',
+          'security',
+          'hangup',
+        ];
 
         containerRef.current.innerHTML = '';
         const api = new window.JitsiMeetExternalAPI('meet.jit.si', {
@@ -111,34 +189,7 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
             enableNoAudioDetection: true,
             enableNoisyMicDetection: true,
             requireDisplayName: false,
-            toolbarButtons: isHost
-              ? [
-                  'microphone',
-                  'camera',
-                  'desktop',
-                  'chat',
-                  'raisehand',
-                  'participants-pane',
-                  'tileview',
-                  'fullscreen',
-                  'settings',
-                  'videoquality',
-                  'mute-everyone',
-                  'hangup',
-                ]
-              : [
-                  'microphone',
-                  'camera',
-                  'desktop',
-                  'chat',
-                  'raisehand',
-                  'participants-pane',
-                  'tileview',
-                  'fullscreen',
-                  'settings',
-                  'videoquality',
-                  'hangup',
-                ],
+            toolbarButtons: isHost ? hostToolbar : studentToolbar,
           },
           interfaceConfigOverwrite: {
             SHOW_JITSI_WATERMARK: false,
@@ -159,6 +210,7 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
           );
           iframe.setAttribute('allowfullscreen', 'true');
         }
+
         api.addListener('videoConferenceJoined', () => {
           if (!cancelled) setLoading(false);
         });
@@ -171,8 +223,29 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
         api.addListener('micError', () => {
           if (!cancelled) setMediaBlocked(true);
         });
+        api.addListener('audioMuteStatusChanged', (payload) => {
+          const muted = Boolean((payload as {muted?: boolean} | undefined)?.muted);
+          audioMutedRef.current = muted;
+          if (!isHost && !muted && !allowMicRef.current) {
+            try {
+              api.executeCommand('toggleAudio');
+            } catch {
+              // ignore
+            }
+          }
+        });
+        api.addListener('videoMuteStatusChanged', (payload) => {
+          const muted = Boolean((payload as {muted?: boolean} | undefined)?.muted);
+          videoMutedRef.current = muted;
+          if (!isHost && !muted && !allowCamRef.current) {
+            try {
+              api.executeCommand('toggleVideo');
+            } catch {
+              // ignore
+            }
+          }
+        });
 
-        // Clear loading overlay even if user sits on prejoin screen
         window.setTimeout(() => {
           if (!cancelled) setLoading(false);
         }, 2500);
@@ -197,9 +270,13 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
         apiRef.current = null;
       }
     };
-  }, [roomName, displayName, isHost]);
+    // Keep room mounted unless screen-share toolbar permission changes or host role/room changes
+  }, [roomName, displayName, isHost, allowStudentScreenShare]);
 
   const fallbackUrl = `https://meet.jit.si/${encodeURIComponent(roomName)}#config.prejoinPageEnabled=true&config.disableDeepLinking=true&config.defaultLanguage=%22ar%22&config.startWithAudioMuted=${isHost ? 'false' : 'true'}&config.startWithVideoMuted=true&userInfo.displayName=${encodeURIComponent(displayName || 'مشارك')}`;
+
+  const hasRestrictedNotice =
+    !isHost && (!allowStudentMic || !allowStudentCamera || !allowStudentScreenShare);
 
   return (
     <div
@@ -215,7 +292,8 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
           <span className="h-2.5 w-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
           <span className="text-sm font-bold truncate">{title}</span>
           {isHost && (
-            <span className="shrink-0 rounded bg-blue-600/30 border border-blue-500/40 px-2 py-0.5 text-[10px] font-bold text-blue-200">
+            <span className="shrink-0 inline-flex items-center gap-1 rounded bg-blue-600/30 border border-blue-500/40 px-2 py-0.5 text-[10px] font-bold text-blue-200">
+              <ShieldCheck className="w-3 h-3" />
               مضيف الحصة
             </span>
           )}
@@ -230,16 +308,18 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
             {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">{expanded ? 'تصغير' : 'ملء الشاشة'}</span>
           </button>
-          <a
-            href={fallbackUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-            title="فتح في نافذة مستقلة في حال تعذّر الكاميرا/المايك"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">نافذة مستقلة</span>
-          </a>
+          {isHost && (
+            <a
+              href={fallbackUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+              title="فتح في نافذة مستقلة"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">نافذة مستقلة</span>
+            </a>
+          )}
           <button
             type="button"
             onClick={onLeave}
@@ -251,22 +331,48 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
         </div>
       </div>
 
+      {/* Host-imposed restrictions bar for students */}
+      {hasRestrictedNotice && (
+        <div className="flex flex-wrap items-center gap-3 bg-slate-900/95 px-4 py-1.5 text-[11px] text-slate-300 border-b border-slate-800">
+          {!allowStudentMic && (
+            <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
+              <MicOff className="w-3 h-3" />
+              المضيف كتم مايك الطلاب
+            </span>
+          )}
+          {!allowStudentCamera && (
+            <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
+              <VideoOff className="w-3 h-3" />
+              المضيف أغلق كاميرا الطلاب
+            </span>
+          )}
+          {!allowStudentScreenShare && (
+            <span className="inline-flex items-center gap-1 text-slate-400">
+              <MonitorOff className="w-3 h-3" />
+              مشاركة الشاشة للمضيف فقط
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Media permission warning bar */}
       {mediaBlocked && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-950 px-4 py-2 text-xs text-amber-100 border-b border-amber-800">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
-            <span>تعذّر الوصول للمايك أو الكاميرا داخل هذا العرض. اسمح بالإذن من إعدادات المتصفح أو افتح الحصة في نافذة مستقلة.</span>
+            <span>تعذّر الوصول للمايك أو الكاميرا داخل هذا العرض. اسمح بالإذن من إعدادات المتصفح.</span>
           </div>
-          <a
-            href={fallbackUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400 shrink-0"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            فتح في نافذة مستقلة
-          </a>
+          {isHost && (
+            <a
+              href={fallbackUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400 shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              فتح في نافذة مستقلة
+            </a>
+          )}
         </div>
       )}
 

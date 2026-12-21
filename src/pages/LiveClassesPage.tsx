@@ -5,14 +5,25 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Lock,
+  Mic,
+  MicOff,
+  Monitor,
+  MonitorOff,
   Play,
   Radio,
+  ShieldCheck,
   Square,
+  Unlock,
+  UserCheck,
+  UserMinus,
   Users,
   Video,
+  VideoOff,
 } from 'lucide-react';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
@@ -30,6 +41,7 @@ import {
   getGradeShort,
   GRADES,
   type LiveAttendance,
+  type LiveKick,
   type LiveSession,
   type TimestampLike,
 } from '../types';
@@ -52,8 +64,11 @@ export const LiveClassesPage: React.FC = () => {
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [attendanceList, setAttendanceList] = useState<LiveAttendance[]>([]);
+  const [kickedList, setKickedList] = useState<LiveKick[]>([]);
+  const [isKickedFromActive, setIsKickedFromActive] = useState(false);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [updatingPermKey, setUpdatingPermKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useSEO({
@@ -64,6 +79,26 @@ export const LiveClassesPage: React.FC = () => {
 
   const userUid = user?.uid ?? null;
   const studentGradeId = !isAdmin && profile ? profile.gradeId : null;
+
+  const activeSession = useMemo(
+    () => (activeSessionId ? sessions.find((s) => s.id === activeSessionId) ?? null : null),
+    [sessions, activeSessionId],
+  );
+
+  const isHostForSession = useCallback(
+    (s: LiveSession) => isFullAdmin || Boolean(userUid && s.hostUid && s.hostUid === userUid),
+    [isFullAdmin, userUid],
+  );
+
+  const canManageActive = useMemo(
+    () => Boolean(activeSession && (isAdmin || (userUid && activeSession.hostUid === userUid))),
+    [activeSession, isAdmin, userUid],
+  );
+
+  const canControlActive = useMemo(
+    () => Boolean(activeSession && isHostForSession(activeSession)),
+    [activeSession, isHostForSession],
+  );
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -93,13 +128,14 @@ export const LiveClassesPage: React.FC = () => {
     );
   }, [authReady, userUid]);
 
-  // Listen to live attendance roster for admin while inside a session
+  // Listen to live attendance & kicked rosters for admins and assigned hosts
   useEffect(() => {
-    if (!authReady || !userUid || !isAdmin || !activeSessionId) {
+    if (!authReady || !userUid || !activeSessionId || !canManageActive) {
       setAttendanceList([]);
+      setKickedList([]);
       return;
     }
-    return onSnapshot(
+    const unsubAtt = onSnapshot(
       query(collection(db, 'liveSessions', activeSessionId, 'attendance'), limit(300)),
       (snap) => {
         const list = snap.docs
@@ -111,16 +147,54 @@ export const LiveClassesPage: React.FC = () => {
         console.error('LiveClassesPage attendance error:', err);
       },
     );
-  }, [authReady, userUid, isAdmin, activeSessionId]);
+    const unsubKick = onSnapshot(
+      query(collection(db, 'liveSessions', activeSessionId, 'kicked'), limit(200)),
+      (snap) => {
+        setKickedList(snap.docs.map((d) => d.data() as LiveKick));
+      },
+      (err) => {
+        console.error('LiveClassesPage kicked error:', err);
+      },
+    );
+    return () => {
+      unsubAtt();
+      unsubKick();
+    };
+  }, [authReady, userUid, activeSessionId, canManageActive]);
+
+  // Real-time kick enforcement for regular participants (non-host, non-admin)
+  useEffect(() => {
+    if (!authReady || !userUid || !activeSessionId || canManageActive) {
+      setIsKickedFromActive(false);
+      return;
+    }
+    return onSnapshot(
+      doc(db, 'liveSessions', activeSessionId, 'kicked', userUid),
+      (snap) => {
+        if (snap.exists()) {
+          setIsKickedFromActive(true);
+          setActiveSessionId(null);
+          showToast('تم إخراجك من هذه الحصة بواسطة مضيف الحصة.', 'error');
+        } else {
+          setIsKickedFromActive(false);
+        }
+      },
+      () => {
+        setIsKickedFromActive(false);
+      },
+    );
+  }, [authReady, userUid, activeSessionId, canManageActive, showToast]);
 
   const visibleSessions = useMemo(() => {
     return sessions.filter((s) => {
       if (isAdmin) {
         return gradeFilter === 'all' ? true : s.gradeId === gradeFilter;
       }
+      // Assigned host always sees their hosted session even if another grade
+      if (userUid && s.hostUid === userUid) return true;
       return s.gradeId === 0 || (studentGradeId !== null && s.gradeId === studentGradeId);
     });
-  }, [sessions, isAdmin, gradeFilter, studentGradeId]);
+  }, [sessions, isAdmin, gradeFilter, studentGradeId, userUid]);
 
   const liveNow = useMemo(
     () => visibleSessions.filter((s) => s.status === 'live'),
@@ -138,14 +212,15 @@ export const LiveClassesPage: React.FC = () => {
     [visibleSessions],
   );
 
-  const activeSession = useMemo(
-    () => (activeSessionId ? sessions.find((s) => s.id === activeSessionId) ?? null : null),
-    [sessions, activeSessionId],
-  );
-
   const recordAttendance = useCallback(
     async (session: LiveSession) => {
-      if (!user || isAdmin || !user.emailVerified) return;
+      if (!user || isAdmin || !user.emailVerified) return true;
+      // Check if kicked before allowing entry
+      const kickSnap = await getDoc(doc(db, 'liveSessions', session.id, 'kicked', user.uid)).catch(() => null);
+      if (kickSnap && kickSnap.exists()) {
+        showToast('لا يمكنك دخول هذه الحصة لأن المضيف قام بإخراجك منها.', 'error');
+        return false;
+      }
       const attRef = doc(db, 'liveSessions', session.id, 'attendance', user.uid);
       const studentName = (profile?.displayName || user.displayName || 'طالب').trim().slice(0, 100);
       const gradeId = profile?.gradeId ?? 0;
@@ -169,20 +244,28 @@ export const LiveClassesPage: React.FC = () => {
             joinCount: 1,
           });
         }
+        return true;
       } catch (err) {
         console.warn('Attendance record error:', err);
+        return true;
       }
     },
-    [user, isAdmin, profile],
+    [user, isAdmin, profile, showToast],
   );
 
   const handleJoinSession = useCallback(
     async (session: LiveSession) => {
       if (!user) return;
+      const isHostOrAdmin = isAdmin || session.hostUid === user.uid;
+      if (!isHostOrAdmin && session.isLocked) {
+        showToast('الغرفة مقفولة حاليًا من قِبل مضيف الحصة.', 'error');
+        return;
+      }
       setJoiningId(session.id);
       try {
-        if (!isAdmin) {
-          await recordAttendance(session);
+        if (!isAdmin && session.hostUid !== user.uid) {
+          const allowed = await recordAttendance(session);
+          if (!allowed) return;
         }
         setActiveSessionId(session.id);
         window.scrollTo({top: 0, behavior: 'smooth'});
@@ -190,12 +273,12 @@ export const LiveClassesPage: React.FC = () => {
         setJoiningId(null);
       }
     },
-    [user, isAdmin, recordAttendance],
+    [user, isAdmin, recordAttendance, showToast],
   );
 
   const handleToggleSessionStatus = useCallback(
     async (session: LiveSession, status: 'live' | 'ended') => {
-      if (!isFullAdmin || updatingStatusId) return;
+      if (!isHostForSession(session) || updatingStatusId) return;
       setUpdatingStatusId(session.id);
       try {
         await updateDoc(doc(db, 'liveSessions', session.id), {
@@ -209,7 +292,66 @@ export const LiveClassesPage: React.FC = () => {
         setUpdatingStatusId(null);
       }
     },
-    [isFullAdmin, updatingStatusId, showToast],
+    [isHostForSession, updatingStatusId, showToast],
+  );
+
+  const handleTogglePermission = useCallback(
+    async (
+      key: 'allowStudentMic' | 'allowStudentCamera' | 'allowStudentScreenShare' | 'isLocked',
+      nextValue: boolean,
+    ) => {
+      if (!activeSession || !canControlActive || updatingPermKey) return;
+      setUpdatingPermKey(key);
+      try {
+        await updateDoc(doc(db, 'liveSessions', activeSession.id), {
+          [key]: nextValue,
+          updatedAt: serverTimestamp(),
+        });
+        const msgs: Record<typeof key, string> = {
+          allowStudentMic: nextValue ? 'تم السماح للطلاب بفتح المايك' : 'تم كتم مايك الطلاب',
+          allowStudentCamera: nextValue ? 'تم السماح للطلاب بفتح الكاميرا' : 'تم إغلاق كاميرا الطلاب',
+          allowStudentScreenShare: nextValue ? 'تم السماح للطلاب بمشاركة الشاشة' : 'مشاركة الشاشة للمضيف فقط الآن',
+          isLocked: nextValue ? 'تم قفل الغرفة ومنع دخول جدد' : 'تم فتح الغرفة للدخول',
+        };
+        showToast(msgs[key], 'info');
+      } catch {
+        showToast('تعذر تحديث صلاحيات الحصة.', 'error');
+      } finally {
+        setUpdatingPermKey(null);
+      }
+    },
+    [activeSession, canControlActive, updatingPermKey, showToast],
+  );
+
+  const handleKickStudent = useCallback(
+    async (att: LiveAttendance) => {
+      if (!activeSession || !user || !canControlActive || att.uid === user.uid) return;
+      try {
+        await setDoc(doc(db, 'liveSessions', activeSession.id, 'kicked', att.uid), {
+          uid: att.uid,
+          studentName: att.studentName.slice(0, 100),
+          kickedBy: user.uid,
+          createdAt: serverTimestamp(),
+        });
+        showToast(`تم إخراج ${att.studentName} من الحصة`, 'info');
+      } catch {
+        showToast('تعذر إخراج الطالب.', 'error');
+      }
+    },
+    [activeSession, user, canControlActive, showToast],
+  );
+
+  const handleRestoreStudent = useCallback(
+    async (k: LiveKick) => {
+      if (!activeSession || !canControlActive) return;
+      try {
+        await deleteDoc(doc(db, 'liveSessions', activeSession.id, 'kicked', k.uid));
+        showToast(`تم السماح لـ ${k.studentName} بالدخول مجددًا`, 'success');
+      } catch {
+        showToast('تعذر إعادة السماح للطالب.', 'error');
+      }
+    },
+    [activeSession, canControlActive, showToast],
   );
 
   const exportAttendance = useCallback(() => {
@@ -227,6 +369,8 @@ export const LiveClassesPage: React.FC = () => {
     );
     showToast('تم تصدير كشف الحضور بصيغة CSV', 'success');
   }, [activeSession, attendanceList, showToast]);
+
+  const kickedUidSet = useMemo(() => new Set(kickedList.map((k) => k.uid)), [kickedList]);
 
   const displayName = isAdmin
     ? user?.displayName || 'المعلم / الإدارة'
@@ -264,8 +408,11 @@ export const LiveClassesPage: React.FC = () => {
     const diffSec = Math.max(0, Math.floor((schedMs - nowMs) / 1000));
     const isLive = s.status === 'live';
     const isEnded = s.status === 'ended';
+    const isAssignedHost = Boolean(userUid && s.hostUid && s.hostUid === userUid);
+    const hasHostPower = isFullAdmin || isAssignedHost;
     const isStartingSoon = s.status === 'scheduled' && schedMs > nowMs && diffSec <= 15 * 60;
-    const canJoin = isLive || isAdmin || (s.status === 'scheduled' && schedMs - nowMs <= 15 * 60 * 1000);
+    const lockedForUser = Boolean(s.isLocked && !isAdmin && !isAssignedHost);
+    const canJoin = !lockedForUser && (isLive || isAdmin || isAssignedHost || (s.status === 'scheduled' && schedMs - nowMs <= 15 * 60 * 1000));
 
     return (
       <div
@@ -293,6 +440,18 @@ export const LiveClassesPage: React.FC = () => {
                   مجدولة
                 </span>
               )}
+              {s.isLocked && !isEnded && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2 py-0.5 font-bold">
+                  <Lock className="w-3 h-3" />
+                  مقفولة
+                </span>
+              )}
+              {isAssignedHost && !isAdmin && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 text-[#0B57D0] dark:bg-blue-950/60 dark:text-blue-300 px-2 py-0.5 font-bold">
+                  <ShieldCheck className="w-3 h-3" />
+                  أنت المضيف
+                </span>
+              )}
               <span className="font-semibold text-slate-600 dark:text-slate-300">{s.subject}</span>
               <span className="text-slate-400">·</span>
               <span className="text-slate-500">{s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)}</span>
@@ -313,6 +472,12 @@ export const LiveClassesPage: React.FC = () => {
             {formatArabicDate(s.scheduledAt)}
           </span>
           <span>بواسطة: {s.teacherName}</span>
+          {s.hostName && (
+            <span className="inline-flex items-center gap-1 text-[#0B57D0] dark:text-blue-400 font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              المضيف: {s.hostName}
+            </span>
+          )}
           {s.status === 'scheduled' && schedMs > nowMs && (
             <span className={`inline-flex items-center gap-1 font-mono tabular-nums font-bold ${isStartingSoon ? 'text-amber-600 dark:text-amber-400' : 'text-[#0B57D0] dark:text-blue-400'}`}>
               <Clock className="w-3.5 h-3.5" />
@@ -336,15 +501,17 @@ export const LiveClassesPage: React.FC = () => {
               <Video className="w-4 h-4" />
               {joiningId === s.id
                 ? 'جاري الدخول...'
-                : isAdmin
-                  ? 'دخول كمعلم / مضيف'
-                  : isLive
-                    ? 'انضمام للحصة الآن'
-                    : canJoin
-                      ? 'دخول غرفة الانتظار'
-                      : 'يُفتح قبل الموعد بـ 15 دقيقة'}
+                : lockedForUser
+                  ? 'الغرفة مقفولة من المضيف'
+                  : hasHostPower
+                    ? 'دخول كمضيف'
+                    : isLive
+                      ? 'انضمام للحصة الآن'
+                      : canJoin
+                        ? 'دخول غرفة الانتظار'
+                        : 'يُفتح قبل الموعد بـ 15 دقيقة'}
             </button>
-          ) : isAdmin ? (
+          ) : (isAdmin || isAssignedHost) ? (
             <button
               type="button"
               onClick={() => void handleJoinSession(s)}
@@ -355,7 +522,7 @@ export const LiveClassesPage: React.FC = () => {
             </button>
           ) : null}
 
-          {isFullAdmin && s.status === 'scheduled' && (
+          {hasHostPower && s.status === 'scheduled' && (
             <button
               type="button"
               disabled={updatingStatusId === s.id}
@@ -366,7 +533,7 @@ export const LiveClassesPage: React.FC = () => {
               بدء البث المباشر
             </button>
           )}
-          {isFullAdmin && s.status === 'live' && (
+          {hasHostPower && s.status === 'live' && (
             <button
               type="button"
               disabled={updatingStatusId === s.id}
@@ -397,8 +564,8 @@ export const LiveClassesPage: React.FC = () => {
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
             {isAdmin
-              ? 'ابدأ الحصة مباشرة داخل المنصة مع تسجيل حضور تلقائي للطلاب ومشاركة الشاشة.'
-              : 'احضر حصصك المباشرة بالصوت والفيديو ومشاركة الشاشة داخل المنصة مع تسجيل حضورك تلقائيًا.'}
+              ? 'أنت تملك صلاحيات المضيف الكاملة، ويمكنك تحديد أي مشرف أو طالب كمضيف للحصة من لوحة الإدارة.'
+              : 'احضر حصصك المباشرة بالصوت والفيديو ومشاركة الشاشة، مع إدارة كاملة من مضيف الحصة.'}
           </p>
         </div>
 
@@ -427,21 +594,97 @@ export const LiveClassesPage: React.FC = () => {
         </div>
       </div>
 
+      {isKickedFromActive && (
+        <div className="rounded-xl border border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/40 px-4 py-3 text-xs font-bold text-red-800 dark:text-red-300">
+          تم إخراجك من الحصة بواسطة المضيف. لا يمكنك العودة إلا إذا سمح لك المضيف مرة أخرى.
+        </div>
+      )}
+
       {/* Embedded Active Jitsi Room */}
       {activeSession && (
         <section className="space-y-4">
+          {/* Host Control Bar */}
+          {canControlActive && activeSession.status !== 'ended' && (
+            <div className="rounded-xl border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#0B57D0] dark:text-blue-300">
+                <ShieldCheck className="w-4 h-4" />
+                <span>صلاحيات المضيف (فورية للجميع):</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={updatingPermKey === 'allowStudentMic'}
+                  onClick={() => void handleTogglePermission('allowStudentMic', !(activeSession.allowStudentMic ?? true))}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                    (activeSession.allowStudentMic ?? true)
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300'
+                  }`}
+                >
+                  {(activeSession.allowStudentMic ?? true) ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                  {(activeSession.allowStudentMic ?? true) ? 'مايك الطلاب: مسموح' : 'مايك الطلاب: مكتوم'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={updatingPermKey === 'allowStudentCamera'}
+                  onClick={() => void handleTogglePermission('allowStudentCamera', !(activeSession.allowStudentCamera ?? true))}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                    (activeSession.allowStudentCamera ?? true)
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300'
+                  }`}
+                >
+                  {(activeSession.allowStudentCamera ?? true) ? <Video className="w-3.5 h-3.5" /> : <VideoOff className="w-3.5 h-3.5" />}
+                  {(activeSession.allowStudentCamera ?? true) ? 'كاميرا الطلاب: مسموحة' : 'كاميرا الطلاب: مغلقة'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={updatingPermKey === 'allowStudentScreenShare'}
+                  onClick={() => void handleTogglePermission('allowStudentScreenShare', !(activeSession.allowStudentScreenShare ?? false))}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                    (activeSession.allowStudentScreenShare ?? false)
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {(activeSession.allowStudentScreenShare ?? false) ? <Monitor className="w-3.5 h-3.5" /> : <MonitorOff className="w-3.5 h-3.5" />}
+                  {(activeSession.allowStudentScreenShare ?? false) ? 'مشاركة الشاشة: للجميع' : 'مشاركة الشاشة: للمضيف فقط'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={updatingPermKey === 'isLocked'}
+                  onClick={() => void handleTogglePermission('isLocked', !activeSession.isLocked)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                    activeSession.isLocked
+                      ? 'border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {activeSession.isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                  {activeSession.isLocked ? 'الغرفة مقفولة' : 'قفل الغرفة'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeSession.status !== 'ended' && (
             <JitsiMeetRoom
               roomName={activeSession.roomName}
               title={activeSession.title}
               displayName={displayName}
-              isHost={isAdmin}
+              isHost={canControlActive}
+              allowStudentMic={activeSession.allowStudentMic ?? true}
+              allowStudentCamera={activeSession.allowStudentCamera ?? true}
+              allowStudentScreenShare={activeSession.allowStudentScreenShare ?? false}
               onLeave={() => setActiveSessionId(null)}
             />
           )}
 
-          {/* Attendance Roster Panel (Admin) or Confirmed Badge (Student) */}
-          {isAdmin ? (
+          {/* Attendance Roster Panel (Admin + Assigned Host) or Confirmed Badge (Student) */}
+          {canManageActive ? (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -451,7 +694,7 @@ export const LiveClassesPage: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  {isFullAdmin && activeSession.status === 'live' && (
+                  {canControlActive && activeSession.status === 'live' && (
                     <button
                       type="button"
                       onClick={() => void handleToggleSessionStatus(activeSession, 'ended')}
@@ -493,19 +736,88 @@ export const LiveClassesPage: React.FC = () => {
                         <th className="py-2.5 px-4">الصف</th>
                         <th className="py-2.5 px-4">أول دخول</th>
                         <th className="py-2.5 px-4">مرات الدخول</th>
+                        {canControlActive && <th className="py-2.5 px-4">إجراء</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {attendanceList.map((a) => (
-                        <tr key={a.uid}>
-                          <td className="py-2.5 px-4 font-bold text-slate-900 dark:text-white">{a.studentName}</td>
-                          <td className="py-2.5 px-4">{a.gradeId === 0 ? 'عام' : getGradeShort(a.gradeId)}</td>
-                          <td className="py-2.5 px-4 text-slate-500 tabular-nums">{formatArabicDate(a.joinedAt)}</td>
-                          <td className="py-2.5 px-4 font-mono tabular-nums">{a.joinCount}</td>
-                        </tr>
-                      ))}
+                      {attendanceList.map((a) => {
+                        const isKicked = kickedUidSet.has(a.uid);
+                        return (
+                          <tr key={a.uid}>
+                            <td className="py-2.5 px-4 font-bold text-slate-900 dark:text-white">
+                              {a.studentName}
+                              {a.uid === activeSession.hostUid && (
+                                <span className="mr-1.5 rounded bg-blue-50 dark:bg-blue-950/40 px-1.5 py-0.5 text-[10px] font-bold text-[#0B57D0] dark:text-blue-300">
+                                  المضيف
+                                </span>
+                              )}
+                              {isKicked && (
+                                <span className="mr-1.5 rounded bg-red-50 dark:bg-red-950/40 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:text-red-300">
+                                  مُخرج
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4">{a.gradeId === 0 ? 'عام' : getGradeShort(a.gradeId)}</td>
+                            <td className="py-2.5 px-4 text-slate-500 tabular-nums">{formatArabicDate(a.joinedAt)}</td>
+                            <td className="py-2.5 px-4 font-mono tabular-nums">{a.joinCount}</td>
+                            {canControlActive && (
+                              <td className="py-2.5 px-4">
+                                {a.uid !== user.uid && (
+                                  isKicked ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const k = kickedList.find((x) => x.uid === a.uid);
+                                        if (k) void handleRestoreStudent(k);
+                                      }}
+                                      className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                                    >
+                                      <UserCheck className="w-3.5 h-3.5" />
+                                      إعادة السماح
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleKickStudent(a)}
+                                      className="inline-flex items-center gap-1 font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                                    >
+                                      <UserMinus className="w-3.5 h-3.5" />
+                                      إخراج
+                                    </button>
+                                  )
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {kickedList.length > 0 && canControlActive && (
+                <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-4 py-3 space-y-2">
+                  <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    المُخرجون من الحصة ({kickedList.length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {kickedList.map((k) => (
+                      <span
+                        key={k.uid}
+                        className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white dark:border-red-900 dark:bg-slate-900 px-2.5 py-1 text-[11px]"
+                      >
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">{k.studentName}</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleRestoreStudent(k)}
+                          className="font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                        >
+                          سماح
+                        </button>
+                      </span>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

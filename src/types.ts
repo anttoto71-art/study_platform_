@@ -460,10 +460,16 @@ export interface LiveSession {
   subject: string;
   gradeId: number; // 0 = all grades, or supported grade id
   teacherName: string;
+  hostUid?: string;
+  hostName?: string;
   roomName: string;
   scheduledAt?: TimestampLike | null;
   durationMinutes: number;
   status: LiveSessionStatus;
+  allowStudentMic?: boolean;
+  allowStudentCamera?: boolean;
+  allowStudentScreenShare?: boolean;
+  isLocked?: boolean;
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
@@ -476,6 +482,13 @@ export interface LiveAttendance {
   joinedAt?: TimestampLike | null;
   lastActiveAt?: TimestampLike | null;
   joinCount: number;
+}
+
+export interface LiveKick {
+  uid: string;
+  studentName: string;
+  kickedBy: string;
+  createdAt?: TimestampLike | null;
 }
 
 export const getGradeName = (id: number) => GRADES.find((g) => g.id === id)?.name ?? `الصف ${id}`;

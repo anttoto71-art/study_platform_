@@ -365,16 +365,22 @@ service cloud.firestore {
 
     function isValidLiveSession(data) {
       return data.keys().hasAll(['title', 'subject', 'gradeId', 'teacherName', 'roomName', 'scheduledAt', 'durationMinutes', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'roomName', 'scheduledAt', 'durationMinutes', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'hostUid', 'hostName', 'roomName', 'scheduledAt', 'durationMinutes', 'status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
         (!('description' in data) || isOptString(data.description, 500)) &&
         data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
         data.gradeId is int && data.gradeId >= 0 && data.gradeId <= 12 &&
         data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 100 &&
+        (!('hostUid' in data) || isValidId(data.hostUid)) &&
+        (!('hostName' in data) || (data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 100)) &&
         data.roomName is string && data.roomName.size() >= 8 && data.roomName.size() <= 100 && data.roomName.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.scheduledAt is timestamp &&
         data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 300 &&
         data.status in ['scheduled', 'live', 'ended'] &&
+        (!('allowStudentMic' in data) || data.allowStudentMic is bool) &&
+        (!('allowStudentCamera' in data) || data.allowStudentCamera is bool) &&
+        (!('allowStudentScreenShare' in data) || data.allowStudentScreenShare is bool) &&
+        (!('isLocked' in data) || data.isLocked is bool) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -389,6 +395,22 @@ service cloud.firestore {
         data.joinedAt is timestamp &&
         data.lastActiveAt is timestamp &&
         data.joinCount is int && data.joinCount >= 1 && data.joinCount <= 500;
+    }
+
+    function isValidLiveKick(data) {
+      return data.keys().hasAll(['uid', 'studentName', 'kickedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'studentName', 'kickedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+        isValidId(data.kickedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isLiveSessionHost(sessionId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/liveSessions/$(sessionId)) &&
+        'hostUid' in get(/databases/$(database)/documents/liveSessions/$(sessionId)).data &&
+        get(/databases/$(database)/documents/liveSessions/$(sessionId)).data.hostUid == request.auth.uid;
     }
 
     function isValidNotificationActivity(data) {
@@ -895,15 +917,25 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(sessionId);
       allow list: if isSignedIn();
       allow create: if isFullAdmin() && isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isFullAdmin() && isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().roomName == existing().roomName && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().roomName == existing().roomName && incoming().updatedAt == request.time && (
+        isFullAdmin() ||
+        (isVerifiedUser() && 'hostUid' in existing() && existing().hostUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'updatedAt']))
+      );
       allow delete: if isFullAdmin() && isValidId(sessionId);
 
       match /attendance/{uid} {
-        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (isViewerOrAdmin() || uid == request.auth.uid);
-        allow list: if isViewerOrAdmin() && isValidId(sessionId);
-        allow create: if isVerifiedUser() && isValidId(sessionId) && isValidId(uid) && uid == request.auth.uid && isValidLiveAttendance(incoming()) && incoming().uid == request.auth.uid && incoming().joinedAt == request.time && incoming().lastActiveAt == request.time && incoming().joinCount == 1;
-        allow update: if isVerifiedUser() && isValidId(sessionId) && isValidId(uid) && uid == request.auth.uid && isValidLiveAttendance(incoming()) && incoming().uid == existing().uid && incoming().joinedAt == existing().joinedAt && incoming().lastActiveAt == request.time && incoming().joinCount == existing().joinCount + 1;
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (isViewerOrAdmin() || uid == request.auth.uid || isLiveSessionHost(sessionId));
+        allow list: if isSignedIn() && isValidId(sessionId) && (isViewerOrAdmin() || isLiveSessionHost(sessionId));
+        allow create: if isVerifiedUser() && isValidId(sessionId) && isValidId(uid) && uid == request.auth.uid && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid)) && isValidLiveAttendance(incoming()) && incoming().uid == request.auth.uid && incoming().joinedAt == request.time && incoming().lastActiveAt == request.time && incoming().joinCount == 1;
+        allow update: if isVerifiedUser() && isValidId(sessionId) && isValidId(uid) && uid == request.auth.uid && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid)) && isValidLiveAttendance(incoming()) && incoming().uid == existing().uid && incoming().joinedAt == existing().joinedAt && incoming().lastActiveAt == request.time && incoming().joinCount == existing().joinCount + 1;
         allow delete: if isFullAdmin() && isValidId(sessionId) && isValidId(uid);
+      }
+
+      match /kicked/{uid} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (isViewerOrAdmin() || uid == request.auth.uid || isLiveSessionHost(sessionId));
+        allow list: if isSignedIn() && isValidId(sessionId) && (isViewerOrAdmin() || isLiveSessionHost(sessionId));
+        allow create: if isValidId(sessionId) && isValidId(uid) && (isFullAdmin() || isLiveSessionHost(sessionId)) && uid != request.auth.uid && isValidLiveKick(incoming()) && incoming().uid == uid && incoming().kickedBy == request.auth.uid && incoming().createdAt == request.time;
+        allow delete: if isValidId(sessionId) && isValidId(uid) && (isFullAdmin() || isLiveSessionHost(sessionId));
       }
     }
   }
