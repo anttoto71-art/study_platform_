@@ -1,5 +1,5 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {Link} from 'react-router-dom';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Link, useSearchParams} from 'react-router-dom';
 import {Bell, CheckCheck, Trash2} from 'lucide-react';
 import {
   collection,
@@ -43,6 +43,11 @@ export const NotificationsPage: React.FC = () => {
   const [confirmDeleteNotifId, setConfirmDeleteNotifId] = useState<string | null>(null);
   const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [searchParams] = useSearchParams();
+  const targetNotifId = searchParams.get('notif');
+  const targetCommentId = searchParams.get('comment');
+  const [highlightedNotifId, setHighlightedNotifId] = useState<string | null>(null);
+  const scrolledNotifRef = useRef<string | null>(null);
 
   useSEO({
     title: 'الإشعارات',
@@ -215,7 +220,7 @@ export const NotificationsPage: React.FC = () => {
     [items, hiddenIds, isAdmin],
   );
 
-  const markRead = async (notifId: string) => {
+  const markRead = useCallback(async (notifId: string) => {
     if (isAdmin || !user?.emailVerified || readIds.has(notifId)) return;
     setReadIds((p) => new Set(p).add(notifId));
     try {
@@ -228,7 +233,30 @@ export const NotificationsPage: React.FC = () => {
     } catch {
       // ignore
     }
-  };
+  }, [isAdmin, user, readIds, refreshUnreadCount]);
+
+  useEffect(() => {
+    if (!targetNotifId || loading || visibleItems.length === 0) return;
+    const key = `${targetNotifId}:${targetCommentId || ''}`;
+    if (scrolledNotifRef.current === key) return;
+    const exists = visibleItems.some((n) => n.id === targetNotifId);
+    if (!exists) return;
+    scrolledNotifRef.current = key;
+    if (!isAdmin && !readIds.has(targetNotifId)) {
+      void markRead(targetNotifId);
+    }
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`notif-card-${targetNotifId}`);
+      if (el) {
+        el.scrollIntoView({behavior: 'smooth', block: 'center'});
+        setHighlightedNotifId(targetNotifId);
+        window.setTimeout(() => {
+          setHighlightedNotifId((curr) => (curr === targetNotifId ? null : curr));
+        }, 3200);
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [targetNotifId, targetCommentId, loading, visibleItems, isAdmin, readIds, markRead]);
 
   const markAllRead = async () => {
     if (isAdmin || !user?.emailVerified) return;
@@ -375,16 +403,20 @@ export const NotificationsPage: React.FC = () => {
           {visibleItems.map((n) => {
             const isUnreadStudent = !isAdmin && !readIds.has(n.id);
             const isConfirmingDelete = confirmDeleteNotifId === n.id;
+            const isHighlighted = highlightedNotifId === n.id;
             return (
               <div
+                id={`notif-card-${n.id}`}
                 key={n.id}
                 onClick={isAdmin ? undefined : () => void markRead(n.id)}
                 className={`p-5 transition-colors ${
-                  isAdmin
-                    ? 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
-                    : isUnreadStudent
-                      ? 'cursor-pointer bg-slate-100 dark:bg-slate-800/75 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                      : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30'
+                  isHighlighted
+                    ? 'bg-amber-50/80 dark:bg-amber-950/30 ring-2 ring-inset ring-amber-400/70'
+                    : isAdmin
+                      ? 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
+                      : isUnreadStudent
+                        ? 'cursor-pointer bg-slate-100 dark:bg-slate-800/75 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                        : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30'
                 }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -487,6 +519,8 @@ export const NotificationsPage: React.FC = () => {
                   blockedUids={isAdmin ? blockedUids : undefined}
                   onToggleBlockStudent={isFullAdmin ? handleToggleBlockStudent : undefined}
                   onStudentInteract={isAdmin ? undefined : () => void markRead(n.id)}
+                  defaultOpenComments={n.id === targetNotifId && Boolean(targetCommentId)}
+                  initialHighlightCommentId={n.id === targetNotifId ? targetCommentId : null}
                   showToast={showToast}
                 />
               </div>

@@ -5,15 +5,19 @@ import {
   AlertCircle,
   Ban,
   Bell,
+  Bookmark,
   BookMarked,
   BookOpen,
   ClipboardList,
   Database,
   Download,
+  Eye,
   FileBarChart,
+  Flag,
   LayoutDashboard,
   MessageSquare,
   Pencil,
+  Plus,
   Radio,
   RefreshCw,
   Search,
@@ -41,6 +45,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -66,12 +71,15 @@ import {
   type NotificationActivityItem,
   type NotificationBlock,
   type NotificationItem,
+  type NotificationTemplate,
   type PlatformSettings,
   type PresenceDoc,
+  type QuestionReport,
   type StudentProfile,
   type SupportRequest,
   type SystemAlert,
 } from '../types';
+
 import {
   downloadCsv,
   formatArabicDate,
@@ -90,6 +98,37 @@ import {AdminResultsTab} from './admin/AdminResultsTab';
 import {AdminContentTab} from './admin/AdminContentTab';
 import {AdminSubjectsTab} from './admin/AdminSubjectsTab';
 import {AdminMonitorTab} from './admin/AdminMonitorTab';
+
+const STARTER_NOTIF_TEMPLATES: Array<{id: string; label: string; title: string; body: string; link: string}> = [
+  {
+    id: 'tpl_exam',
+    label: 'موعد امتحان',
+    title: 'تنبيه: امتحان جديد متاح الآن',
+    body: 'تم نشر امتحان جديد على المنصة. ادخل الآن وابدأ الحل في الوقت المحدد وبالتوفيق!',
+    link: '/exams',
+  },
+  {
+    id: 'tpl_review',
+    label: 'مراجعة مهمة',
+    title: 'موعد مراجعة الوحدة',
+    body: 'لا تنسَ مراجعة الملخصات وحل أسئلة التدريب قبل موعد المراجعة القادمة.',
+    link: '/library',
+  },
+  {
+    id: 'tpl_graded',
+    label: 'ظهور النتائج',
+    title: 'تم إعلان النتائج والتصحيح',
+    body: 'يمكنك الآن الدخول إلى صفحة النتائج للاطلاع على درجتك وملاحظات التصحيح بالتفصيل.',
+    link: '/results',
+  },
+  {
+    id: 'tpl_encourage',
+    label: 'تشجيع للطلاب',
+    title: 'استمر في التفوق!',
+    body: 'مجهود رائع هذا الأسبوع! حافظ على سلسلة المذاكرة اليومية وراجع أخطاءك السابقة لنتيجة أعلى.',
+    link: '/results',
+  },
+];
 
 type AdminTab =
   | 'overview'
@@ -186,6 +225,16 @@ export const AdminPage: React.FC = () => {
   const [blockStudentUid, setBlockStudentUid] = useState('');
   const [blockReason, setBlockReason] = useState('');
   const [savingBlock, setSavingBlock] = useState(false);
+  const [notifTemplates, setNotifTemplates] = useState<NotificationTemplate[]>([]);
+  const [showSaveTemplate, setShowSaveTemplate] = useState(false);
+  const [templateLabel, setTemplateLabel] = useState('');
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [notifReadCounts, setNotifReadCounts] = useState<Record<string, number>>({});
+  const [loadingReadCounts, setLoadingReadCounts] = useState(false);
+  const [activityGradeFilter, setActivityGradeFilter] = useState<number | 'all'>('all');
+  const [activityKindFilter, setActivityKindFilter] = useState<'all' | 'reaction' | 'comment' | 'comment_reaction'>('all');
+  const [questionReports, setQuestionReports] = useState<QuestionReport[]>([]);
+  const [confirmDeleteReportId, setConfirmDeleteReportId] = useState<string | null>(null);
 
   // Alerts creation
   const [alertTitle, setAlertTitle] = useState('');
@@ -244,6 +293,8 @@ export const AdminPage: React.FC = () => {
       setNotifications([]);
       setNotifActivity([]);
       setNotifBlocks([]);
+      setNotifTemplates([]);
+      setQuestionReports([]);
       setAlerts([]);
       setAiLogs([]);
       setAuditLogs([]);
@@ -324,6 +375,24 @@ export const AdminPage: React.FC = () => {
         (err) => console.error('Admin live notificationBlocks error:', err),
       ),
       onSnapshot(
+        query(collection(db, 'notificationTemplates'), limit(50)),
+        (snap) => {
+          setNotifTemplates(
+            snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationTemplate, 'id'>)})),
+          );
+        },
+        (err) => console.error('Admin live notificationTemplates error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'questionReports'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setQuestionReports(
+            snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<QuestionReport, 'id'>)})),
+          );
+        },
+        (err) => console.error('Admin live questionReports error:', err),
+      ),
+      onSnapshot(
         query(collection(db, 'alerts'), limit(100)),
         (snap) => {
           setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
@@ -376,6 +445,46 @@ export const AdminPage: React.FC = () => {
       for (const unsub of unsubs) unsub();
     };
   }, [authReady, userUid, isAdmin, reloadKey]);
+
+  const loadNotificationReadCounts = useCallback(async () => {
+    if (!userUid || !isAdmin) return;
+    setLoadingReadCounts(true);
+    try {
+      const snap = await getDocs(query(collection(db, 'notificationReads'), limit(500)));
+      const counts: Record<string, number> = {};
+      for (const d of snap.docs) {
+        const nid = String(d.data().notifId || '');
+        if (!nid) continue;
+        counts[nid] = (counts[nid] || 0) + 1;
+      }
+      setNotifReadCounts(counts);
+    } catch (err) {
+      console.error('Admin notificationReads error:', err);
+    } finally {
+      setLoadingReadCounts(false);
+    }
+  }, [userUid, isAdmin]);
+
+  useEffect(() => {
+    if (tab === 'notifications' && userUid && isAdmin) {
+      void loadNotificationReadCounts();
+    }
+  }, [tab, userUid, isAdmin, reloadKey, loadNotificationReadCounts]);
+
+  const filteredNotifActivity = useMemo(
+    () =>
+      notifActivity.filter((act) => {
+        if (activityKindFilter !== 'all' && act.kind !== activityKindFilter) return false;
+        if (activityGradeFilter !== 'all' && act.gradeId !== activityGradeFilter) return false;
+        return true;
+      }),
+    [notifActivity, activityKindFilter, activityGradeFilter],
+  );
+
+  const openQuestionReports = useMemo(
+    () => questionReports.filter((r) => r.status === 'open'),
+    [questionReports],
+  );
 
   // Re-evaluate live online status every 15s so disconnected users flip off promptly
   useEffect(() => {
@@ -710,6 +819,100 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const handleSaveNotifTemplate = async () => {
+    if (!user || !isFullAdmin || savingTemplate) return;
+    const label = templateLabel.trim().slice(0, 60);
+    const title = notifTitle.trim().slice(0, 140);
+    const body = notifBody.trim().slice(0, 500);
+    const link = (notifLink.trim() || '/notifications').slice(0, 240);
+    if (label.length < 2 || title.length < 2 || body.length < 2) {
+      showToast('اكتب اسم القالب وعنوان ونص الإشعار أولًا.', 'error');
+      return;
+    }
+    setSavingTemplate(true);
+    try {
+      const ref = doc(collection(db, 'notificationTemplates'));
+      await setDoc(ref, {
+        label,
+        title,
+        body,
+        link,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+      });
+      setTemplateLabel('');
+      setShowSaveTemplate(false);
+      showToast('تم حفظ قالب الإشعار بنجاح', 'success');
+    } catch {
+      showToast('تعذر حفظ القالب.', 'error');
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleDeleteNotifTemplate = async (id: string) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'notificationTemplates', id));
+      showToast('تم حذف القالب', 'info');
+    } catch {
+      showToast('تعذر حذف القالب.', 'error');
+    }
+  };
+
+  const handleQuestionReportStatus = async (r: QuestionReport, status: 'resolved' | 'ignored') => {
+    if (!isFullAdmin) return;
+    try {
+      await updateDoc(doc(db, 'questionReports', r.id), {
+        status,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(status === 'resolved' ? 'تم تحديد البلاغ كمحلول' : 'تم تجاهل البلاغ', 'success');
+    } catch {
+      showToast('تعذر تحديث حالة البلاغ.', 'error');
+    }
+  };
+
+  const handleDeleteQuestionReport = async (id: string) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'questionReports', id));
+      setConfirmDeleteReportId(null);
+      showToast('تم حذف البلاغ', 'info');
+    } catch {
+      showToast('تعذر حذف البلاغ.', 'error');
+    }
+  };
+
+  const exportQuestionReportsCsv = () => {
+    const reasonMap: Record<string, string> = {
+      typo: 'خطأ إملائي',
+      wrong_answer: 'إجابة خاطئة',
+      unclear: 'سؤال غير واضح',
+      other: 'سبب آخر',
+    };
+    const statusMap: Record<string, string> = {
+      open: 'مفتوح',
+      resolved: 'تم الحل',
+      ignored: 'متجاهل',
+    };
+    downloadCsv(
+      'question_reports.csv',
+      ['الامتحان', 'السؤال', 'الطالب', 'الصف', 'السبب', 'ملاحظة', 'الحالة', 'التاريخ'],
+      questionReports.map((r) => [
+        r.examTitle,
+        r.questionPrompt,
+        r.studentName,
+        getGradeName(r.gradeId),
+        reasonMap[r.reason] || r.reason,
+        r.note || '',
+        statusMap[r.status] || r.status,
+        formatArabicDate(r.createdAt),
+      ]),
+    );
+    showToast('تم تصدير بلاغات الأسئلة بصيغة CSV', 'success');
+  };
+
   const handleDeleteNotification = async (id: string) => {
     if (!isFullAdmin) return;
     try {
@@ -906,7 +1109,7 @@ export const AdminPage: React.FC = () => {
     {id: 'notifications', label: 'إرسال إشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
     {id: 'ai', label: 'الذكاء الاصطناعي', icon: <Sparkles className="w-4 h-4" />},
     {id: 'alerts', label: 'التنبيهات والتقرير', icon: <AlertCircle className="w-4 h-4" />, badge: openAlerts.length || undefined},
-    {id: 'support', label: 'طلبات الطلاب', icon: <MessageSquare className="w-4 h-4" />, badge: pendingSupport.length || undefined},
+    {id: 'support', label: 'طلبات الطلاب والبلاغات', icon: <MessageSquare className="w-4 h-4" />, badge: pendingSupport.length + openQuestionReports.length || undefined},
     {id: 'settings', label: 'الإعدادات', icon: <Settings className="w-4 h-4" />},
     {id: 'admins', label: 'المشرفون والسجل', icon: <Shield className="w-4 h-4" />},
   ];
@@ -1326,6 +1529,93 @@ export const AdminPage: React.FC = () => {
                 onSubmit={(e) => void handleSendNotification(e)}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
               >
+                {/* Reusable notification templates strip */}
+                <div className="space-y-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                      <Bookmark className="w-3.5 h-3.5 text-[#0B57D0] dark:text-blue-400" />
+                      قوالب جاهزة للإرسال السريع
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowSaveTemplate((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 px-2.5 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#0B57D0] hover:text-[#0B57D0] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      حفظ النص الحالي كقالب
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {STARTER_NOTIF_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => {
+                          setNotifTitle(tpl.title);
+                          setNotifBody(tpl.body);
+                          setNotifLink(tpl.link);
+                        }}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-[#0B57D0] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                    {notifTemplates.map((tpl) => (
+                      <span
+                        key={tpl.id}
+                        className="inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40 overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotifTitle(tpl.title);
+                            setNotifBody(tpl.body);
+                            setNotifLink(tpl.link || '/notifications');
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer"
+                        >
+                          {tpl.label}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteNotifTemplate(tpl.id)}
+                          className="px-1.5 py-1 text-emerald-600/70 hover:text-red-600 cursor-pointer"
+                          aria-label="حذف القالب"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  {showSaveTemplate && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={templateLabel}
+                        onChange={(e) => setTemplateLabel(e.target.value)}
+                        maxLength={60}
+                        placeholder="اسم مختصر للقالب (مثال: تذكير واجب الجمعة)"
+                        className="flex-1 min-w-[200px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingTemplate}
+                        onClick={() => void handleSaveNotifTemplate()}
+                        className="rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        {savingTemplate ? 'جاري الحفظ...' : 'حفظ القالب'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowSaveTemplate(false)}
+                        className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <select
                     value={notifTargetMode}
@@ -1408,26 +1698,48 @@ export const AdminPage: React.FC = () => {
               <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-bold text-sm text-slate-900 dark:text-white">
-                    أحدث التفاعلات والتعليقات على الإشعارات ({notifActivity.length})
+                    أحدث التفاعلات والتعليقات على الإشعارات ({filteredNotifActivity.length})
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     يظهر هنا كل تفاعل أو تعليق من الطلاب لحظيًا مع اسم الطالب والصف والتفاصيل الكاملة.
                   </p>
                 </div>
-                <Link
-                  to="/notifications"
-                  className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
-                >
-                  عرض والرد على جميع الإشعارات
-                </Link>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={activityGradeFilter}
+                    onChange={(e) => setActivityGradeFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-[11px] font-semibold"
+                  >
+                    <option value="all">كل الصفوف</option>
+                    {GRADES.map((g) => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={activityKindFilter}
+                    onChange={(e) => setActivityKindFilter(e.target.value as 'all' | 'reaction' | 'comment' | 'comment_reaction')}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-[11px] font-semibold"
+                  >
+                    <option value="all">كل الأنشطة</option>
+                    <option value="reaction">تفاعل على إشعار</option>
+                    <option value="comment">تعليق / رد</option>
+                    <option value="comment_reaction">تفاعل على تعليق</option>
+                  </select>
+                  <Link
+                    to="/notifications"
+                    className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
+                  >
+                    عرض الكل
+                  </Link>
+                </div>
               </div>
-              {notifActivity.length === 0 ? (
+              {filteredNotifActivity.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-500">
-                  لا توجد تفاعلات أو تعليقات جديدة من الطلاب حتى الآن.
+                  لا توجد تفاعلات أو تعليقات مطابقة للتصفية الحالية.
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
-                  {notifActivity.map((act) => (
+                  {filteredNotifActivity.map((act) => (
                     <div
                       key={act.id}
                       className="p-4 flex items-start justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
@@ -1471,7 +1783,7 @@ export const AdminPage: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400">
                           <span className="tabular-nums">{formatArabicDate(act.createdAt)}</span>
                           <Link
-                            to="/notifications"
+                            to={`/notifications?notif=${encodeURIComponent(act.notifId)}`}
                             className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
                           >
                             فتح الإشعار والرد
@@ -1617,12 +1929,23 @@ export const AdminPage: React.FC = () => {
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
               <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold text-sm">آخر الإشعارات المرسلة ({notifications.length})</span>
-                <Link
-                  to="/notifications"
-                  className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
-                >
-                  عرض التفاعلات والتعليقات
-                </Link>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={loadingReadCounts}
+                    onClick={() => void loadNotificationReadCounts()}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] cursor-pointer disabled:opacity-50"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    {loadingReadCounts ? 'جاري التحديث...' : 'تحديث عداد القراءات'}
+                  </button>
+                  <Link
+                    to="/notifications"
+                    className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                  >
+                    عرض التفاعلات والتعليقات
+                  </Link>
+                </div>
               </div>
               <table className="w-full text-xs text-right">
                 <thead>
@@ -1630,6 +1953,7 @@ export const AdminPage: React.FC = () => {
                     <th className="py-3 px-4">العنوان والرسالة</th>
                     <th className="py-3 px-4">المستهدف</th>
                     <th className="py-3 px-4">النوع</th>
+                    <th className="py-3 px-4">القراءات</th>
                     <th className="py-3 px-4">التاريخ</th>
                     {isFullAdmin && <th className="py-3 px-4"></th>}
                   </tr>
@@ -1637,11 +1961,12 @@ export const AdminPage: React.FC = () => {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {notifications.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-slate-500">لا توجد إشعارات مرسلة حتى الآن.</td>
+                      <td colSpan={6} className="py-8 text-center text-slate-500">لا توجد إشعارات مرسلة حتى الآن.</td>
                     </tr>
                   ) : (
                     notifications.map((n) => {
                       const confirming = confirmDeleteNotifId === n.id;
+                      const readTotal = notifReadCounts[n.id] || 0;
                       const targetLabel =
                         n.target === 'all'
                           ? 'جميع الطلاب'
@@ -1664,7 +1989,15 @@ export const AdminPage: React.FC = () => {
                                 ? 'مراجعة يدوية'
                                 : n.type === 'ai_graded'
                                   ? 'تصحيح ذكي'
-                                  : 'إعلان'}
+                                  : n.type === 'reply_mention'
+                                    ? 'رد / إشارة'
+                                    : 'إعلان'}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                            <span className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[11px] font-bold text-[#0B57D0] dark:text-blue-300">
+                              <Eye className="w-3 h-3" />
+                              {readTotal}
+                            </span>
                           </td>
                           <td className="py-3 px-4 text-slate-500 tabular-nums whitespace-nowrap">{formatArabicDate(n.createdAt)}</td>
                           {isFullAdmin && (
@@ -1905,77 +2238,225 @@ export const AdminPage: React.FC = () => {
         )}
 
         {tab === 'support' && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-sm text-right">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-                  <th className="py-3 px-4">الطالب</th>
-                  <th className="py-3 px-4">الصف</th>
-                  <th className="py-3 px-4">الطلب</th>
-                  <th className="py-3 px-4">الحالة</th>
-                  {isFullAdmin && <th className="py-3 px-4">إجراء</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {supportRequests.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-8 text-center text-slate-500">لا توجد طلبات حالية.</td>
+          <div className="space-y-6">
+            {/* Question Error Reports */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Flag className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  <span className="font-bold text-sm text-slate-900 dark:text-white">
+                    بلاغات أخطاء الأسئلة ({questionReports.length})
+                  </span>
+                  {openQuestionReports.length > 0 && (
+                    <span className="rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-2 py-0.5 text-[11px] font-bold font-mono tabular-nums">
+                      {openQuestionReports.length} مفتوح
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={exportQuestionReportsCsv}
+                  disabled={questionReports.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  تصدير البلاغات CSV
+                </button>
+              </div>
+              <table className="w-full text-xs text-right">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-3 px-4">الامتحان والسؤال</th>
+                    <th className="py-3 px-4">الطالب</th>
+                    <th className="py-3 px-4">السبب والملاحظة</th>
+                    <th className="py-3 px-4">الحالة</th>
+                    {isFullAdmin && <th className="py-3 px-4">إجراء</th>}
                   </tr>
-                ) : (
-                  supportRequests.map((r) => {
-                    const confirming = confirmDeleteSupportId === r.id;
-                    return (
-                      <tr key={r.id}>
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900 dark:text-white">{r.studentName}</div>
-                          <div className="text-xs font-mono text-slate-500">{r.phone || '—'}</div>
-                        </td>
-                        <td className="py-3 px-4 text-xs whitespace-nowrap">{getGradeName(r.gradeId)}</td>
-                        <td className="py-3 px-4 text-xs max-w-sm">{r.note}</td>
-                        <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
-                          {r.status === 'pending' ? 'قيد الانتظار' : r.status === 'resolved' ? 'تم الحل' : 'متجاهَل'}
-                        </td>
-                        {isFullAdmin && (
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
-                              <button onClick={() => void handleSupportStatus(r, 'resolved')} className="text-xs text-emerald-700 font-semibold hover:underline cursor-pointer">تم الحل</button>
-                              <button onClick={() => void handleSupportStatus(r, 'ignored')} className="text-xs text-slate-500 hover:underline cursor-pointer">تجاهل</button>
-                              {confirming ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDeleteSupport(r)}
-                                    className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white cursor-pointer"
-                                  >
-                                    تأكيد
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteSupportId(null)}
-                                    className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 text-[11px] cursor-pointer"
-                                  >
-                                    إلغاء
-                                  </button>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteSupportId(r.id)}
-                                  className="p-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
-                                  aria-label="حذف الطلب"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {questionReports.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-500">
+                        لا توجد بلاغات عن الأسئلة حتى الآن.
+                      </td>
+                    </tr>
+                  ) : (
+                    questionReports.map((rep) => {
+                      const reasonLabel =
+                        rep.reason === 'typo'
+                          ? 'خطأ إملائي'
+                          : rep.reason === 'wrong_answer'
+                            ? 'إجابة خاطئة'
+                            : rep.reason === 'unclear'
+                              ? 'سؤال غير واضح'
+                              : 'سبب آخر';
+                      const confirming = confirmDeleteReportId === rep.id;
+                      return (
+                        <tr key={rep.id}>
+                          <td className="py-3 px-4 max-w-xs">
+                            <div className="font-bold text-slate-900 dark:text-white truncate">{rep.examTitle}</div>
+                            <div className="text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">{rep.questionPrompt}</div>
                           </td>
-                        )}
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div className="font-semibold text-slate-900 dark:text-white">{rep.studentName}</div>
+                            <div className="text-slate-500">{getGradeShort(rep.gradeId)} · {formatArabicDate(rep.createdAt)}</div>
+                          </td>
+                          <td className="py-3 px-4 max-w-xs">
+                            <span className="inline-block rounded bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                              {reasonLabel}
+                            </span>
+                            {rep.note && (
+                              <div className="text-slate-600 dark:text-slate-300 mt-1 break-words">{rep.note}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-semibold whitespace-nowrap">
+                            <span
+                              className={
+                                rep.status === 'open'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : rep.status === 'resolved'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-500'
+                              }
+                            >
+                              {rep.status === 'open' ? 'مفتوح' : rep.status === 'resolved' ? 'تم الحل' : 'متجاهَل'}
+                            </span>
+                          </td>
+                          {isFullAdmin && (
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2">
+                                {rep.status !== 'resolved' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleQuestionReportStatus(rep, 'resolved')}
+                                    className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline cursor-pointer"
+                                  >
+                                    تم الحل
+                                  </button>
+                                )}
+                                {rep.status !== 'ignored' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleQuestionReportStatus(rep, 'ignored')}
+                                    className="text-slate-500 hover:underline cursor-pointer"
+                                  >
+                                    تجاهل
+                                  </button>
+                                )}
+                                {confirming ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteQuestionReport(rep.id)}
+                                      className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white cursor-pointer"
+                                    >
+                                      تأكيد
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteReportId(null)}
+                                      className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 text-[11px] cursor-pointer"
+                                    >
+                                      إلغاء
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteReportId(rep.id)}
+                                    className="p-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                    aria-label="حذف البلاغ"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Support Requests */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 font-bold text-sm text-slate-900 dark:text-white">
+                طلبات الطلاب ({supportRequests.length})
+              </div>
+              <table className="w-full text-sm text-right">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                    <th className="py-3 px-4">الطالب</th>
+                    <th className="py-3 px-4">الصف</th>
+                    <th className="py-3 px-4">الطلب</th>
+                    <th className="py-3 px-4">الحالة</th>
+                    {isFullAdmin && <th className="py-3 px-4">إجراء</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {supportRequests.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-500">لا توجد طلبات حالية.</td>
+                    </tr>
+                  ) : (
+                    supportRequests.map((r) => {
+                      const confirming = confirmDeleteSupportId === r.id;
+                      return (
+                        <tr key={r.id}>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-900 dark:text-white">{r.studentName}</div>
+                            <div className="text-xs font-mono text-slate-500">{r.phone || '—'}</div>
+                          </td>
+                          <td className="py-3 px-4 text-xs whitespace-nowrap">{getGradeName(r.gradeId)}</td>
+                          <td className="py-3 px-4 text-xs max-w-sm">{r.note}</td>
+                          <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
+                            {r.status === 'pending' ? 'قيد الانتظار' : r.status === 'resolved' ? 'تم الحل' : 'متجاهَل'}
+                          </td>
+                          {isFullAdmin && (
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2">
+                                <button onClick={() => void handleSupportStatus(r, 'resolved')} className="text-xs text-emerald-700 font-semibold hover:underline cursor-pointer">تم الحل</button>
+                                <button onClick={() => void handleSupportStatus(r, 'ignored')} className="text-xs text-slate-500 hover:underline cursor-pointer">تجاهل</button>
+                                {confirming ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteSupport(r)}
+                                      className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white cursor-pointer"
+                                    >
+                                      تأكيد
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteSupportId(null)}
+                                      className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 text-[11px] cursor-pointer"
+                                    >
+                                      إلغاء
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSupportId(r.id)}
+                                    className="p-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                    aria-label="حذف الطلب"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 

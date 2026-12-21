@@ -254,7 +254,7 @@ service cloud.firestore {
         (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
         data.body is string && data.body.size() >= 2 && data.body.size() <= 500 &&
-        data.type in ['new_exam', 'manual_grade', 'ai_graded', 'announcement'] &&
+        data.type in ['new_exam', 'manual_grade', 'ai_graded', 'announcement', 'reply_mention'] &&
         isOptString(data.link, 240) &&
         (data.link == '' || data.link.matches('^(https?://|/).*')) &&
         isValidId(data.createdBy) &&
@@ -312,7 +312,7 @@ service cloud.firestore {
 
     function isValidNotificationComment(data) {
       return data.keys().hasAll(['uid', 'userName', 'role', 'text', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'userName', 'role', 'gradeId', 'text', 'replyToId', 'replyToName', 'replyToText', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'userName', 'role', 'gradeId', 'text', 'replyToId', 'replyToName', 'replyToText', 'isPinned', 'editedAt', 'createdAt']) &&
         isValidId(data.uid) &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
         data.role in ['student', 'admin', 'viewer'] &&
@@ -321,6 +321,45 @@ service cloud.firestore {
         (!('replyToId' in data) || isValidId(data.replyToId)) &&
         (!('replyToName' in data) || isOptString(data.replyToName, 100)) &&
         (!('replyToText' in data) || isOptString(data.replyToText, 140)) &&
+        (!('isPinned' in data) || data.isPinned is bool) &&
+        (!('editedAt' in data) || data.editedAt is timestamp) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidQuestionReport(data) {
+      return data.keys().hasAll(['uid', 'studentName', 'gradeId', 'examId', 'examTitle', 'questionId', 'questionPrompt', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'studentName', 'gradeId', 'examId', 'examTitle', 'questionId', 'questionPrompt', 'reason', 'note', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+        isValidGrade(data.gradeId) &&
+        isValidId(data.examId) &&
+        isOptString(data.examTitle, 180) &&
+        data.questionId is string && data.questionId.size() >= 1 && data.questionId.size() <= 100 &&
+        data.questionPrompt is string && data.questionPrompt.size() >= 1 && data.questionPrompt.size() <= 600 &&
+        data.reason in ['typo', 'wrong_answer', 'unclear', 'other'] &&
+        (!('note' in data) || isOptString(data.note, 400)) &&
+        data.status in ['open', 'resolved', 'ignored'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationTemplate(data) {
+      return data.keys().hasAll(['label', 'title', 'body', 'link', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['label', 'title', 'body', 'link', 'createdBy', 'createdAt']) &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.body is string && data.body.size() >= 2 && data.body.size() <= 500 &&
+        isOptString(data.link, 240) &&
+        (data.link == '' || data.link.matches('^(https?://|/).*')) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidQuickReply(data) {
+      return data.keys().hasAll(['text', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['text', 'createdBy', 'createdAt']) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
+        isValidId(data.createdBy) &&
         data.createdAt is timestamp;
     }
 
@@ -630,7 +669,8 @@ service cloud.firestore {
       );
       allow create: if isVerifiedUser() && isValidId(notifId) && isValidNotification(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && (
         isFullAdmin() ||
-        (incoming().type == 'ai_graded' && incoming().targetUid == request.auth.uid)
+        (incoming().type == 'ai_graded' && incoming().targetUid == request.auth.uid) ||
+        (incoming().type == 'reply_mention' && isNotNotificationBlocked(request.auth.uid) && 'targetUid' in incoming() && isValidId(incoming().targetUid) && incoming().targetUid != request.auth.uid && incoming().target == 'user_' + incoming().targetUid)
       );
       allow delete: if isFullAdmin() && isValidId(notifId);
 
@@ -653,7 +693,11 @@ service cloud.firestore {
         allow list: if isSignedIn() && isValidId(notifId) && canReadParentNotification(notifId);
         allow create: if isVerifiedUser() && isValidId(notifId) && isValidId(commentId) && canReadParentNotification(notifId) && isValidNotificationComment(incoming()) && incoming().uid == request.auth.uid && incoming().createdAt == request.time && (
           (isFullAdmin() && incoming().role == 'admin') ||
-          (!isViewerOrAdmin() && incoming().role == 'student' && isNotNotificationBlocked(request.auth.uid))
+          (!isViewerOrAdmin() && incoming().role == 'student' && !('isPinned' in incoming()) && isNotNotificationBlocked(request.auth.uid))
+        );
+        allow update: if isVerifiedUser() && isValidId(notifId) && isValidId(commentId) && isValidNotificationComment(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && (
+          (isFullAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt', 'isPinned']) && (!incoming().diff(existing()).affectedKeys().hasAny(['text']) || incoming().editedAt == request.time)) ||
+          (!isViewerOrAdmin() && existing().uid == request.auth.uid && isNotNotificationBlocked(request.auth.uid) && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt']) && incoming().editedAt == request.time)
         );
         allow delete: if isSignedIn() && isValidId(notifId) && isValidId(commentId) && (resource.data.uid == request.auth.uid || isFullAdmin());
 
@@ -795,6 +839,28 @@ service cloud.firestore {
         (!isViewerOrAdmin() && incoming().role == 'student')
       );
       allow delete: if isSignedIn() && isValidId(subId) && (resource.data.uid == request.auth.uid || isFullAdmin());
+    }
+
+    match /questionReports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (isViewerOrAdmin() || resource.data.uid == request.auth.uid);
+      allow list: if isSignedIn() && (isViewerOrAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(reportId) && isValidQuestionReport(incoming()) && incoming().uid == request.auth.uid && incoming().status == 'open' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isFullAdmin() && isValidId(reportId) && isValidQuestionReport(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isFullAdmin() && isValidId(reportId);
+    }
+
+    match /notificationTemplates/{templateId} {
+      allow get: if isViewerOrAdmin() && isValidId(templateId);
+      allow list: if isViewerOrAdmin();
+      allow create: if isFullAdmin() && isValidId(templateId) && isValidNotificationTemplate(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
+      allow delete: if isFullAdmin() && isValidId(templateId);
+    }
+
+    match /quickReplies/{replyId} {
+      allow get: if isViewerOrAdmin() && isValidId(replyId);
+      allow list: if isViewerOrAdmin();
+      allow create: if isFullAdmin() && isValidId(replyId) && isValidQuickReply(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
+      allow delete: if isFullAdmin() && isValidId(replyId);
     }
   }
 }

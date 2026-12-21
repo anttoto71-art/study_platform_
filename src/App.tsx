@@ -4,6 +4,7 @@ import {ErrorBoundary} from './components/ErrorBoundary';
 import {Header} from './components/Header';
 import {Footer} from './components/Footer';
 import {OfflineIndicator} from './components/PWAInstallButton';
+import {AppUpdateBanner} from './components/AppUpdateBanner';
 import {FloatingSupportChat} from './components/FloatingSupportChat';
 import {TimedExamBanner} from './components/TimedExamBanner';
 import {HomePage} from './pages/HomePage';
@@ -47,6 +48,7 @@ export default function App() {
             </div>
             <Footer />
             <OfflineIndicator />
+            <AppUpdateBanner />
             <FloatingSupportChat />
           </div>
         </BrowserRouter>

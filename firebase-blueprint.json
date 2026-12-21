@@ -208,7 +208,7 @@
         "gradeId": { "type": "integer" },
         "title": { "type": "string", "maxLength": 140 },
         "body": { "type": "string", "maxLength": 500 },
-        "type": { "type": "string", "enum": ["new_exam", "manual_grade", "ai_graded", "announcement"] },
+        "type": { "type": "string", "enum": ["new_exam", "manual_grade", "ai_graded", "announcement", "reply_mention"] },
         "link": { "type": "string", "maxLength": 240 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -254,6 +254,8 @@
         "replyToId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "replyToName": { "type": "string", "maxLength": 100 },
         "replyToText": { "type": "string", "maxLength": 140 },
+        "isPinned": { "type": "boolean" },
+        "editedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "userName", "role", "text", "createdAt"]
@@ -471,6 +473,51 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "role", "endpoint", "p256dh", "auth", "updatedAt"]
+    },
+    "QuestionReport": {
+      "title": "QuestionReport",
+      "description": "Student-submitted report of a typo, unclear prompt, or wrong model answer in an exam.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "gradeId": { "type": "integer" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examTitle": { "type": "string", "maxLength": 180 },
+        "questionId": { "type": "string", "maxLength": 100 },
+        "questionPrompt": { "type": "string", "maxLength": 600 },
+        "reason": { "type": "string", "enum": ["typo", "wrong_answer", "unclear", "other"] },
+        "note": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "resolved", "ignored"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "studentName", "gradeId", "examId", "examTitle", "questionId", "questionPrompt", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "NotificationTemplate": {
+      "title": "NotificationTemplate",
+      "description": "Reusable admin notification template.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "link": { "type": "string", "maxLength": 240 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "title", "body", "link", "createdBy", "createdAt"]
+    },
+    "QuickReply": {
+      "title": "QuickReply",
+      "description": "Reusable admin chat quick reply snippet.",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["text", "createdBy", "createdAt"]
     }
   },
   "firestore": {
@@ -593,6 +640,18 @@
     "/pushSubscriptions/{subId}": {
       "schema": { "$ref": "#/entities/PushSubscription" },
       "description": "Web Push subscriptions for background notifications when app is closed."
+    },
+    "/questionReports/{reportId}": {
+      "schema": { "$ref": "#/entities/QuestionReport" },
+      "description": "Student reports of errors or unclear questions in exams."
+    },
+    "/notificationTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/NotificationTemplate" },
+      "description": "Reusable notification templates for admins."
+    },
+    "/quickReplies/{replyId}": {
+      "schema": { "$ref": "#/entities/QuickReply" },
+      "description": "Reusable chat quick replies for admins."
     }
   }
 }

@@ -1,8 +1,9 @@
 import React, {useEffect, useState} from 'react';
-import {Bookmark, BookmarkCheck, Download, ExternalLink, FileText, Loader2, Lock, X} from 'lucide-react';
+import {Bookmark, BookmarkCheck, Download, ExternalLink, FileText, Loader2, Lock, WifiOff, X} from 'lucide-react';
 import {getCategoryLabel, getGradeName, type LibraryItem} from '../types';
 import {useApp} from '../contexts/AppContext';
 import {detectViewerType, getGoogleDriveEmbedUrl} from '../utils/fileStorage';
+import {getOfflineFileBlobUrl} from '../utils/offlineFiles';
 
 interface Props {
   item: LibraryItem;
@@ -14,8 +15,10 @@ interface Props {
 export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggleBookmark, onClose}) => {
   const {profile, user, isAdmin, settings} = useApp();
   const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [cachedBlobUrl, setCachedBlobUrl] = useState<string | null>(null);
   const viewerType = detectViewerType(item.fileUrl);
   const gdriveEmbedUrl = viewerType === 'gdrive' ? getGoogleDriveEmbedUrl(item.fileUrl) : null;
+  const effectiveUrl = cachedBlobUrl || item.fileUrl;
   const isProtected = settings.pdfProtection && !isAdmin;
   const watermarkText = isAdmin
     ? `${user?.displayName || 'إدارة المنصة'} · معاينة إدارية`
@@ -23,6 +26,20 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
 
   useEffect(() => {
     setIframeLoaded(false);
+    let active = true;
+    let createdUrl: string | null = null;
+    void getOfflineFileBlobUrl(item.fileUrl).then((blobUrl) => {
+      if (!active) {
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+        return;
+      }
+      createdUrl = blobUrl;
+      setCachedBlobUrl(blobUrl);
+    });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
   }, [item.fileUrl]);
 
   return (
@@ -81,6 +98,13 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
             </div>
           )}
 
+          {cachedBlobUrl && (
+            <div className="px-4 py-1.5 bg-emerald-900/90 text-emerald-100 text-xs flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>يتم العرض الآن من النسخة المحفوظة بدون إنترنت على جهازك.</span>
+            </div>
+          )}
+
           {viewerType === 'pdf' ? (
             <div className="relative flex-1 min-h-[70vh] flex flex-col">
               {!iframeLoaded && (
@@ -90,7 +114,7 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
                 </div>
               )}
               <iframe
-                src={`${item.fileUrl}${isProtected ? '#toolbar=0&navpanes=0' : ''}`}
+                src={`${effectiveUrl}${isProtected ? '#toolbar=0&navpanes=0' : ''}`}
                 title={item.title}
                 loading="lazy"
                 onLoad={() => setIframeLoaded(true)}
@@ -121,7 +145,7 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
               <audio
                 controls
                 controlsList={isProtected ? 'nodownload' : undefined}
-                src={item.fileUrl}
+                src={effectiveUrl}
                 className="w-full max-w-md"
               />
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg">
@@ -131,7 +155,7 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
           ) : viewerType === 'image' ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 text-center">
               <img
-                src={item.fileUrl}
+                src={effectiveUrl}
                 alt={item.title}
                 referrerPolicy="no-referrer"
                 className="max-h-[56vh] w-auto rounded-lg border border-slate-200 dark:border-slate-700 object-contain pointer-events-none"

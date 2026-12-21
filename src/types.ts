@@ -229,7 +229,7 @@ export interface NotificationItem {
   gradeId?: number;
   title: string;
   body: string;
-  type: 'new_exam' | 'manual_grade' | 'ai_graded' | 'announcement';
+  type: 'new_exam' | 'manual_grade' | 'ai_graded' | 'announcement' | 'reply_mention';
   link: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
@@ -258,6 +258,8 @@ export interface NotificationComment {
   replyToId?: string;
   replyToName?: string;
   replyToText?: string;
+  isPinned?: boolean;
+  editedAt?: TimestampLike | null;
   createdAt?: TimestampLike | null;
 }
 
@@ -412,6 +414,41 @@ export interface PushSubscriptionDoc {
   auth: string;
   userAgent?: string;
   updatedAt?: TimestampLike | null;
+}
+
+export type QuestionReportReason = 'typo' | 'wrong_answer' | 'unclear' | 'other';
+
+export interface QuestionReport {
+  id: string;
+  uid: string;
+  studentName: string;
+  gradeId: number;
+  examId: string;
+  examTitle: string;
+  questionId: string;
+  questionPrompt: string;
+  reason: QuestionReportReason;
+  note?: string;
+  status: 'open' | 'resolved' | 'ignored';
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface NotificationTemplate {
+  id: string;
+  label: string;
+  title: string;
+  body: string;
+  link: string;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+}
+
+export interface QuickReply {
+  id: string;
+  text: string;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
 }
 
 export const getGradeName = (id: number) => GRADES.find((g) => g.id === id)?.name ?? `الصف ${id}`;

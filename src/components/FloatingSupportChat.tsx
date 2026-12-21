@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocation} from 'react-router-dom';
 import {
   collection,
+  deleteDoc,
   doc,
   getDocs,
   limit,
@@ -24,12 +25,15 @@ import {
   Headphones,
   Loader2,
   MessageCircle,
+  Plus,
   Search,
   Send,
   ShieldCheck,
   Sparkles,
+  Trash2,
   UserRound,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   formatLastSeenArabic,
@@ -55,12 +59,36 @@ import {
   type Exam,
   type LibraryItem,
   type PresenceDoc,
+  type QuickReply,
   type SupportChat,
   type SupportChatMessage,
   type SupportChatMessageSender,
   type SupportChatStatus,
   type TimestampLike,
 } from '../types';
+
+const STARTER_QUICK_REPLIES: Array<{id: string; label: string; text: string}> = [
+  {
+    id: 'builtin_welcome',
+    label: 'ثواني وأراجع',
+    text: 'أهلًا بك! ثواني وأراجع رسالتك وأرد عليك فورًا.',
+  },
+  {
+    id: 'builtin_grade',
+    label: 'تم تحديث الدرجة',
+    text: 'ممتاز، تم مراجعة إجابتك وتحديث درجتك في صفحة النتائج.',
+  },
+  {
+    id: 'builtin_details',
+    label: 'اسم الامتحان/السؤال',
+    text: 'ممكن تبعتلي اسم الامتحان أو رقم السؤال بالظبط علشان أراجعه فورًا؟',
+  },
+  {
+    id: 'builtin_solved',
+    label: 'تم الحل بالتوفيق',
+    text: 'تم حل المشكلة تمامًا، بالتوفيق في مذاكرتك ودايمًا موجودين لمساعدتك!',
+  },
+];
 
 type AdminFilter = 'all' | 'waiting' | 'active';
 
@@ -133,6 +161,10 @@ export const FloatingSupportChat: React.FC = () => {
   const [adminMessages, setAdminMessages] = useState<SupportChatMessage[]>([]);
   const [adminFilter, setAdminFilter] = useState<AdminFilter>('all');
   const [adminSearch, setAdminSearch] = useState('');
+  const [customQuickReplies, setCustomQuickReplies] = useState<QuickReply[]>([]);
+  const [showAddQuickReply, setShowAddQuickReply] = useState(false);
+  const [newQrText, setNewQrText] = useState('');
+  const [savingQr, setSavingQr] = useState(false);
 
   // Composer & notification state
   const [draft, setDraft] = useState('');
@@ -230,6 +262,63 @@ export const FloatingSupportChat: React.FC = () => {
       },
     );
   }, [authReady, userUid, isAdmin]);
+
+  // Listen to admin custom quick replies
+  useEffect(() => {
+    if (!authReady || !userUid || !isAdmin) {
+      setCustomQuickReplies([]);
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'quickReplies'), limit(50)),
+      (snap) => {
+        setCustomQuickReplies(
+          snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<QuickReply, 'id'>)})),
+        );
+      },
+      (err) => {
+        console.warn('quickReplies listener error:', err);
+      },
+    );
+  }, [authReady, userUid, isAdmin]);
+
+  const handleSaveQuickReply = useCallback(async () => {
+    if (!user || !isFullAdmin || savingQr) return;
+    const text = newQrText.trim().slice(0, 300);
+    if (text.length < 2) {
+      showToast('أدخل نص الرد السريع.', 'error');
+      return;
+    }
+    setSavingQr(true);
+    try {
+      const ref = doc(collection(db, 'quickReplies'));
+      await setDoc(ref, {
+        text,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+      });
+      setNewQrText('');
+      setShowAddQuickReply(false);
+      showToast('تم حفظ الرد السريع بنجاح', 'success');
+    } catch {
+      showToast('تعذر حفظ الرد السريع.', 'error');
+    } finally {
+      setSavingQr(false);
+    }
+  }, [user, isFullAdmin, savingQr, newQrText, showToast]);
+
+  const handleDeleteQuickReply = useCallback(
+    async (id: string) => {
+      if (!isFullAdmin) return;
+      try {
+        await deleteDoc(doc(db, 'quickReplies', id));
+        showToast('تم حذف الرد السريع', 'info');
+      } catch {
+        showToast('تعذر حذف الرد السريع.', 'error');
+      }
+    },
+    [isFullAdmin, showToast],
+  );
 
   // Student real-time listeners (thread metadata + full message history)
   useEffect(() => {
@@ -1400,7 +1489,88 @@ export const FloatingSupportChat: React.FC = () => {
 
                     {/* Admin Composer */}
                     {isFullAdmin ? (
-                      <div className="border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+                      <div className="border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 space-y-2">
+                        {/* Quick Replies Strip */}
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                          <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-bold text-slate-400">
+                            <Zap className="h-3 w-3 text-amber-500" />
+                            ردود:
+                          </span>
+                          {STARTER_QUICK_REPLIES.map((qr) => (
+                            <button
+                              key={qr.id}
+                              type="button"
+                              onClick={() => setDraft((prev) => (prev.trim() ? `${prev.trim()} ${qr.text}` : qr.text))}
+                              className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-blue-50 hover:border-blue-200 hover:text-[#0B57D0] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-blue-950/40 cursor-pointer"
+                              title={qr.text}
+                            >
+                              {qr.label}
+                            </button>
+                          ))}
+                          {customQuickReplies.map((qr) => (
+                            <span
+                              key={qr.id}
+                              className="shrink-0 inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40 overflow-hidden"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setDraft((prev) => (prev.trim() ? `${prev.trim()} ${qr.text}` : qr.text))}
+                                className="px-2 py-1 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer max-w-[140px] truncate"
+                                title={qr.text}
+                              >
+                                {qr.text.length > 22 ? `${qr.text.slice(0, 22)}…` : qr.text}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteQuickReply(qr.id)}
+                                className="px-1 py-1 text-emerald-600/70 hover:text-red-600 cursor-pointer"
+                                aria-label="حذف الرد السريع"
+                              >
+                                <Trash2 className="h-2.5 w-2.5" />
+                              </button>
+                            </span>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setShowAddQuickReply((v) => !v)}
+                            className="shrink-0 inline-flex items-center gap-0.5 rounded-md border border-dashed border-slate-300 px-1.5 py-1 text-[10px] font-semibold text-slate-500 hover:text-[#0B57D0] hover:border-[#0B57D0] dark:border-slate-600 cursor-pointer"
+                            title="إضافة رد سريع جديد"
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>جديد</span>
+                          </button>
+                        </div>
+
+                        {showAddQuickReply && (
+                          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-800/70 space-y-1.5">
+                            <input
+                              type="text"
+                              value={newQrText}
+                              onChange={(e) => setNewQrText(e.target.value)}
+                              maxLength={300}
+                              placeholder="اكتب نص الرد السريع (حد أقصى 300 حرف)..."
+                              className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setShowAddQuickReply(false)}
+                                className="rounded border border-slate-300 px-2 py-0.5 text-[10px] dark:border-slate-600 cursor-pointer"
+                              >
+                                إلغاء
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingQr}
+                                onClick={() => void handleSaveQuickReply()}
+                                className="rounded bg-[#0B57D0] px-2.5 py-0.5 text-[10px] font-semibold text-white disabled:opacity-50 cursor-pointer"
+                              >
+                                {savingQr ? 'حفظ...' : 'حفظ'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                         <div className="flex items-end gap-2">
                           <textarea
                             rows={1}

@@ -2,10 +2,13 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   AtSign,
   Ban,
+  Check,
   ChevronDown,
   ChevronUp,
   CornerUpLeft,
   MessageSquare,
+  Pencil,
+  Pin,
   Send,
   Shield,
   ShieldCheck,
@@ -59,10 +62,12 @@ interface NotificationEngagementProps {
   onStudentInteract?: () => void;
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
   defaultOpenComments?: boolean;
+  initialHighlightCommentId?: string | null;
 }
 
 interface ReplyTarget {
   id: string;
+  uid: string;
   userName: string;
   text: string;
 }
@@ -367,21 +372,27 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   onStudentInteract,
   showToast,
   defaultOpenComments = false,
+  initialHighlightCommentId = null,
 }) => {
   const [reactions, setReactions] = useState<NotificationReaction[]>([]);
   const [comments, setComments] = useState<NotificationComment[]>([]);
   const [showPicker, setShowPicker] = useState(false);
   const [showReactors, setShowReactors] = useState(false);
-  const [showComments, setShowComments] = useState(defaultOpenComments);
+  const [showComments, setShowComments] = useState(defaultOpenComments || Boolean(initialHighlightCommentId));
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
   const [commentText, setCommentText] = useState('');
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [pinningCommentId, setPinningCommentId] = useState<string | null>(null);
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
   const [confirmBlockUid, setConfirmBlockUid] = useState<string | null>(null);
   const [sendingComment, setSendingComment] = useState(false);
   const [savingReaction, setSavingReaction] = useState(false);
   const [togglingBlockUid, setTogglingBlockUid] = useState<string | null>(null);
+  const deepLinkHandledRef = useRef<string | null>(null);
 
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const mentionRef = useRef<HTMLDivElement | null>(null);
@@ -456,6 +467,34 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       count: map.get(emoji) ?? 0,
     }));
   }, [reactions]);
+
+  const sortedComments = useMemo(() => {
+    return [...comments].sort((a, b) => {
+      if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+      const am = typeof a.createdAt?.toMillis === 'function' ? a.createdAt.toMillis() : (a.createdAt?.seconds ?? 0) * 1000;
+      const bm = typeof b.createdAt?.toMillis === 'function' ? b.createdAt.toMillis() : (b.createdAt?.seconds ?? 0) * 1000;
+      return am - bm;
+    });
+  }, [comments]);
+
+  useEffect(() => {
+    if (!initialHighlightCommentId || comments.length === 0) return;
+    if (deepLinkHandledRef.current === initialHighlightCommentId) return;
+    if (!comments.some((c) => c.id === initialHighlightCommentId)) return;
+    deepLinkHandledRef.current = initialHighlightCommentId;
+    setShowComments(true);
+    window.setTimeout(() => {
+      const container = commentsListRef.current;
+      const el = container?.querySelector(`[data-comment-id="${initialHighlightCommentId}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({behavior: 'smooth', block: 'center'});
+        setHighlightedCommentId(initialHighlightCommentId);
+        window.setTimeout(() => {
+          setHighlightedCommentId((curr) => (curr === initialHighlightCommentId ? null : curr));
+        }, 2500);
+      }
+    }, 120);
+  }, [initialHighlightCommentId, comments]);
 
   const sortedReactors = useMemo(() => {
     return [...reactions].sort((a, b) => {
@@ -638,6 +677,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
     if (!canWrite) return;
     setReplyTarget({
       id: comment.id,
+      uid: comment.uid,
       userName: comment.userName,
       text: comment.text.slice(0, 140),
     });
@@ -688,6 +728,39 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       setCommentText('');
       setReplyTarget(null);
       setShowMentionMenu(false);
+
+      // Dispatch targeted reply_mention notifications to replied author and @mentioned users
+      const targets = new Map<string, {uid: string; reason: 'reply' | 'mention'}>();
+      if (activeReply && activeReply.uid && activeReply.uid !== user.uid) {
+        targets.set(activeReply.uid, {uid: activeReply.uid, reason: 'reply'});
+      }
+      for (const m of mentionableUsers) {
+        if (m.uid === user.uid || m.role === 'admin' || m.role === 'viewer') continue;
+        if (text.includes(`@${m.name}`) && !targets.has(m.uid)) {
+          targets.set(m.uid, {uid: m.uid, reason: 'mention'});
+        }
+      }
+      const targetList = Array.from(targets.values()).slice(0, 5);
+      const shortNotifTitle = (notifTitle || 'إشعار').trim().slice(0, 60);
+      for (const t of targetList) {
+        const alertTitle =
+          t.reason === 'reply' ? `رد جديد من ${safeName}` : `أشار إليك ${safeName} في تعليق`;
+        const alertBody =
+          t.reason === 'reply'
+            ? `ردّ ${safeName} على تعليقك في «${shortNotifTitle}»: ${text.slice(0, 120)}`
+            : `ذكرك ${safeName} في تعليق على «${shortNotifTitle}»: ${text.slice(0, 120)}`;
+        void setDoc(doc(collection(db, 'notifications')), {
+          target: `user_${t.uid}`,
+          targetUid: t.uid,
+          title: alertTitle.slice(0, 140),
+          body: alertBody.slice(0, 500),
+          type: 'reply_mention',
+          link: `/notifications?notif=${notifId}&comment=${commentRef.id}`,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
       if (!isAdmin) {
         onStudentInteract?.();
         await logStudentActivity({
@@ -710,10 +783,51 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
     }
   };
 
+  const handleSaveEditComment = async (commentId: string) => {
+    const clean = editingText.trim().slice(0, 600);
+    if (!clean || savingEdit) return;
+    setSavingEdit(true);
+    try {
+      await updateDoc(doc(db, 'notifications', notifId, 'comments', commentId), {
+        text: clean,
+        editedAt: serverTimestamp(),
+      });
+      setEditingCommentId(null);
+      setEditingText('');
+      showToast('تم تعديل التعليق بنجاح', 'success');
+    } catch (err) {
+      console.error('Edit comment error:', err);
+      showToast('تعذر تعديل التعليق.', 'error');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleTogglePinComment = async (comment: NotificationComment) => {
+    if (!isFullAdmin || pinningCommentId) return;
+    setPinningCommentId(comment.id);
+    try {
+      const nextPinned = !Boolean(comment.isPinned);
+      await updateDoc(doc(db, 'notifications', notifId, 'comments', comment.id), {
+        isPinned: nextPinned,
+      });
+      showToast(nextPinned ? 'تم تثبيت التعليق أعلى الإشعار' : 'تم إلغاء تثبيت التعليق', 'info');
+    } catch (err) {
+      console.error('Pin comment error:', err);
+      showToast('تعذر تحديث تثبيت التعليق.', 'error');
+    } finally {
+      setPinningCommentId(null);
+    }
+  };
+
   const handleDeleteComment = async (commentId: string) => {
     try {
       await deleteDoc(doc(db, 'notifications', notifId, 'comments', commentId));
       if (replyTarget?.id === commentId) setReplyTarget(null);
+      if (editingCommentId === commentId) {
+        setEditingCommentId(null);
+        setEditingText('');
+      }
       showToast('تم حذف التعليق', 'info');
     } catch (err) {
       console.error('Delete comment error:', err);
@@ -995,12 +1109,14 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
               ref={commentsListRef}
               className="space-y-2 max-h-80 overflow-y-auto pl-1 scroll-smooth"
             >
-              {comments.map((c) => {
+              {sortedComments.map((c) => {
                 const canDelete = c.uid === user.uid || isFullAdmin;
+                const canEdit = canWrite && (c.uid === user.uid || isFullAdmin);
                 const isAdminComment = c.role === 'admin';
                 const isAuthorBlocked = Boolean(blockedUids?.has(c.uid));
                 const isConfirmingBlock = confirmBlockUid === `c_${c.id}`;
                 const isHighlighted = highlightedCommentId === c.id;
+                const isEditing = editingCommentId === c.id;
                 return (
                   <div
                     key={c.id}
@@ -1008,15 +1124,23 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                     className={`rounded-lg border p-2.5 text-xs space-y-1.5 transition-all ${
                       isHighlighted
                         ? 'ring-2 ring-[#0B57D0] border-[#0B57D0] bg-blue-50/90 dark:bg-blue-950/50'
-                        : isAdminComment
-                          ? 'border-blue-200 bg-blue-50/60 dark:border-blue-900/60 dark:bg-blue-950/30'
-                          : isAuthorBlocked
-                            ? 'border-red-200 bg-red-50/50 dark:border-red-900/60 dark:bg-red-950/20'
-                            : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                        : c.isPinned
+                          ? 'border-[#0B57D0]/50 bg-blue-50/80 dark:border-blue-600/50 dark:bg-blue-950/35'
+                          : isAdminComment
+                            ? 'border-blue-200 bg-blue-50/60 dark:border-blue-900/60 dark:bg-blue-950/30'
+                            : isAuthorBlocked
+                              ? 'border-red-200 bg-red-50/50 dark:border-red-900/60 dark:bg-red-950/20'
+                              : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {c.isPinned && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 dark:bg-amber-900/50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                            <Pin className="w-2.5 h-2.5" />
+                            مثبّت
+                          </span>
+                        )}
                         <span className="font-bold text-slate-900 dark:text-white">
                           {c.userName}
                         </span>
@@ -1039,6 +1163,9 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                         <span className="text-[10px] text-slate-400 tabular-nums">
                           {formatArabicDate(c.createdAt)}
                         </span>
+                        {c.editedAt && (
+                          <span className="text-[10px] text-slate-400 italic">(تم التعديل)</span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-0.5 shrink-0">
@@ -1100,6 +1227,36 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                             </button>
                           )
                         )}
+                        {isFullAdmin && (
+                          <button
+                            type="button"
+                            disabled={pinningCommentId === c.id}
+                            onClick={() => void handleTogglePinComment(c)}
+                            className={`p-1 rounded cursor-pointer ${
+                              c.isPinned
+                                ? 'text-amber-600 hover:bg-amber-100 dark:text-amber-400 dark:hover:bg-amber-950/50'
+                                : 'text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:text-amber-400 dark:hover:bg-amber-950/40'
+                            }`}
+                            aria-label={c.isPinned ? 'إلغاء التثبيت' : 'تثبيت التعليق'}
+                            title={c.isPinned ? 'إلغاء تثبيت التعليق' : 'تثبيت التعليق في الأعلى'}
+                          >
+                            <Pin className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canEdit && !isEditing && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCommentId(c.id);
+                              setEditingText(c.text);
+                            }}
+                            className="p-1 text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400 rounded cursor-pointer"
+                            aria-label="تعديل التعليق"
+                            title="تعديل التعليق"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {canDelete && (
                           <button
                             type="button"
@@ -1132,9 +1289,41 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                       </button>
                     )}
 
-                    <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
-                      {renderTextWithMentions(c.text)}
-                    </p>
+                    {isEditing ? (
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <input
+                          type="text"
+                          value={editingText}
+                          onChange={(e) => setEditingText(e.target.value)}
+                          maxLength={600}
+                          autoFocus
+                          className="flex-1 rounded-lg border border-[#0B57D0] bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingEdit || !editingText.trim()}
+                          onClick={() => void handleSaveEditComment(c.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0B57D0] px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3 h-3" />
+                          حفظ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCommentId(null);
+                            setEditingText('');
+                          }}
+                          className="rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1.5 text-[11px] cursor-pointer"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+                        {renderTextWithMentions(c.text)}
+                      </p>
+                    )}
 
                     {/* Comment Reactions + Reply & Mention Actions on each comment */}
                     <div className="space-y-1.5 pt-0.5">

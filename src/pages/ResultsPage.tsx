@@ -1,12 +1,13 @@
 import React, {useEffect, useState} from 'react';
 import {Link, useParams} from 'react-router-dom';
-import {ArrowRight, CheckCircle2, Clock, Loader2, Lock, Printer, XCircle} from 'lucide-react';
-import {collection, doc, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
+import {ArrowRight, CheckCircle2, Clock, Loader2, Lock, Printer, Share2, XCircle} from 'lucide-react';
+import {collection, doc, getDocs, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
 import {db, handleFirestoreError, OperationType} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import {getExamTypeLabel, getGradeName, type ExamAttempt} from '../types';
+import {getExamTypeLabel, getGradeName, type ExamAttempt, type MistakeLog} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
+import {StudentInsightsPanel} from '../components/StudentInsightsPanel';
 
 function statusLabel(a: ExamAttempt): {text: string; cls: string} {
   if (a.gradingStatus === 'grading_ai') return {text: 'جاري التصحيح بالذكاء الاصطناعي', cls: 'text-[#0B57D0] dark:text-blue-400'};
@@ -26,8 +27,9 @@ function formatDurationExact(totalSec: number): string {
 
 export const ResultsPage: React.FC = () => {
   const {attemptId} = useParams<{attemptId?: string}>();
-  const {user, authReady, settings, loginWithGoogle} = useApp();
+  const {user, authReady, profile, settings, loginWithGoogle, showToast} = useApp();
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
+  const [mistakes, setMistakes] = useState<MistakeLog[]>([]);
   const [detail, setDetail] = useState<ExamAttempt | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -85,6 +87,24 @@ export const ResultsPage: React.FC = () => {
       },
     );
     return unsub;
+  }, [authReady, userUid, attemptId]);
+
+  // One-time load of student's mistakeLogs for insights, mastery count & study plan
+  useEffect(() => {
+    if (!authReady || !userUid || attemptId) return;
+    let cancelled = false;
+    void getDocs(query(collection(db, 'mistakeLogs'), where('uid', '==', userUid), limit(200)))
+      .then((snap) => {
+        if (!cancelled) {
+          setMistakes(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<MistakeLog, 'id'>)})));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMistakes([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [authReady, userUid, attemptId]);
 
   if (!authReady) {
@@ -155,6 +175,30 @@ export const ResultsPage: React.FC = () => {
                 تدرّب على أخطاءك ({wrongObjectiveCount})
               </Link>
             )}
+            <button
+              type="button"
+              onClick={async () => {
+                const msg = `نتيجة امتحان «${detail.examTitle}» (${detail.subject})\nالطالب: ${detail.studentName}\nالدرجة: ${detail.totalScore} / ${detail.maxScore} (${Math.round(detail.percentage)}%)`;
+                try {
+                  if (navigator.share) {
+                    await navigator.share({title: detail.examTitle, text: msg});
+                    return;
+                  }
+                } catch {
+                  // fall back to clipboard
+                }
+                try {
+                  await navigator.clipboard.writeText(msg);
+                  showToast('تم نسخ ملخص النتيجة للمشاركة', 'success');
+                } catch {
+                  showToast('تعذر نسخ النتيجة.', 'error');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              مشاركة النتيجة
+            </button>
             <button
               type="button"
               onClick={() => window.print()}
@@ -302,7 +346,15 @@ export const ResultsPage: React.FC = () => {
           </Link>
         </div>
       ) : (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+        <div className="space-y-6">
+          <StudentInsightsPanel
+            attempts={attempts}
+            mistakes={mistakes}
+            studentName={profile?.displayName || user.displayName || 'طالب'}
+            gradeId={profile?.gradeId ?? attempts[0]?.gradeId ?? null}
+            onNotify={showToast}
+          />
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
           <table className="w-full text-sm text-right">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
@@ -350,6 +402,7 @@ export const ResultsPage: React.FC = () => {
               })}
             </tbody>
           </table>
+        </div>
         </div>
       )}
     </main>

@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Link, useNavigate, useParams} from 'react-router-dom';
-import {ArrowDown, ArrowUp, CheckCircle2, Clock, Lock, Mic, MicOff, Save, Timer} from 'lucide-react';
+import {ArrowDown, ArrowUp, CheckCircle2, Clock, Flag, Lock, Mic, MicOff, Save, Timer} from 'lucide-react';
 import {
   collection,
   deleteDoc,
@@ -22,6 +22,7 @@ import {
   type AttemptItem,
   type Exam,
   type ExamQuestion,
+  type QuestionReportReason,
 } from '../types';
 import {formatCountdown, normalizeArabicSearch} from '../utils/arabic';
 import {clearLocalDraft, getLocalDraft, setLocalDraft} from '../utils/storage';
@@ -68,6 +69,52 @@ export const ExamRunnerPage: React.FC = () => {
   >(null);
   const [startingTimed, setStartingTimed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [reportingQid, setReportingQid] = useState<string | null>(null);
+  const [reportReason, setReportReason] = useState<QuestionReportReason>('typo');
+  const [reportNote, setReportNote] = useState('');
+  const [sendingReport, setSendingReport] = useState(false);
+  const [reportedQids, setReportedQids] = useState<Set<string>>(new Set());
+
+  const handleSubmitQuestionReport = useCallback(
+    async (q: ExamQuestion) => {
+      if (!user || !exam || isAdmin || sendingReport) return;
+      if (!user.emailVerified) {
+        showToast('يجب توثيق بريدك الإلكتروني أولًا لإرسال بلاغ.', 'error');
+        return;
+      }
+      setSendingReport(true);
+      try {
+        const ref = doc(collection(db, 'questionReports'));
+        const payload: Record<string, unknown> = {
+          uid: user.uid,
+          studentName: (profile?.displayName || user.displayName || 'طالب').trim().slice(0, 100),
+          gradeId: profile?.gradeId ?? exam.gradeId,
+          examId: exam.id,
+          examTitle: exam.title.slice(0, 180),
+          questionId: q.id,
+          questionPrompt: q.prompt.slice(0, 600),
+          reason: reportReason,
+          status: 'open',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        const cleanNote = reportNote.trim().slice(0, 400);
+        if (cleanNote) payload.note = cleanNote;
+        await setDoc(ref, payload);
+        setReportedQids((prev) => new Set(prev).add(q.id));
+        setReportingQid(null);
+        setReportNote('');
+        setReportReason('typo');
+        showToast('تم إرسال البلاغ للإدارة بنجاح، شكرًا لتنبيهك!', 'success');
+      } catch (err) {
+        console.error('Question report submit error:', err);
+        showToast('تعذر إرسال البلاغ حاليًا، حاول مرة أخرى.', 'error');
+      } finally {
+        setSendingReport(false);
+      }
+    },
+    [user, exam, isAdmin, sendingReport, profile, reportReason, reportNote, showToast],
+  );
 
   const submittedRef = useRef(false);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -1028,10 +1075,94 @@ export const ExamRunnerPage: React.FC = () => {
                   </div>
                   <h2 className="text-base font-bold text-slate-900 dark:text-white leading-relaxed">{q.prompt}</h2>
                 </div>
-                <span className="text-xs font-semibold font-mono tabular-nums text-slate-500 shrink-0">
-                  {q.marks} درجة
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-xs font-semibold font-mono tabular-nums text-slate-500">
+                    {q.marks} درجة
+                  </span>
+                  {!isAdmin && user && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (reportedQids.has(q.id)) return;
+                        setReportingQid((curr) => (curr === q.id ? null : q.id));
+                        setReportReason('typo');
+                        setReportNote('');
+                      }}
+                      disabled={reportedQids.has(q.id)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                        reportedQids.has(q.id)
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300'
+                          : reportingQid === q.id
+                            ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                            : 'border-slate-200 text-slate-500 hover:text-amber-700 hover:border-amber-200 hover:bg-amber-50/70 dark:border-slate-700 dark:text-slate-400 dark:hover:text-amber-300 dark:hover:border-amber-800'
+                      }`}
+                      title={reportedQids.has(q.id) ? 'تم إرسال البلاغ' : 'إبلاغ عن خطأ في السؤال'}
+                    >
+                      <Flag className="w-3 h-3" />
+                      <span className="hidden sm:inline">
+                        {reportedQids.has(q.id) ? 'تم الإبلاغ' : 'إبلاغ عن خطأ'}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {!isAdmin && reportingQid === q.id && (
+                <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 space-y-2.5">
+                  <div className="text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                    <Flag className="w-3.5 h-3.5" />
+                    إبلاغ الإدارة عن ملاحظة أو خطأ في هذا السؤال
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        {id: 'typo', label: 'خطأ إملائي'},
+                        {id: 'wrong_answer', label: 'إجابة خاطئة'},
+                        {id: 'unclear', label: 'سؤال غير واضح'},
+                        {id: 'other', label: 'سبب آخر'},
+                      ] as Array<{id: QuestionReportReason; label: string}>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setReportReason(opt.id)}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                          reportReason === opt.id
+                            ? 'border-amber-600 bg-amber-600 text-white'
+                            : 'border-amber-300/70 bg-white text-amber-900 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={2}
+                    maxLength={400}
+                    value={reportNote}
+                    onChange={(e) => setReportNote(e.target.value)}
+                    placeholder="اكتب توضيحًا مختصرًا (اختياري)..."
+                    className="w-full rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReportingQid(null)}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sendingReport}
+                      onClick={() => void handleSubmitQuestionReport(q)}
+                      className="rounded-lg bg-amber-600 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {sendingReport ? 'جاري الإرسال...' : 'إرسال البلاغ'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {(q.type === 'mcq' || q.type === 'true_false') && (
                 q.type === 'mcq' && q.options.length === 0 ? (

@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
-import {Bookmark, BookmarkCheck, Check, FileText, FolderOpen, Search} from 'lucide-react';
+import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Search, WifiOff} from 'lucide-react';
 import {collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
@@ -16,6 +16,12 @@ import {
 import {naturalCompareAr, normalizeArabicSearch} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {getBookmarks, setRecentFile, toggleBookmark} from '../utils/storage';
+import {
+  cacheFileOffline,
+  canAttemptOfflineCache,
+  getCachedFileIdsSet,
+  removeOfflineFile,
+} from '../utils/offlineFiles';
 import {ProtectedPdfModal} from '../components/ProtectedPdfModal';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
 
@@ -69,6 +75,9 @@ export const LibraryPage: React.FC = () => {
   const [allBookmarks, setAllBookmarks] = useState(() => getBookmarks());
   const [searchText, setSearchText] = useState('');
   const [showBookmarksOnly, setShowBookmarksOnly] = useState(false);
+  const [showOfflineOnly, setShowOfflineOnly] = useState(false);
+  const [offlineIds, setOfflineIds] = useState<Set<string>>(() => getCachedFileIdsSet());
+  const [cachingId, setCachingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
@@ -147,6 +156,7 @@ export const LibraryPage: React.FC = () => {
         if (studentGradeId !== null && it.gradeId !== studentGradeId) return false;
         if (studentGradeId === null && gradeFilter !== 'all' && it.gradeId !== gradeFilter) return false;
         if (showBookmarksOnly && !bookmarkSet.has(it.id)) return false;
+        if (showOfflineOnly && !offlineIds.has(it.id)) return false;
         if (q) {
           const hay = normalizeArabicSearch(`${it.title} ${it.folder} ${it.subject} ${it.description || ''}`);
           if (!hay.includes(q)) return false;
@@ -159,7 +169,7 @@ export const LibraryPage: React.FC = () => {
         if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
         return naturalCompareAr(a.title, b.title);
       });
-  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, searchText, showBookmarksOnly, bookmarkSet]);
+  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, searchText, showBookmarksOnly, showOfflineOnly, offlineIds, bookmarkSet]);
 
   // Group filtered items by folder
   const grouped = useMemo(() => {
@@ -209,6 +219,29 @@ export const LibraryPage: React.FC = () => {
     });
     setAllBookmarks(next);
     showToast(next.some((b) => b.id === item.id) ? 'تم حفظ الملف في المفضلة المحلية' : 'تمت إزالة الملف من المفضلة', 'info');
+  };
+
+  const handleToggleOfflineCache = async (item: LibraryItem) => {
+    if (cachingId) return;
+    if (offlineIds.has(item.id)) {
+      await removeOfflineFile(item.id, item.fileUrl);
+      setOfflineIds(getCachedFileIdsSet());
+      showToast('تمت إزالة النسخة المحفوظة بدون إنترنت', 'info');
+      return;
+    }
+    setCachingId(item.id);
+    const res = await cacheFileOffline({id: item.id, url: item.fileUrl, title: item.title});
+    setCachingId(null);
+    if (res.ok) {
+      setOfflineIds(getCachedFileIdsSet());
+      showToast('تم حفظ الملف للقراءة بدون إنترنت بنجاح', 'success');
+    } else if (res.reason === 'external_drive') {
+      showToast('روابط Google Drive تحتاج اتصالًا بالإنترنت للمعاينة.', 'info');
+    } else if (res.reason === 'cors') {
+      showToast('المصدر الخارجي يمنع التخزين المباشر بدون إنترنت.', 'info');
+    } else {
+      showToast('تعذر حفظ الملف بدون إنترنت حاليًا.', 'error');
+    }
   };
 
   return (
@@ -292,6 +325,18 @@ export const LibraryPage: React.FC = () => {
           >
             <Bookmark className="w-3.5 h-3.5" />
             المحفوظة ({bookmarks.length})
+          </button>
+
+          <button
+            onClick={() => setShowOfflineOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              showOfflineOnly
+                ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <WifiOff className="w-3.5 h-3.5" />
+            بدون نت ({offlineIds.size})
           </button>
         </div>
       </div>
@@ -385,21 +430,39 @@ export const LibraryPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                         <button
                           onClick={() => void openFile(item)}
                           className="rounded-lg bg-[#0B57D0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer"
                         >
                           فتح الملف
                         </button>
-                        <button
-                          onClick={() => handleToggleBookmark(item)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] cursor-pointer px-2 py-1"
-                          aria-label="حفظ في المفضلة"
-                        >
-                          {isSaved ? <BookmarkCheck className="w-4 h-4 text-[#0B57D0]" /> : <Bookmark className="w-4 h-4" />}
-                          {isSaved ? 'محفوظ' : 'حفظ'}
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {canAttemptOfflineCache(item.fileUrl) && (
+                            <button
+                              type="button"
+                              disabled={cachingId === item.id}
+                              onClick={() => void handleToggleOfflineCache(item)}
+                              className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded cursor-pointer transition-colors ${
+                                offlineIds.has(item.id)
+                                  ? 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                  : 'text-slate-500 dark:text-slate-400 hover:text-[#0B57D0] hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }`}
+                              title={offlineIds.has(item.id) ? 'متاح بدون نت — اضغط للإزالة' : 'حفظ للفتح بدون إنترنت'}
+                            >
+                              {offlineIds.has(item.id) ? <WifiOff className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+                              <span>{cachingId === item.id ? '...' : offlineIds.has(item.id) ? 'بدون نت' : 'تنزيل'}</span>
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleToggleBookmark(item)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] cursor-pointer px-2 py-1"
+                            aria-label="حفظ في المفضلة"
+                          >
+                            {isSaved ? <BookmarkCheck className="w-4 h-4 text-[#0B57D0]" /> : <Bookmark className="w-4 h-4" />}
+                            {isSaved ? 'محفوظ' : 'حفظ'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
