@@ -248,6 +248,9 @@ export interface NotificationComment {
   role: 'student' | 'admin' | 'viewer';
   gradeId?: number;
   text: string;
+  replyToId?: string;
+  replyToName?: string;
+  replyToText?: string;
   createdAt?: TimestampLike | null;
 }
 
@@ -262,6 +265,22 @@ export interface NotificationActivityItem {
   kind: 'reaction' | 'comment';
   emoji?: string;
   text?: string;
+  replyToName?: string;
+  createdAt?: TimestampLike | null;
+}
+
+export interface NotificationHidden {
+  uid: string;
+  notifId: string;
+  hiddenAt?: TimestampLike | null;
+}
+
+export interface NotificationBlock {
+  uid: string;
+  studentName: string;
+  gradeId?: number;
+  reason?: string;
+  blockedBy: string;
   createdAt?: TimestampLike | null;
 }
 

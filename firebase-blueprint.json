@@ -231,7 +231,7 @@
     },
     "NotificationComment": {
       "title": "NotificationComment",
-      "description": "User comment on a notification.",
+      "description": "User comment or reply on a notification.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -239,6 +239,9 @@
         "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
         "gradeId": { "type": "integer" },
         "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "replyToId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "replyToName": { "type": "string", "maxLength": 100 },
+        "replyToText": { "type": "string", "maxLength": 140 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "userName", "role", "text", "createdAt"]
@@ -257,9 +260,35 @@
         "kind": { "type": "string", "enum": ["reaction", "comment"] },
         "emoji": { "type": "string", "maxLength": 16 },
         "text": { "type": "string", "maxLength": 600 },
+        "replyToName": { "type": "string", "maxLength": 100 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["notifId", "notifTitle", "uid", "userName", "role", "kind", "createdAt"]
+    },
+    "NotificationHidden": {
+      "title": "NotificationHidden",
+      "description": "Per-student dismissed/hidden notification record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "notifId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hiddenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "notifId", "hiddenAt"]
+    },
+    "NotificationBlock": {
+      "title": "NotificationBlock",
+      "description": "Admin moderation record blocking a student from reacting or commenting on notifications.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "gradeId": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "blockedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "studentName", "blockedBy", "createdAt"]
     },
     "PlatformSettings": {
       "title": "PlatformSettings",
@@ -490,6 +519,14 @@
     "/notificationReads/{readId}": {
       "schema": { "$ref": "#/entities/NotificationRead" },
       "description": "Per-student read tracking for notifications."
+    },
+    "/notificationHidden/{hiddenId}": {
+      "schema": { "$ref": "#/entities/NotificationHidden" },
+      "description": "Per-student hidden/deleted notifications (does not delete for other users)."
+    },
+    "/notificationBlocks/{studentUid}": {
+      "schema": { "$ref": "#/entities/NotificationBlock" },
+      "description": "Students blocked by admins from reacting or commenting on notifications."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PlatformSettings" },

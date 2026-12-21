@@ -348,12 +348,14 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return;
     }
     try {
-      const [notifs, readsSnap] = await Promise.all([
+      const [notifs, readsSnap, hiddenSnap] = await Promise.all([
         fetchUserNotifications({uid: user.uid, isAdmin: false, gradeId: profile.gradeId}),
         getDocs(query(collection(db, 'notificationReads'), where('uid', '==', user.uid), limit(300))),
+        getDocs(query(collection(db, 'notificationHidden'), where('uid', '==', user.uid), limit(300))),
       ]);
       const readIds = new Set(readsSnap.docs.map((d) => String(d.data().notifId)));
-      setUnreadCount(notifs.filter((n) => !readIds.has(n.id)).length);
+      const hiddenIds = new Set(hiddenSnap.docs.map((d) => String(d.data().notifId)));
+      setUnreadCount(notifs.filter((n) => !readIds.has(n.id) && !hiddenIds.has(n.id)).length);
     } catch (err) {
       console.error('refreshUnreadCount error:', err);
     }
@@ -464,12 +466,14 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }
     let latestNotifIds: string[] = [];
     let latestReadIds = new Set<string>();
+    let latestHiddenIds = new Set<string>();
     let notifsLoaded = false;
     let readsLoaded = false;
+    let hiddenLoaded = false;
 
     const recomputeUnread = () => {
-      if (!notifsLoaded || !readsLoaded) return;
-      const count = latestNotifIds.filter((id) => !latestReadIds.has(id)).length;
+      if (!notifsLoaded || !readsLoaded || !hiddenLoaded) return;
+      const count = latestNotifIds.filter((id) => !latestReadIds.has(id) && !latestHiddenIds.has(id)).length;
       setUnreadCount(count);
     };
 
@@ -502,9 +506,24 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       },
     );
 
+    const unsubHidden = onSnapshot(
+      query(collection(db, 'notificationHidden'), where('uid', '==', userUid), limit(300)),
+      (snap) => {
+        latestHiddenIds = new Set(snap.docs.map((d) => String(d.data().notifId)));
+        hiddenLoaded = true;
+        recomputeUnread();
+      },
+      (err) => {
+        console.error('NotificationHidden listener error:', err);
+        hiddenLoaded = true;
+        recomputeUnread();
+      },
+    );
+
     return () => {
       unsubNotifs();
       unsubReads();
+      unsubHidden();
     };
   }, [authReady, profileReady, userUid, isAdminAccount, hasProfile, studentGradeForBadge]);
 
@@ -679,10 +698,11 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           if (act.role !== 'student') continue;
           const gradeLabel = act.gradeId ? ` (${getGradeShort(act.gradeId)})` : '';
           const shortTitle = (act.notifTitle || 'إشعار').slice(0, 50);
+          const replyInfo = act.replyToName ? ` (رد على ${act.replyToName})` : '';
           const text =
             act.kind === 'reaction'
               ? `${act.userName}${gradeLabel} تفاعل بـ ${act.emoji || '👍'} على «${shortTitle}»`
-              : `${act.userName}${gradeLabel} علّق على «${shortTitle}»: ${(act.text || '').slice(0, 80)}`;
+              : `${act.userName}${gradeLabel}${replyInfo} علّق على «${shortTitle}»: ${(act.text || '').slice(0, 80)}`;
           playAlertChime();
           showToast(text, 'info');
           void showAppNotification({

@@ -1,5 +1,19 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {MessageSquare, Send, Shield, SmilePlus, Trash2, Users} from 'lucide-react';
+import {
+  AtSign,
+  Ban,
+  ChevronDown,
+  ChevronUp,
+  CornerUpLeft,
+  MessageSquare,
+  Send,
+  Shield,
+  ShieldCheck,
+  SmilePlus,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   collection,
   deleteDoc,
@@ -32,9 +46,40 @@ interface NotificationEngagementProps {
   isFullAdmin: boolean;
   displayName: string;
   studentGradeId?: number | null;
+  isCurrentUserBlocked?: boolean;
+  blockedUids?: Set<string>;
+  onToggleBlockStudent?: (params: {
+    uid: string;
+    studentName: string;
+    gradeId?: number;
+    currentlyBlocked: boolean;
+  }) => Promise<void>;
   onStudentInteract?: () => void;
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
   defaultOpenComments?: boolean;
+}
+
+interface ReplyTarget {
+  id: string;
+  userName: string;
+  text: string;
+}
+
+function renderTextWithMentions(text: string): React.ReactNode {
+  const parts = text.split(/(@[\u0600-\u06FFa-zA-Z0-9_]+(?:\s+[\u0600-\u06FFa-zA-Z0-9_]+)?)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('@') && part.length > 1) {
+      return (
+        <span
+          key={i}
+          className="font-semibold text-[#0B57D0] dark:text-blue-400"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
 }
 
 export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
@@ -45,6 +90,9 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   isFullAdmin,
   displayName,
   studentGradeId,
+  isCurrentUserBlocked = false,
+  blockedUids,
+  onToggleBlockStudent,
   onStudentInteract,
   showToast,
   defaultOpenComments = false,
@@ -54,12 +102,22 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   const [showPicker, setShowPicker] = useState(false);
   const [showReactors, setShowReactors] = useState(false);
   const [showComments, setShowComments] = useState(defaultOpenComments);
+  const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+  const [confirmBlockUid, setConfirmBlockUid] = useState<string | null>(null);
   const [sendingComment, setSendingComment] = useState(false);
   const [savingReaction, setSavingReaction] = useState(false);
-  const pickerRef = useRef<HTMLDivElement | null>(null);
+  const [togglingBlockUid, setTogglingBlockUid] = useState<string | null>(null);
 
-  const canWrite = !isAdmin || isFullAdmin;
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+  const mentionRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const commentsListRef = useRef<HTMLDivElement | null>(null);
+
+  const isViewerOnly = isAdmin && !isFullAdmin;
+  const canWrite = !isViewerOnly && (isFullAdmin || !isCurrentUserBlocked);
 
   useEffect(() => {
     const unsubReactions = onSnapshot(
@@ -76,7 +134,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       query(
         collection(db, 'notifications', notifId, 'comments'),
         orderBy('createdAt', 'asc'),
-        limit(150),
+        limit(200),
       ),
       (snap) => {
         setComments(
@@ -98,15 +156,18 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   }, [notifId]);
 
   useEffect(() => {
-    if (!showPicker) return;
+    if (!showPicker && !showMentionMenu) return;
     const handleOutside = (e: MouseEvent) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+      if (showPicker && pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
         setShowPicker(false);
+      }
+      if (showMentionMenu && mentionRef.current && !mentionRef.current.contains(e.target as Node)) {
+        setShowMentionMenu(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
-  }, [showPicker]);
+  }, [showPicker, showMentionMenu]);
 
   const myReaction = useMemo(
     () => reactions.find((r) => r.uid === user.uid) ?? null,
@@ -138,6 +199,20 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
     });
   }, [reactions]);
 
+  // Build unique mentionable participants from reactors + commenters on this notification
+  const mentionableUsers = useMemo(() => {
+    const map = new Map<string, {uid: string; name: string; role: 'student' | 'admin' | 'viewer'; gradeId?: number}>();
+    for (const r of reactions) {
+      if (r.uid === user.uid) continue;
+      map.set(r.uid, {uid: r.uid, name: r.userName, role: r.role, gradeId: r.gradeId});
+    }
+    for (const c of comments) {
+      if (c.uid === user.uid) continue;
+      map.set(c.uid, {uid: c.uid, name: c.userName, role: c.role, gradeId: c.gradeId});
+    }
+    return Array.from(map.values());
+  }, [reactions, comments, user.uid]);
+
   const safeName = (displayName || user.displayName || (isFullAdmin ? 'إدارة المنصة' : 'طالب'))
     .trim()
     .slice(0, 100);
@@ -150,8 +225,9 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
     kind: 'reaction' | 'comment';
     emoji?: string;
     text?: string;
+    replyToName?: string;
   }) => {
-    if (isAdmin || !user.emailVerified) return;
+    if (isAdmin || !user.emailVerified || isCurrentUserBlocked) return;
     const actRef = doc(collection(db, 'notificationActivity'));
     const payload: Record<string, unknown> = {
       notifId,
@@ -165,6 +241,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
     if (validGradeId !== null) payload.gradeId = validGradeId;
     if (params.emoji) payload.emoji = params.emoji;
     if (params.text) payload.text = params.text.slice(0, 600);
+    if (params.replyToName) payload.replyToName = params.replyToName.slice(0, 100);
     await setDoc(actRef, payload);
 
     const gradeLabel = validGradeId !== null ? ` (${getGradeShort(validGradeId)})` : '';
@@ -178,9 +255,10 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       });
     } else {
       const snippet = (params.text || '').slice(0, 100);
+      const replyInfo = params.replyToName ? ` (رد على ${params.replyToName})` : '';
       triggerPushToAdmin({
         title: `تعليق جديد من ${safeName}`,
-        body: `${safeName}${gradeLabel} علّق على «${shortTitle}»: ${snippet}`,
+        body: `${safeName}${gradeLabel}${replyInfo} علّق على «${shortTitle}»: ${snippet}`,
         url: '/admin?tab=notifications',
         tag: `notif-comment-${actRef.id}`,
       });
@@ -231,9 +309,47 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       }
     } catch (err) {
       console.error('Reaction save error:', err);
-      showToast('تعذر حفظ التفاعل، حاول مرة أخرى.', 'error');
+      showToast('تعذر حفظ التفاعل. قد يكون التفاعل موقوفًا لحسابك.', 'error');
     } finally {
       setSavingReaction(false);
+    }
+  };
+
+  const handleInsertMention = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    const tag = `@${clean} `;
+    setCommentText((prev) => {
+      if (prev.includes(`@${clean}`)) return prev;
+      const needsSpace = prev.length > 0 && !prev.endsWith(' ');
+      return `${prev}${needsSpace ? ' ' : ''}${tag}`.slice(0, 600);
+    });
+    setShowMentionMenu(false);
+    setShowComments(true);
+    window.setTimeout(() => inputRef.current?.focus(), 20);
+  };
+
+  const handleStartReply = (comment: NotificationComment) => {
+    if (!canWrite) return;
+    setReplyTarget({
+      id: comment.id,
+      userName: comment.userName,
+      text: comment.text.slice(0, 140),
+    });
+    setShowComments(true);
+    window.setTimeout(() => inputRef.current?.focus(), 20);
+  };
+
+  const handleScrollToComment = (targetId: string) => {
+    const container = commentsListRef.current;
+    if (!container) return;
+    const el = container.querySelector(`[data-comment-id="${targetId}"]`);
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({behavior: 'smooth', block: 'center'});
+      setHighlightedCommentId(targetId);
+      window.setTimeout(() => {
+        setHighlightedCommentId((curr) => (curr === targetId ? null : curr));
+      }, 1800);
     }
   };
 
@@ -247,6 +363,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
     }
 
     setSendingComment(true);
+    const activeReply = replyTarget;
     try {
       const commentRef = doc(collection(db, 'notifications', notifId, 'comments'));
       const payload: Record<string, unknown> = {
@@ -257,15 +374,32 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
         createdAt: serverTimestamp(),
       };
       if (validGradeId !== null) payload.gradeId = validGradeId;
+      if (activeReply) {
+        payload.replyToId = activeReply.id;
+        payload.replyToName = activeReply.userName.slice(0, 100);
+        payload.replyToText = activeReply.text.slice(0, 140);
+      }
       await setDoc(commentRef, payload);
       setCommentText('');
+      setReplyTarget(null);
+      setShowMentionMenu(false);
       if (!isAdmin) {
         onStudentInteract?.();
-        await logStudentActivity({kind: 'comment', text}).catch(() => {});
+        await logStudentActivity({
+          kind: 'comment',
+          text,
+          replyToName: activeReply?.userName,
+        }).catch(() => {});
       }
+      window.setTimeout(() => {
+        commentsListRef.current?.scrollTo({
+          top: commentsListRef.current.scrollHeight,
+          behavior: 'smooth',
+        });
+      }, 60);
     } catch (err) {
       console.error('Comment save error:', err);
-      showToast('تعذر إرسال التعليق، حاول مرة أخرى.', 'error');
+      showToast('تعذر إرسال التعليق. قد يكون التعليق موقوفًا لحسابك.', 'error');
     } finally {
       setSendingComment(false);
     }
@@ -274,10 +408,27 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   const handleDeleteComment = async (commentId: string) => {
     try {
       await deleteDoc(doc(db, 'notifications', notifId, 'comments', commentId));
+      if (replyTarget?.id === commentId) setReplyTarget(null);
       showToast('تم حذف التعليق', 'info');
     } catch (err) {
       console.error('Delete comment error:', err);
       showToast('تعذر حذف التعليق.', 'error');
+    }
+  };
+
+  const handleBlockAction = async (target: {
+    uid: string;
+    studentName: string;
+    gradeId?: number;
+    currentlyBlocked: boolean;
+  }) => {
+    if (!isFullAdmin || !onToggleBlockStudent || togglingBlockUid) return;
+    setTogglingBlockUid(target.uid);
+    setConfirmBlockUid(null);
+    try {
+      await onToggleBlockStudent(target);
+    } finally {
+      setTogglingBlockUid(null);
     }
   };
 
@@ -286,8 +437,69 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       className="mt-3 pt-3 border-t border-slate-200/70 dark:border-slate-800/80 space-y-2.5"
       onClick={(e) => e.stopPropagation()}
     >
+      {/* Blocked Notice for Student */}
+      {!isAdmin && isCurrentUserBlocked && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+          <Ban className="w-3.5 h-3.5 shrink-0" />
+          <span>تم إيقاف إمكانية التفاعل والتعليق لحسابك مؤقتًا من قِبل الإدارة.</span>
+        </div>
+      )}
+
       {/* Reaction & Action Bar */}
       <div className="flex flex-wrap items-center gap-1.5">
+        {/* Main dynamic reaction button — transforms to show the user's own emoji when active */}
+        {canWrite && (
+          <div className="relative" ref={pickerRef}>
+            <button
+              type="button"
+              disabled={savingReaction}
+              onClick={() => setShowPicker((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                myReaction
+                  ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+              aria-label={myReaction ? `تفاعلك الحالي ${myReaction.emoji}` : 'إضافة تفاعل'}
+              title={myReaction ? 'اضغط لتغيير تفاعلك أو إزالته' : 'إضافة تفاعل'}
+            >
+              {myReaction ? (
+                <>
+                  <span className="text-sm leading-none">{myReaction.emoji}</span>
+                  <span>تفاعلت</span>
+                </>
+              ) : (
+                <>
+                  <SmilePlus className="w-3.5 h-3.5" />
+                  <span>تفاعل</span>
+                </>
+              )}
+            </button>
+
+            {showPicker && (
+              <div className="absolute right-0 bottom-full mb-1.5 z-30 flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 shadow-lg">
+                {NOTIFICATION_REACTION_EMOJIS.map((emoji) => {
+                  const selected = myReaction?.emoji === emoji;
+                  return (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => void handleToggleReaction(emoji)}
+                      className={`h-8 w-8 rounded-lg flex items-center justify-center text-base hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-transform hover:scale-110 ${
+                        selected ? 'bg-blue-50 ring-1 ring-[#0B57D0] dark:bg-blue-950/60 dark:ring-blue-400' : ''
+                      }`}
+                      aria-label={selected ? `إزالة ${emoji}` : `تفاعل ${emoji}`}
+                      title={selected ? 'اضغط مرة أخرى لإزالة التفاعل' : 'تفاعل'}
+                    >
+                      {emoji}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Active emoji summary chips (clicking your own removes it; clicking another switches) */}
         {reactionCounts.map(({emoji, count}) => {
           const active = myReaction?.emoji === emoji;
           return (
@@ -301,7 +513,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                   ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
               } ${canWrite ? 'cursor-pointer' : 'cursor-default opacity-90'}`}
-              title={active ? 'إزالة تفاعلك' : 'تفاعل بهذا الرمز'}
+              title={active ? 'اضغط لإزالة تفاعلك' : 'تفاعل بهذا الرمز'}
             >
               <span className="text-sm leading-none">{emoji}</span>
               <span className="tabular-nums font-mono">{count}</span>
@@ -309,41 +521,25 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
           );
         })}
 
-        {canWrite && (
-          <div className="relative" ref={pickerRef}>
-            <button
-              type="button"
-              disabled={savingReaction}
-              onClick={() => setShowPicker((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-              aria-label="إضافة تفاعل"
-            >
-              <SmilePlus className="w-3.5 h-3.5" />
-              <span>تفاعل</span>
-            </button>
-            {showPicker && (
-              <div className="absolute right-0 bottom-full mb-1.5 z-20 flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 shadow-lg">
-                {NOTIFICATION_REACTION_EMOJIS.map((emoji) => {
-                  const selected = myReaction?.emoji === emoji;
-                  return (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => void handleToggleReaction(emoji)}
-                      className={`h-8 w-8 rounded-lg flex items-center justify-center text-base hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-transform hover:scale-110 ${
-                        selected ? 'bg-blue-50 ring-1 ring-[#0B57D0] dark:bg-blue-950/60 dark:ring-blue-400' : ''
-                      }`}
-                      aria-label={`تفاعل ${emoji}`}
-                    >
-                      {emoji}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+        {/* Total reactors list toggle — visible to ALL students and admins */}
+        {reactions.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowReactors((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+              showReactors
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>المتفاعلون</span>
+            <span className="tabular-nums font-mono font-bold">({reactions.length})</span>
+            {showReactors ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
         )}
 
+        {/* Comments toggle button with arrow icon next to label */}
         <button
           type="button"
           onClick={() => setShowComments((prev) => !prev)}
@@ -355,78 +551,140 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
         >
           <MessageSquare className="w-3.5 h-3.5" />
           <span>التعليقات</span>
-          {comments.length > 0 && (
-            <span className="tabular-nums font-mono font-bold">({comments.length})</span>
-          )}
+          <span className="tabular-nums font-mono font-bold">({comments.length})</span>
+          {showComments ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
-
-        {isAdmin && reactions.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setShowReactors((prev) => !prev)}
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
-              showReactors
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>المتفاعلون ({reactions.length})</span>
-          </button>
-        )}
       </div>
 
-      {/* Admin-only Reactor Details List */}
-      {isAdmin && showReactors && sortedReactors.length > 0 && (
+      {/* Reactor Breakdown List — visible to ALL students and admins */}
+      {showReactors && sortedReactors.length > 0 && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 space-y-2">
           <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-            تفاصيل المتفاعلين مع هذا الإشعار ({sortedReactors.length})
+            قائمة المتفاعلين ({sortedReactors.length})
           </div>
-          <div className="flex flex-wrap gap-2">
-            {sortedReactors.map((r) => (
-              <div
-                key={r.uid}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
-              >
-                <span className="text-sm leading-none">{r.emoji}</span>
-                <span className="font-semibold text-slate-900 dark:text-white">{r.userName}</span>
-                {r.role === 'admin' ? (
-                  <span className="rounded bg-blue-50 dark:bg-blue-950/50 px-1.5 py-0.5 text-[10px] font-bold text-[#0B57D0] dark:text-blue-300">
-                    الإدارة
+          <div className="max-h-48 overflow-y-auto flex flex-wrap gap-2 pl-1">
+            {sortedReactors.map((r) => {
+              const isBlocked = Boolean(blockedUids?.has(r.uid));
+              const isConfirming = confirmBlockUid === `r_${r.uid}`;
+              return (
+                <div
+                  key={r.uid}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
+                    isBlocked
+                      ? 'border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30'
+                      : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                  }`}
+                >
+                  <span className="text-sm leading-none">{r.emoji}</span>
+                  <span className="font-semibold text-slate-900 dark:text-white">{r.userName}</span>
+                  {r.role === 'admin' ? (
+                    <span className="rounded bg-blue-50 dark:bg-blue-950/50 px-1.5 py-0.5 text-[10px] font-bold text-[#0B57D0] dark:text-blue-300">
+                      الإدارة
+                    </span>
+                  ) : r.gradeId ? (
+                    <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                      {getGradeShort(r.gradeId)}
+                    </span>
+                  ) : null}
+                  {isBlocked && (
+                    <span className="rounded bg-red-100 dark:bg-red-900/50 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:text-red-300">
+                      محجوب
+                    </span>
+                  )}
+                  <span className="text-[10px] text-slate-400 tabular-nums">
+                    {formatArabicDate(r.updatedAt || r.createdAt)}
                   </span>
-                ) : r.gradeId ? (
-                  <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
-                    {getGradeShort(r.gradeId)}
-                  </span>
-                ) : null}
-                <span className="text-[10px] text-slate-400 tabular-nums">
-                  {formatArabicDate(r.updatedAt || r.createdAt)}
-                </span>
-              </div>
-            ))}
+                  {isFullAdmin && r.role === 'student' && onToggleBlockStudent && (
+                    isConfirming ? (
+                      <span className="inline-flex items-center gap-1 mr-1">
+                        <button
+                          type="button"
+                          disabled={togglingBlockUid === r.uid}
+                          onClick={() =>
+                            void handleBlockAction({
+                              uid: r.uid,
+                              studentName: r.userName,
+                              gradeId: r.gradeId,
+                              currentlyBlocked: isBlocked,
+                            })
+                          }
+                          className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white cursor-pointer"
+                        >
+                          تأكيد
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBlockUid(null)}
+                          className="rounded border border-slate-300 dark:border-slate-700 px-1 py-0.5 text-[10px] cursor-pointer"
+                        >
+                          لا
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={togglingBlockUid === r.uid}
+                        onClick={() => {
+                          if (isBlocked) {
+                            void handleBlockAction({
+                              uid: r.uid,
+                              studentName: r.userName,
+                              gradeId: r.gradeId,
+                              currentlyBlocked: true,
+                            });
+                          } else {
+                            setConfirmBlockUid(`r_${r.uid}`);
+                          }
+                        }}
+                        className={`p-1 rounded cursor-pointer ${
+                          isBlocked
+                            ? 'text-emerald-700 hover:bg-emerald-100 dark:text-emerald-400 dark:hover:bg-emerald-950/50'
+                            : 'text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:text-red-400 dark:hover:bg-red-950/40'
+                        }`}
+                        title={isBlocked ? 'إلغاء حجب الطالب' : 'حجب الطالب من التفاعل والتعليق'}
+                        aria-label={isBlocked ? 'إلغاء حجب الطالب' : 'حجب الطالب'}
+                      >
+                        {isBlocked ? <ShieldCheck className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+                      </button>
+                    )
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Comments Thread */}
+      {/* Scrollable Comments Thread */}
       {showComments && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-3">
           {comments.length === 0 ? (
-            <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-2">
-              لا توجد تعليقات حتى الآن.
+            <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-3">
+              لا توجد تعليقات حتى الآن. كن أول من يعلّق!
             </p>
           ) : (
-            <div className="space-y-2 max-h-72 overflow-y-auto pl-1">
+            <div
+              ref={commentsListRef}
+              className="space-y-2 max-h-80 overflow-y-auto pl-1 scroll-smooth"
+            >
               {comments.map((c) => {
                 const canDelete = c.uid === user.uid || isFullAdmin;
                 const isAdminComment = c.role === 'admin';
+                const isAuthorBlocked = Boolean(blockedUids?.has(c.uid));
+                const isConfirmingBlock = confirmBlockUid === `c_${c.id}`;
+                const isHighlighted = highlightedCommentId === c.id;
                 return (
                   <div
                     key={c.id}
-                    className={`rounded-lg border p-2.5 text-xs space-y-1 ${
-                      isAdminComment
-                        ? 'border-blue-200 bg-blue-50/60 dark:border-blue-900/60 dark:bg-blue-950/30'
-                        : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                    data-comment-id={c.id}
+                    className={`rounded-lg border p-2.5 text-xs space-y-1.5 transition-all ${
+                      isHighlighted
+                        ? 'ring-2 ring-[#0B57D0] border-[#0B57D0] bg-blue-50/90 dark:bg-blue-950/50'
+                        : isAdminComment
+                          ? 'border-blue-200 bg-blue-50/60 dark:border-blue-900/60 dark:bg-blue-950/30'
+                          : isAuthorBlocked
+                            ? 'border-red-200 bg-red-50/50 dark:border-red-900/60 dark:bg-red-950/20'
+                            : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -440,55 +698,241 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                             إدارة المنصة
                           </span>
                         )}
-                        {isAdmin && !isAdminComment && c.gradeId && (
+                        {!isAdminComment && c.gradeId && (
                           <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
                             {getGradeShort(c.gradeId)}
+                          </span>
+                        )}
+                        {isAdmin && isAuthorBlocked && (
+                          <span className="rounded bg-red-100 dark:bg-red-900/50 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:text-red-300">
+                            محجوب
                           </span>
                         )}
                         <span className="text-[10px] text-slate-400 tabular-nums">
                           {formatArabicDate(c.createdAt)}
                         </span>
                       </div>
-                      {canDelete && (
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {isFullAdmin && c.role === 'student' && onToggleBlockStudent && (
+                          isConfirmingBlock ? (
+                            <span className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={togglingBlockUid === c.uid}
+                                onClick={() =>
+                                  void handleBlockAction({
+                                    uid: c.uid,
+                                    studentName: c.userName,
+                                    gradeId: c.gradeId,
+                                    currentlyBlocked: isAuthorBlocked,
+                                  })
+                                }
+                                className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white cursor-pointer"
+                              >
+                                تأكيد الحجب
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmBlockUid(null)}
+                                className="rounded border border-slate-300 dark:border-slate-700 px-1 py-0.5 text-[10px] cursor-pointer"
+                              >
+                                إلغاء
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={togglingBlockUid === c.uid}
+                              onClick={() => {
+                                if (isAuthorBlocked) {
+                                  void handleBlockAction({
+                                    uid: c.uid,
+                                    studentName: c.userName,
+                                    gradeId: c.gradeId,
+                                    currentlyBlocked: true,
+                                  });
+                                } else {
+                                  setConfirmBlockUid(`c_${c.id}`);
+                                }
+                              }}
+                              className={`p-1 rounded cursor-pointer ${
+                                isAuthorBlocked
+                                  ? 'text-emerald-700 hover:bg-emerald-100 dark:text-emerald-400 dark:hover:bg-emerald-950/50'
+                                  : 'text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:text-red-400 dark:hover:bg-red-950/40'
+                              }`}
+                              title={isAuthorBlocked ? 'إلغاء حجب الطالب' : 'حجب الطالب من التفاعل والتعليق'}
+                              aria-label={isAuthorBlocked ? 'إلغاء حجب الطالب' : 'حجب الطالب'}
+                            >
+                              {isAuthorBlocked ? (
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                              ) : (
+                                <Ban className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteComment(c.id)}
+                            className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
+                            aria-label="حذف التعليق"
+                            title="حذف التعليق"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Quoted Reply Target (clickable to jump to parent comment) */}
+                    {c.replyToName && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (c.replyToId) handleScrollToComment(c.replyToId);
+                        }}
+                        className="w-full text-right rounded-md border-r-2 border-[#0B57D0] bg-slate-100/90 dark:bg-slate-800/80 px-2.5 py-1.5 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                      >
+                        <span className="font-bold text-[#0B57D0] dark:text-blue-400">
+                          رد على {c.replyToName}
+                        </span>
+                        {c.replyToText && (
+                          <span className="block truncate opacity-80">{c.replyToText}</span>
+                        )}
+                      </button>
+                    )}
+
+                    <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+                      {renderTextWithMentions(c.text)}
+                    </p>
+
+                    {/* Reply & Mention Actions on each comment */}
+                    {canWrite && (
+                      <div className="flex items-center gap-3 pt-0.5">
                         <button
                           type="button"
-                          onClick={() => void handleDeleteComment(c.id)}
-                          className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer shrink-0"
-                          aria-label="حذف التعليق"
-                          title="حذف التعليق"
+                          onClick={() => handleStartReply(c)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-[#0B57D0] dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <CornerUpLeft className="w-3 h-3" />
+                          <span>رد</span>
                         </button>
-                      )}
-                    </div>
-                    <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
-                      {c.text}
-                    </p>
+                        {c.uid !== user.uid && (
+                          <button
+                            type="button"
+                            onClick={() => handleInsertMention(c.userName)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-[#0B57D0] dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
+                          >
+                            <AtSign className="w-3 h-3" />
+                            <span>إشارة</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           )}
 
+          {/* Composer */}
           {canWrite && (
-            <form onSubmit={(e) => void handleAddComment(e)} className="flex items-center gap-2">
-              <input
-                type="text"
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                maxLength={600}
-                placeholder={isFullAdmin ? 'اكتب رد الإدارة على الإشعار...' : 'اكتب تعليقًا أو استفسارًا...'}
-                className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30"
-              />
-              <button
-                type="submit"
-                disabled={sendingComment || !commentText.trim()}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#0B57D0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{sendingComment ? '...' : 'إرسال'}</span>
-              </button>
-            </form>
+            <div className="space-y-2">
+              {replyTarget && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/80 dark:border-blue-900/60 dark:bg-blue-950/40 px-2.5 py-1.5 text-[11px]">
+                  <div className="min-w-0">
+                    <span className="font-bold text-[#0B57D0] dark:text-blue-300">
+                      جاري الرد على {replyTarget.userName}:{' '}
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-300 truncate">
+                      {replyTarget.text}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyTarget(null)}
+                    className="p-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+                    aria-label="إلغاء الرد"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleAddComment(e)} className="flex items-center gap-1.5">
+                {mentionableUsers.length > 0 && (
+                  <div className="relative" ref={mentionRef}>
+                    <button
+                      type="button"
+                      onClick={() => setShowMentionMenu((prev) => !prev)}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                      title="الإشارة إلى زميل (@)"
+                      aria-label="الإشارة إلى زميل"
+                    >
+                      <AtSign className="w-3.5 h-3.5" />
+                    </button>
+                    {showMentionMenu && (
+                      <div className="absolute right-0 bottom-full mb-1.5 z-30 w-52 max-h-48 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 shadow-lg">
+                        <div className="px-2 py-1 text-[10px] font-bold text-slate-400">
+                          إشارة إلى أحد المشاركين
+                        </div>
+                        {mentionableUsers.map((m) => (
+                          <button
+                            key={m.uid}
+                            type="button"
+                            onClick={() => handleInsertMention(m.name)}
+                            className="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-right text-xs text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <span className="truncate font-medium">{m.name}</span>
+                            {m.role === 'admin' ? (
+                              <span className="text-[10px] text-[#0B57D0] dark:text-blue-400 shrink-0">
+                                الإدارة
+                              </span>
+                            ) : m.gradeId ? (
+                              <span className="text-[10px] text-slate-400 shrink-0">
+                                {getGradeShort(m.gradeId)}
+                              </span>
+                            ) : null}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <input
+                  ref={inputRef}
+                  type="text"
+                  value={commentText}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCommentText(val);
+                    if (val.endsWith('@') && mentionableUsers.length > 0) {
+                      setShowMentionMenu(true);
+                    }
+                  }}
+                  maxLength={600}
+                  placeholder={
+                    replyTarget
+                      ? `اكتب ردك على ${replyTarget.userName}...`
+                      : isFullAdmin
+                        ? 'اكتب رد الإدارة على الإشعار...'
+                        : 'اكتب تعليقًا أو استخدم @ للإشارة لزميل...'
+                  }
+                  className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30"
+                />
+                <button
+                  type="submit"
+                  disabled={sendingComment || !commentText.trim()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0B57D0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{sendingComment ? '...' : 'إرسال'}</span>
+                </button>
+              </form>
+            </div>
           )}
         </div>
       )}

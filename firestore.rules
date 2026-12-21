@@ -295,20 +295,27 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isNotNotificationBlocked(uid) {
+      return !exists(/databases/$(database)/documents/notificationBlocks/$(uid));
+    }
+
     function isValidNotificationComment(data) {
       return data.keys().hasAll(['uid', 'userName', 'role', 'text', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'userName', 'role', 'gradeId', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'userName', 'role', 'gradeId', 'text', 'replyToId', 'replyToName', 'replyToText', 'createdAt']) &&
         isValidId(data.uid) &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
         data.role in ['student', 'admin', 'viewer'] &&
         (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 600 &&
+        (!('replyToId' in data) || isValidId(data.replyToId)) &&
+        (!('replyToName' in data) || isOptString(data.replyToName, 100)) &&
+        (!('replyToText' in data) || isOptString(data.replyToText, 140)) &&
         data.createdAt is timestamp;
     }
 
     function isValidNotificationActivity(data) {
       return data.keys().hasAll(['notifId', 'notifTitle', 'uid', 'userName', 'role', 'kind', 'createdAt']) &&
-        data.keys().hasOnly(['notifId', 'notifTitle', 'uid', 'userName', 'role', 'gradeId', 'kind', 'emoji', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['notifId', 'notifTitle', 'uid', 'userName', 'role', 'gradeId', 'kind', 'emoji', 'text', 'replyToName', 'createdAt']) &&
         isValidId(data.notifId) &&
         isOptString(data.notifTitle, 140) &&
         isValidId(data.uid) &&
@@ -318,6 +325,26 @@ service cloud.firestore {
         data.kind in ['reaction', 'comment'] &&
         (!('emoji' in data) || isValidNotificationEmoji(data.emoji)) &&
         (!('text' in data) || isOptString(data.text, 600)) &&
+        (!('replyToName' in data) || isOptString(data.replyToName, 100)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotificationHidden(data) {
+      return data.keys().hasAll(['uid', 'notifId', 'hiddenAt']) &&
+        data.keys().hasOnly(['uid', 'notifId', 'hiddenAt']) &&
+        isValidId(data.uid) &&
+        isValidId(data.notifId) &&
+        data.hiddenAt is timestamp;
+    }
+
+    function isValidNotificationBlock(data) {
+      return data.keys().hasAll(['uid', 'studentName', 'blockedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'studentName', 'gradeId', 'reason', 'blockedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+        (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
+        (!('reason' in data) || isOptString(data.reason, 240)) &&
+        isValidId(data.blockedBy) &&
         data.createdAt is timestamp;
     }
 
@@ -584,9 +611,12 @@ service cloud.firestore {
         allow get, list: if isSignedIn() && isValidId(notifId) && isValidId(userId) && canReadParentNotification(notifId);
         allow create: if isVerifiedUser() && isValidId(notifId) && isValidId(userId) && isOwner(userId) && canReadParentNotification(notifId) && isValidNotificationReaction(incoming()) && incoming().uid == userId && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
           (isFullAdmin() && incoming().role == 'admin') ||
-          (!isViewerOrAdmin() && incoming().role == 'student')
+          (!isViewerOrAdmin() && incoming().role == 'student' && isNotNotificationBlocked(request.auth.uid))
         );
-        allow update: if isVerifiedUser() && isValidId(notifId) && isValidId(userId) && isOwner(userId) && canReadParentNotification(notifId) && isValidNotificationReaction(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['emoji', 'userName', 'gradeId', 'updatedAt']);
+        allow update: if isVerifiedUser() && isValidId(notifId) && isValidId(userId) && isOwner(userId) && canReadParentNotification(notifId) && isValidNotificationReaction(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['emoji', 'userName', 'gradeId', 'updatedAt']) && (
+          isFullAdmin() ||
+          (!isViewerOrAdmin() && isNotNotificationBlocked(request.auth.uid))
+        );
         allow delete: if isSignedIn() && isValidId(notifId) && isValidId(userId) && (isOwner(userId) || isFullAdmin());
       }
 
@@ -594,7 +624,7 @@ service cloud.firestore {
         allow get, list: if isSignedIn() && isValidId(notifId) && isValidId(commentId) && canReadParentNotification(notifId);
         allow create: if isVerifiedUser() && isValidId(notifId) && isValidId(commentId) && canReadParentNotification(notifId) && isValidNotificationComment(incoming()) && incoming().uid == request.auth.uid && incoming().createdAt == request.time && (
           (isFullAdmin() && incoming().role == 'admin') ||
-          (!isViewerOrAdmin() && incoming().role == 'student')
+          (!isViewerOrAdmin() && incoming().role == 'student' && isNotNotificationBlocked(request.auth.uid))
         );
         allow delete: if isSignedIn() && isValidId(notifId) && isValidId(commentId) && (resource.data.uid == request.auth.uid || isFullAdmin());
       }
@@ -603,7 +633,7 @@ service cloud.firestore {
     match /notificationActivity/{activityId} {
       allow get: if isViewerOrAdmin() && isValidId(activityId);
       allow list: if isViewerOrAdmin();
-      allow create: if isVerifiedUser() && !isViewerOrAdmin() && isValidId(activityId) && isValidNotificationActivity(incoming()) && incoming().uid == request.auth.uid && incoming().role == 'student' && incoming().createdAt == request.time && canReadParentNotification(incoming().notifId);
+      allow create: if isVerifiedUser() && !isViewerOrAdmin() && isValidId(activityId) && isValidNotificationActivity(incoming()) && incoming().uid == request.auth.uid && incoming().role == 'student' && incoming().createdAt == request.time && canReadParentNotification(incoming().notifId) && isNotNotificationBlocked(request.auth.uid);
       allow delete: if isFullAdmin() && isValidId(activityId);
     }
 
@@ -612,6 +642,24 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isViewerOrAdmin());
       allow create: if isVerifiedUser() && isValidId(readId) && isValidNotificationRead(incoming()) && incoming().uid == request.auth.uid && incoming().readAt == request.time;
       allow delete: if isFullAdmin() && isValidId(readId);
+    }
+
+    match /notificationHidden/{hiddenId} {
+      allow get: if isSignedIn() && isValidId(hiddenId) && (
+        isViewerOrAdmin() ||
+        (resource == null && hiddenId.matches('^' + request.auth.uid + '_.*')) ||
+        (resource != null && resource.data.uid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isViewerOrAdmin());
+      allow create: if isVerifiedUser() && !isViewerOrAdmin() && isValidId(hiddenId) && isValidNotificationHidden(incoming()) && incoming().uid == request.auth.uid && incoming().hiddenAt == request.time;
+      allow delete: if isSignedIn() && isValidId(hiddenId) && (resource.data.uid == request.auth.uid || isFullAdmin());
+    }
+
+    match /notificationBlocks/{studentUid} {
+      allow get: if isSignedIn() && isValidId(studentUid) && (isOwner(studentUid) || isViewerOrAdmin());
+      allow list: if isViewerOrAdmin();
+      allow create: if isFullAdmin() && isValidId(studentUid) && isValidNotificationBlock(incoming()) && incoming().uid == studentUid && incoming().blockedBy == request.auth.uid && incoming().createdAt == request.time;
+      allow delete: if isFullAdmin() && isValidId(studentUid);
     }
 
     match /settings/{settingId} {

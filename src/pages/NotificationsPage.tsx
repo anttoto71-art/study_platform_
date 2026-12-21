@@ -1,19 +1,45 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {Bell, CheckCheck} from 'lucide-react';
-import {collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
+import {Bell, CheckCheck, Trash2} from 'lucide-react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import type {NotificationItem} from '../types';
+import {isSupportedGrade, type NotificationItem} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {subscribeToUserNotifications} from '../utils/notificationQueries';
 import {NotificationEngagement} from '../components/NotificationEngagement';
 
 export const NotificationsPage: React.FC = () => {
-  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, unreadCount, refreshUnreadCount, loginWithGoogle, showToast} = useApp();
+  const {
+    user,
+    authReady,
+    profileReady,
+    profile,
+    isAdmin,
+    isFullAdmin,
+    unreadCount,
+    refreshUnreadCount,
+    loginWithGoogle,
+    showToast,
+  } = useApp();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
+  const [isCurrentUserBlocked, setIsCurrentUserBlocked] = useState(false);
+  const [blockedUids, setBlockedUids] = useState<Set<string>>(new Set());
+  const [confirmDeleteNotifId, setConfirmDeleteNotifId] = useState<string | null>(null);
+  const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useSEO({
@@ -30,6 +56,9 @@ export const NotificationsPage: React.FC = () => {
     if (!userUid) {
       setItems([]);
       setReadIds(new Set());
+      setHiddenIds(new Set());
+      setIsCurrentUserBlocked(false);
+      setBlockedUids(new Set());
       setLoading(false);
       return;
     }
@@ -55,10 +84,24 @@ export const NotificationsPage: React.FC = () => {
 
     if (isAdmin) {
       setReadIds(new Set());
+      setHiddenIds(new Set());
+      setIsCurrentUserBlocked(false);
+      const unsubBlocks = onSnapshot(
+        query(collection(db, 'notificationBlocks'), limit(200)),
+        (snap) => {
+          setBlockedUids(new Set(snap.docs.map((d) => d.id)));
+        },
+        (err) => {
+          console.error('NotificationsPage blocks error:', err);
+        },
+      );
       return () => {
         unsubNotifs();
+        unsubBlocks();
       };
     }
+
+    setBlockedUids(new Set());
 
     const unsubReads = onSnapshot(
       query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(300)),
@@ -70,11 +113,38 @@ export const NotificationsPage: React.FC = () => {
       },
     );
 
+    const unsubHidden = onSnapshot(
+      query(collection(db, 'notificationHidden'), where('uid', '==', userUid), limit(300)),
+      (hiddenSnap) => {
+        setHiddenIds(new Set(hiddenSnap.docs.map((d) => String(d.data().notifId))));
+      },
+      (err) => {
+        console.error('NotificationsPage hidden error:', err);
+      },
+    );
+
+    const unsubMyBlock = onSnapshot(
+      doc(db, 'notificationBlocks', userUid),
+      (snap) => {
+        setIsCurrentUserBlocked(snap.exists());
+      },
+      () => {
+        setIsCurrentUserBlocked(false);
+      },
+    );
+
     return () => {
       unsubNotifs();
       unsubReads();
+      unsubHidden();
+      unsubMyBlock();
     };
   }, [authReady, profileReady, userUid, studentGradeId, isAdmin]);
+
+  const visibleItems = useMemo(
+    () => (isAdmin ? items : items.filter((n) => !hiddenIds.has(n.id))),
+    [items, hiddenIds, isAdmin],
+  );
 
   const markRead = async (notifId: string) => {
     if (isAdmin || !user?.emailVerified || readIds.has(notifId)) return;
@@ -93,13 +163,84 @@ export const NotificationsPage: React.FC = () => {
 
   const markAllRead = async () => {
     if (isAdmin || !user?.emailVerified) return;
-    const unread = items.filter((n) => !readIds.has(n.id));
+    const unread = visibleItems.filter((n) => !readIds.has(n.id));
     if (unread.length === 0) return;
     for (const n of unread) {
       await markRead(n.id);
     }
     showToast('تم تحديد جميع الإشعارات كمقروءة', 'success');
   };
+
+  // Student hides/deletes ONLY from their own view; Admin deletes for everyone
+  const handleDeleteNotification = async (notifId: string) => {
+    if (!user || deletingNotifId) return;
+    if (!isAdmin && !user.emailVerified) {
+      showToast('يجب توثيق البريد الإلكتروني أولًا.', 'error');
+      return;
+    }
+
+    setDeletingNotifId(notifId);
+    setConfirmDeleteNotifId(null);
+
+    try {
+      if (isFullAdmin) {
+        await deleteDoc(doc(db, 'notifications', notifId));
+        showToast('تم حذف الإشعار عن الجميع بنجاح', 'success');
+      } else if (!isAdmin) {
+        await setDoc(doc(db, 'notificationHidden', makeSafeId(`${user.uid}_${notifId}`)), {
+          uid: user.uid,
+          notifId,
+          hiddenAt: serverTimestamp(),
+        });
+        setHiddenIds((prev) => new Set(prev).add(notifId));
+        if (!readIds.has(notifId)) {
+          void markRead(notifId);
+        } else {
+          void refreshUnreadCount();
+        }
+        showToast('تم حذف الإشعار من عندك فقط', 'info');
+      }
+    } catch (err) {
+      console.error('Delete notification error:', err);
+      showToast('تعذر حذف الإشعار، حاول مرة أخرى.', 'error');
+    } finally {
+      setDeletingNotifId(null);
+    }
+  };
+
+  const handleToggleBlockStudent = useCallback(
+    async (params: {
+      uid: string;
+      studentName: string;
+      gradeId?: number;
+      currentlyBlocked: boolean;
+    }) => {
+      if (!user || !isFullAdmin) return;
+      try {
+        if (params.currentlyBlocked) {
+          await deleteDoc(doc(db, 'notificationBlocks', params.uid));
+          showToast(`تم إلغاء حجب ${params.studentName} بنجاح`, 'success');
+        } else {
+          const payload: Record<string, unknown> = {
+            uid: params.uid,
+            studentName: (params.studentName || 'طالب').trim().slice(0, 100),
+            reason: 'حجب من التفاعل والتعليق على الإشعارات',
+            blockedBy: user.uid,
+            createdAt: serverTimestamp(),
+          };
+          if (typeof params.gradeId === 'number' && isSupportedGrade(params.gradeId)) {
+            payload.gradeId = params.gradeId;
+          }
+          await setDoc(doc(db, 'notificationBlocks', params.uid), payload);
+          showToast(`تم حجب ${params.studentName} من التفاعل والتعليق`, 'success');
+        }
+      } catch (err) {
+        console.error('Toggle block student error:', err);
+        showToast('تعذر تحديث حالة الحجب، حاول مرة أخرى.', 'error');
+      }
+    },
+    [user, isFullAdmin, showToast],
+  );
 
   if (!authReady) {
     return (
@@ -122,6 +263,8 @@ export const NotificationsPage: React.FC = () => {
     );
   }
 
+  const canDeleteNotif = !isAdmin || isFullAdmin;
+
   return (
     <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -136,8 +279,8 @@ export const NotificationsPage: React.FC = () => {
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
             {isAdmin
-              ? 'سجل الإشعارات والتنويهات الصادرة على المنصة.'
-              : 'جميع إشعاراتك محفوظة هنا بشكل دائم منذ إنشاء حسابك.'}
+              ? 'سجل الإشعارات والتنويهات الصادرة على المنصة مع كامل صلاحيات الإدارة والحجب والحذف للجميع.'
+              : 'جميع إشعاراتك محفوظة هنا، ويمكنك التفاعل والتعليق والرد وحذف أي إشعار من عندك فقط.'}
           </p>
         </div>
         {!isAdmin && unreadCount > 0 && (
@@ -153,15 +296,16 @@ export const NotificationsPage: React.FC = () => {
 
       {loading ? (
         <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
-      ) : items.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-2">
           <Bell className="w-8 h-8 text-slate-400 mx-auto" />
           <h2 className="text-base font-bold text-slate-900 dark:text-white">لا توجد إشعارات حاليًا</h2>
         </div>
       ) : (
         <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          {items.map((n) => {
+          {visibleItems.map((n) => {
             const isUnreadStudent = !isAdmin && !readIds.has(n.id);
+            const isConfirmingDelete = confirmDeleteNotifId === n.id;
             return (
               <div
                 key={n.id}
@@ -174,8 +318,8 @@ export const NotificationsPage: React.FC = () => {
                       : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30'
                 }`}
               >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                       {isUnreadStudent && (
                         <span className="inline-flex items-center gap-1 font-bold text-[#0B57D0] dark:text-blue-400">
@@ -206,15 +350,55 @@ export const NotificationsPage: React.FC = () => {
                       {n.body}
                     </p>
                   </div>
-                  {n.link && (
-                    <Link
-                      to={n.link}
-                      onClick={(e) => e.stopPropagation()}
-                      className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
-                    >
-                      عرض التفاصيل
-                    </Link>
-                  )}
+
+                  <div
+                    className="flex items-center gap-2 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {n.link && (
+                      <Link
+                        to={n.link}
+                        className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
+                      >
+                        عرض التفاصيل
+                      </Link>
+                    )}
+
+                    {canDeleteNotif && (
+                      isConfirmingDelete ? (
+                        <span className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={deletingNotifId === n.id}
+                            onClick={() => void handleDeleteNotification(n.id)}
+                            className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                          >
+                            {isFullAdmin ? 'حذف للجميع' : 'حذف من عندي'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteNotifId(null)}
+                            className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteNotifId(n.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-500 hover:text-red-600 hover:border-red-200 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:border-red-900 dark:hover:bg-red-950/30 cursor-pointer transition-colors"
+                          title={isFullAdmin ? 'حذف الإشعار عن جميع الطلاب' : 'حذف الإشعار من عندي فقط'}
+                          aria-label={isFullAdmin ? 'حذف الإشعار عن الجميع' : 'حذف الإشعار من عندي'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">
+                            {isFullAdmin ? 'حذف للجميع' : 'حذف'}
+                          </span>
+                        </button>
+                      )
+                    )}
+                  </div>
                 </div>
 
                 <NotificationEngagement
@@ -229,6 +413,9 @@ export const NotificationsPage: React.FC = () => {
                       : profile?.displayName || user.displayName || 'طالب'
                   }
                   studentGradeId={!isAdmin ? profile?.gradeId : null}
+                  isCurrentUserBlocked={!isAdmin && isCurrentUserBlocked}
+                  blockedUids={isAdmin ? blockedUids : undefined}
+                  onToggleBlockStudent={isFullAdmin ? handleToggleBlockStudent : undefined}
                   onStudentInteract={isAdmin ? undefined : () => void markRead(n.id)}
                   showToast={showToast}
                 />

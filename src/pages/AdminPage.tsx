@@ -3,6 +3,7 @@ import {Link, useSearchParams} from 'react-router-dom';
 import {
   Activity,
   AlertCircle,
+  Ban,
   Bell,
   BookMarked,
   BookOpen,
@@ -19,6 +20,7 @@ import {
   Send,
   Settings,
   Shield,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Users,
@@ -62,6 +64,7 @@ import {
   type ExamAttempt,
   type LibraryItem,
   type NotificationActivityItem,
+  type NotificationBlock,
   type NotificationItem,
   type PlatformSettings,
   type PresenceDoc,
@@ -150,6 +153,7 @@ export const AdminPage: React.FC = () => {
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notifActivity, setNotifActivity] = useState<NotificationActivityItem[]>([]);
+  const [notifBlocks, setNotifBlocks] = useState<NotificationBlock[]>([]);
   const [alerts, setAlerts] = useState<SystemAlert[]>([]);
   const [aiLogs, setAiLogs] = useState<AiUsageLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAudit[]>([]);
@@ -179,6 +183,9 @@ export const AdminPage: React.FC = () => {
   const [notifLink, setNotifLink] = useState('/notifications');
   const [sendingNotif, setSendingNotif] = useState(false);
   const [confirmDeleteNotifId, setConfirmDeleteNotifId] = useState<string | null>(null);
+  const [blockStudentUid, setBlockStudentUid] = useState('');
+  const [blockReason, setBlockReason] = useState('');
+  const [savingBlock, setSavingBlock] = useState(false);
 
   // Alerts creation
   const [alertTitle, setAlertTitle] = useState('');
@@ -236,6 +243,7 @@ export const AdminPage: React.FC = () => {
       setLibraryItems([]);
       setNotifications([]);
       setNotifActivity([]);
+      setNotifBlocks([]);
       setAlerts([]);
       setAiLogs([]);
       setAuditLogs([]);
@@ -307,6 +315,13 @@ export const AdminPage: React.FC = () => {
           );
         },
         (err) => console.error('Admin live notificationActivity error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'notificationBlocks'), limit(200)),
+        (snap) => {
+          setNotifBlocks(snap.docs.map((d) => d.data() as NotificationBlock));
+        },
+        (err) => console.error('Admin live notificationBlocks error:', err),
       ),
       onSnapshot(
         query(collection(db, 'alerts'), limit(100)),
@@ -1431,7 +1446,11 @@ export const AdminPage: React.FC = () => {
                             </span>
                           )}
                           <span className="text-slate-500">
-                            {act.kind === 'reaction' ? 'تفاعل مع' : 'علّق على'}
+                            {act.kind === 'reaction'
+                              ? 'تفاعل مع'
+                              : act.replyToName
+                                ? `ردّ على ${act.replyToName} في`
+                                : 'علّق على'}
                           </span>
                           <span className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-xs">
                             «{act.notifTitle}»
@@ -1465,6 +1484,121 @@ export const AdminPage: React.FC = () => {
                           title="حذف من السجل"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Blocked students management (reactions & comments moderation) */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800">
+                <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                  <Ban className="w-4 h-4 text-red-600 dark:text-red-400" />
+                  <span>الطلاب المحجوبون من التفاعل والتعليق ({notifBlocks.length})</span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  الطالب المحجوب لا يستطيع التفاعل أو التعليق أو الرد على الإشعارات حتى تقوم بإلغاء الحجب.
+                </p>
+              </div>
+
+              {isFullAdmin && (
+                <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-col sm:flex-row gap-2">
+                  <select
+                    value={blockStudentUid}
+                    onChange={(e) => setBlockStudentUid(e.target.value)}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white sm:w-64"
+                  >
+                    <option value="">اختر طالبًا لحجبه...</option>
+                    {students
+                      .filter((s) => !notifBlocks.some((b) => b.uid === s.uid))
+                      .map((s) => (
+                        <option key={s.uid} value={s.uid}>
+                          {s.displayName} ({getGradeShort(s.gradeId)})
+                        </option>
+                      ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={blockReason}
+                    onChange={(e) => setBlockReason(e.target.value)}
+                    maxLength={240}
+                    placeholder="سبب الحجب (اختياري)..."
+                    className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={!blockStudentUid || savingBlock}
+                    onClick={() => {
+                      const target = students.find((s) => s.uid === blockStudentUid);
+                      if (!target || !user) return;
+                      setSavingBlock(true);
+                      void setDoc(doc(db, 'notificationBlocks', target.uid), {
+                        uid: target.uid,
+                        studentName: target.displayName.slice(0, 100),
+                        gradeId: target.gradeId,
+                        ...(blockReason.trim() ? {reason: blockReason.trim().slice(0, 240)} : {}),
+                        blockedBy: user.uid,
+                        createdAt: serverTimestamp(),
+                      })
+                        .then(() => {
+                          showToast(`تم حجب ${target.displayName} بنجاح`, 'success');
+                          void recordAudit('BLOCK_STUDENT_NOTIF', 'notificationBlocks', target.uid, `حجب ${target.displayName} من التفاعل والتعليق`);
+                          setBlockStudentUid('');
+                          setBlockReason('');
+                        })
+                        .catch(() => showToast('تعذر حجب الطالب، حاول مرة أخرى.', 'error'))
+                        .finally(() => setSavingBlock(false));
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>{savingBlock ? 'جاري الحجب...' : 'حجب الطالب'}</span>
+                  </button>
+                </div>
+              )}
+
+              {notifBlocks.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  لا يوجد طلاب محجوبون حاليًا.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {notifBlocks.map((b) => (
+                    <div key={b.uid} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900 dark:text-white">{b.studentName}</span>
+                          {b.gradeId && (
+                            <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                              {getGradeShort(b.gradeId)}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-400 tabular-nums">
+                            {formatArabicDate(b.createdAt)}
+                          </span>
+                        </div>
+                        {b.reason && (
+                          <p className="text-[11px] text-slate-500 truncate">{b.reason}</p>
+                        )}
+                      </div>
+                      {isFullAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void deleteDoc(doc(db, 'notificationBlocks', b.uid))
+                              .then(() => {
+                                showToast(`تم إلغاء حجب ${b.studentName}`, 'success');
+                                void recordAudit('UNBLOCK_STUDENT_NOTIF', 'notificationBlocks', b.uid, `إلغاء حجب ${b.studentName}`);
+                              })
+                              .catch(() => showToast('تعذر إلغاء الحجب', 'error'));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 cursor-pointer shrink-0"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>إلغاء الحجب</span>
                         </button>
                       )}
                     </div>
