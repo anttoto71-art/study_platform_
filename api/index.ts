@@ -564,7 +564,10 @@ export function createApiApp(): express.Express {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+    res.setHeader(
+      'Permissions-Policy',
+      'microphone=(self "https://meet.jit.si"), camera=(self "https://meet.jit.si"), display-capture=(self "https://meet.jit.si"), fullscreen=(self "https://meet.jit.si"), geolocation=()',
+    );
     next();
   });
 

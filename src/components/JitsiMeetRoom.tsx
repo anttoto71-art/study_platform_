@@ -75,6 +75,7 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
   const [loading, setLoading] = useState(true);
   const [useIframeFallback, setUseIframeFallback] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [mediaBlocked, setMediaBlocked] = useState(false);
 
   useEffect(() => {
     onLeaveRef.current = onLeave;
@@ -150,11 +151,25 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
         });
 
         apiRef.current = api;
+        const iframe = containerRef.current.querySelector('iframe');
+        if (iframe) {
+          iframe.setAttribute(
+            'allow',
+            'camera *; microphone *; display-capture *; fullscreen *; autoplay *; clipboard-write *; speaker-selection *',
+          );
+          iframe.setAttribute('allowfullscreen', 'true');
+        }
         api.addListener('videoConferenceJoined', () => {
           if (!cancelled) setLoading(false);
         });
         api.addListener('readyToClose', () => {
           if (!cancelled) onLeaveRef.current();
+        });
+        api.addListener('cameraError', () => {
+          if (!cancelled) setMediaBlocked(true);
+        });
+        api.addListener('micError', () => {
+          if (!cancelled) setMediaBlocked(true);
         });
 
         // Clear loading overlay even if user sits on prejoin screen
@@ -236,6 +251,25 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
         </div>
       </div>
 
+      {/* Media permission warning bar */}
+      {mediaBlocked && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-950 px-4 py-2 text-xs text-amber-100 border-b border-amber-800">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+            <span>تعذّر الوصول للمايك أو الكاميرا داخل هذا العرض. اسمح بالإذن من إعدادات المتصفح أو افتح الحصة في نافذة مستقلة.</span>
+          </div>
+          <a
+            href={fallbackUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400 shrink-0"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            فتح في نافذة مستقلة
+          </a>
+        </div>
+      )}
+
       {/* Jitsi Container */}
       <div className={`relative w-full ${expanded ? 'flex-1 min-h-0' : 'h-[62vh] min-h-[420px] max-h-[760px]'}`}>
         {loading && (
@@ -256,7 +290,7 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
               src={fallbackUrl}
               title={title}
               className="w-full flex-1 border-0"
-              allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-write"
+              allow="camera *; microphone *; display-capture *; fullscreen *; autoplay *; clipboard-write *; speaker-selection *"
               allowFullScreen
             />
           </div>
