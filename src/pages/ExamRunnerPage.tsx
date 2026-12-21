@@ -724,6 +724,14 @@ export const ExamRunnerPage: React.FC = () => {
     );
   }
 
+  if (!authReady) {
+    return (
+      <main className="mx-auto max-w-4xl px-4 py-12">
+        <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+      </main>
+    );
+  }
+
   if (!user) {
     return (
       <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-5">

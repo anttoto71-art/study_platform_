@@ -17,6 +17,8 @@ import {
   ArrowRight,
   Bell,
   BellOff,
+  Check,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Headphones,
@@ -30,10 +32,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  formatLastSeenArabic,
   getNotificationPermission,
+  isUserOnlineNow,
   playAlertChime,
   requestNotificationPermission,
   showAppNotification,
+  subscribeToWebPush,
+  triggerPushToAdmin,
+  triggerPushToStudents,
   type AppNotificationPermission,
 } from '../utils/browserNotifications';
 import {authedFetch, db} from '../lib/firebase';
@@ -44,8 +51,10 @@ import {
   getGradeName,
   getGradeShort,
   isSupportedGrade,
+  type AdminPresenceStatusDoc,
   type Exam,
   type LibraryItem,
+  type PresenceDoc,
   type SupportChat,
   type SupportChatMessage,
   type SupportChatMessageSender,
@@ -130,6 +139,9 @@ export const FloatingSupportChat: React.FC = () => {
   const [sending, setSending] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [notifPerm, setNotifPerm] = useState<AppNotificationPermission>(() => getNotificationPermission());
+  const [adminPresence, setAdminPresence] = useState<AdminPresenceStatusDoc | null>(null);
+  const [presenceMap, setPresenceMap] = useState<Record<string, PresenceDoc>>({});
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const adminChatsInitializedRef = useRef(false);
   const prevAdminChatStampRef = useRef<Map<string, {ms: number; unread: number; status: SupportChatStatus}>>(
@@ -157,6 +169,47 @@ export const FloatingSupportChat: React.FC = () => {
     .trim()
     .slice(0, 100);
   const studentEmailClean = (user?.email || '').trim().slice(0, 160);
+
+  // Periodically refresh online/last-seen calculations every 30s
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Listen to admin aggregate online status for students
+  useEffect(() => {
+    if (!authReady || !userUid || isAdmin) {
+      setAdminPresence(null);
+      return;
+    }
+    return onSnapshot(
+      doc(db, 'presence', 'admin_status'),
+      (snap) => {
+        setAdminPresence(snap.exists() ? (snap.data() as AdminPresenceStatusDoc) : null);
+      },
+      () => {},
+    );
+  }, [authReady, userUid, isAdmin]);
+
+  // Listen to student presence records for admins
+  useEffect(() => {
+    if (!authReady || !userUid || !isAdmin) {
+      setPresenceMap({});
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'presence'), limit(300)),
+      (snap) => {
+        const next: Record<string, PresenceDoc> = {};
+        for (const d of snap.docs) {
+          if (d.id === 'admin_status') continue;
+          next[d.id] = d.data() as PresenceDoc;
+        }
+        setPresenceMap(next);
+      },
+      () => {},
+    );
+  }, [authReady, userUid, isAdmin]);
 
   // Student real-time listeners (thread metadata + full message history)
   useEffect(() => {
@@ -315,30 +368,66 @@ export const FloatingSupportChat: React.FC = () => {
     return unsub;
   }, [authReady, userUid, isAdmin, selectedStudentUid]);
 
-  // Reset student unread counter when student opens the chat panel
+  // Reset student unread counter AND update studentLastReadAt when student opens/views the chat
+  const lastStudentReadStampRef = useRef<string>('');
   useEffect(() => {
-    if (!isOpen || isAdmin || !userUid || !user?.emailVerified) return;
-    if (!studentChat || studentChat.unreadForStudent <= 0) return;
+    if (!isOpen || isAdmin || !userUid || !user?.emailVerified || !studentChat) return;
+    const latestMsgMs = tsToMs(studentChat.lastMessageAt);
+    const readMs = tsToMs(studentChat.studentLastReadAt);
+    const needsUnreadReset = studentChat.unreadForStudent > 0;
+    const needsReadReceipt = latestMsgMs > readMs && studentChat.lastMessageSender !== 'student';
+    if (!needsUnreadReset && !needsReadReceipt) return;
+    const key = `${userUid}_${latestMsgMs}_${studentChat.unreadForStudent}`;
+    if (lastStudentReadStampRef.current === key) return;
+    lastStudentReadStampRef.current = key;
     void updateDoc(doc(db, 'supportChats', userUid), {
       unreadForStudent: 0,
+      studentLastReadAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     }).catch(() => {});
-  }, [isOpen, isAdmin, userUid, user?.emailVerified, studentChat?.unreadForStudent]);
+  }, [
+    isOpen,
+    isAdmin,
+    userUid,
+    user?.emailVerified,
+    studentChat?.unreadForStudent,
+    studentChat?.lastMessageAt,
+    studentChat?.lastMessageSender,
+    studentChat?.studentLastReadAt,
+  ]);
 
   const selectedAdminChat = useMemo(
     () => adminChats.find((c) => c.studentUid === selectedStudentUid) || null,
     [adminChats, selectedStudentUid],
   );
 
-  // Reset admin unread counter when full admin opens/views a thread with unread messages
+  // Reset admin unread counter AND update adminLastReadAt when full admin opens/views a thread
+  const lastAdminReadStampRef = useRef<string>('');
   useEffect(() => {
     if (!isOpen || !isAdmin || !isFullAdmin || !selectedStudentUid || !selectedAdminChat) return;
-    if (selectedAdminChat.unreadForAdmin <= 0) return;
+    const latestMsgMs = tsToMs(selectedAdminChat.lastMessageAt);
+    const readMs = tsToMs(selectedAdminChat.adminLastReadAt);
+    const needsUnreadReset = selectedAdminChat.unreadForAdmin > 0;
+    const needsReadReceipt = latestMsgMs > readMs && selectedAdminChat.lastMessageSender !== 'admin';
+    if (!needsUnreadReset && !needsReadReceipt) return;
+    const key = `${selectedStudentUid}_${latestMsgMs}_${selectedAdminChat.unreadForAdmin}`;
+    if (lastAdminReadStampRef.current === key) return;
+    lastAdminReadStampRef.current = key;
     void updateDoc(doc(db, 'supportChats', selectedStudentUid), {
       unreadForAdmin: 0,
+      adminLastReadAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     }).catch(() => {});
-  }, [isOpen, isAdmin, isFullAdmin, selectedStudentUid, selectedAdminChat?.unreadForAdmin]);
+  }, [
+    isOpen,
+    isAdmin,
+    isFullAdmin,
+    selectedStudentUid,
+    selectedAdminChat?.unreadForAdmin,
+    selectedAdminChat?.lastMessageAt,
+    selectedAdminChat?.lastMessageSender,
+    selectedAdminChat?.adminLastReadAt,
+  ]);
 
   // Load bounded platform catalog summary for AI grounding when student opens chat
   useEffect(() => {
@@ -482,6 +571,12 @@ export const FloatingSupportChat: React.FC = () => {
         unreadForAdmin: Math.min(10000, (studentChat?.unreadForAdmin || 0) + 1),
         updatedAt: serverTimestamp(),
       });
+      triggerPushToAdmin({
+        title: `طلب تواصل مع الإدارة: ${studentNameClean}`,
+        body: `${getGradeShort(studentGradeId)} — ينتظر رد الإدارة في المحادثة.`,
+        tag: `admin-handoff-${user.uid}`,
+        url: '/admin',
+      });
     } catch {
       showToast('تعذر تحويل المحادثة حاليًا. حاول مرة أخرى.', 'error');
     } finally {
@@ -548,6 +643,14 @@ export const FloatingSupportChat: React.FC = () => {
         ...(isHandedOff ? {unreadForAdmin: Math.min(10000, prevUnreadAdmin + 1)} : {}),
         updatedAt: serverTimestamp(),
       });
+      if (isHandedOff) {
+        triggerPushToAdmin({
+          title: `رسالة جديدة من: ${studentNameClean}`,
+          body: `${getGradeShort(studentGradeId)} · ${cleanText.slice(0, 120)}`,
+          tag: `admin-chat-${user.uid}`,
+          url: '/admin',
+        });
+      }
 
       // 3. Call server-side platform-scoped AI assistant
       const historyPayload = studentMessages.slice(-8).map((m) => ({
@@ -606,6 +709,12 @@ export const FloatingSupportChat: React.FC = () => {
           unreadForAdmin: Math.min(10000, prevUnreadAdmin + 1),
           updatedAt: serverTimestamp(),
         });
+        triggerPushToAdmin({
+          title: `طلب تواصل مع الإدارة: ${studentNameClean}`,
+          body: `${getGradeShort(studentGradeId)} · ${cleanText.slice(0, 120)}`,
+          tag: `admin-handoff-${user.uid}`,
+          url: '/admin',
+        });
       }
     } catch {
       showToast('تعذر إرسال الرسالة. تأكد من الاتصال بالإنترنت.', 'error');
@@ -646,7 +755,16 @@ export const FloatingSupportChat: React.FC = () => {
         lastMessageAt: serverTimestamp(),
         unreadForAdmin: 0,
         unreadForStudent: Math.min(10000, prevUnreadStudent + 1),
+        adminLastReadAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      triggerPushToStudents({
+        target: 'student',
+        targetUid: selectedStudentUid,
+        title: 'رد جديد من إدارة منصة المذاكرة',
+        body: cleanText.slice(0, 140),
+        tag: 'student-admin-reply',
+        url: '/',
       });
     } catch {
       showToast('تعذر إرسال الرد. تأكد من صلاحيات الإدارة.', 'error');
@@ -716,6 +834,9 @@ export const FloatingSupportChat: React.FC = () => {
         (perspective === 'admin' && msg.sender === 'admin');
 
       if (msg.sender === 'student') {
+        const msgMs = tsToMs(msg.createdAt);
+        const adminReadMs = tsToMs(studentChat?.adminLastReadAt);
+        const seenByAdmin = isMine && msgMs > 0 && adminReadMs >= msgMs;
         bubbleContent = (
           <div className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}>
             <div
@@ -733,11 +854,21 @@ export const FloatingSupportChat: React.FC = () => {
               )}
               <p className="whitespace-pre-wrap break-words">{msg.text}</p>
               <span
-                className={`mt-1 block text-[10px] ${
+                className={`mt-1 flex items-center gap-1 text-[10px] ${
                   isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
                 }`}
               >
-                {formatTimeShort(msg.createdAt)}
+                <span>{formatTimeShort(msg.createdAt)}</span>
+                {isMine &&
+                  (seenByAdmin ? (
+                    <span className="inline-flex items-center gap-0.5 text-sky-200" title="تمت القراءة">
+                      <CheckCheck className="h-3.5 w-3.5" />
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-0.5 text-blue-200/80" title="تم الإرسال">
+                      <Check className="h-3.5 w-3.5" />
+                    </span>
+                  ))}
               </span>
             </div>
           </div>
@@ -759,6 +890,9 @@ export const FloatingSupportChat: React.FC = () => {
         );
       } else {
         // admin
+        const msgMs = tsToMs(msg.createdAt);
+        const studentReadMs = tsToMs(selectedAdminChat?.studentLastReadAt);
+        const seenByStudent = isMine && msgMs > 0 && studentReadMs >= msgMs;
         bubbleContent = (
           <div className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}>
             <div
@@ -778,11 +912,21 @@ export const FloatingSupportChat: React.FC = () => {
               </div>
               <p className="whitespace-pre-wrap break-words">{msg.text}</p>
               <span
-                className={`mt-1 block text-[10px] ${
+                className={`mt-1 flex items-center gap-1 text-[10px] ${
                   isMine ? 'text-emerald-100' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                {formatTimeShort(msg.createdAt)}
+                <span>{formatTimeShort(msg.createdAt)}</span>
+                {isMine &&
+                  (seenByStudent ? (
+                    <span className="inline-flex items-center gap-0.5 text-sky-200" title="تمت القراءة">
+                      <CheckCheck className="h-3.5 w-3.5" />
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-0.5 text-emerald-200/80" title="تم الإرسال">
+                      <Check className="h-3.5 w-3.5" />
+                    </span>
+                  ))}
               </span>
             </div>
           </div>
@@ -824,14 +968,27 @@ export const FloatingSupportChat: React.FC = () => {
                 <h2 className="truncate text-sm font-bold">
                   {isAdmin ? 'مركز محادثات الطلاب والإدارة' : 'مساعد منصة المذاكرة'}
                 </h2>
-                <p className="truncate text-[11px] text-blue-100">
-                  {isAdmin
-                    ? `${adminChats.length} محادثة محفوظة${adminWaitingCount > 0 ? ` • ${adminWaitingCount} بانتظار الرد` : ''}`
-                    : studentChat?.status === 'waiting_admin'
-                      ? 'بانتظار رد الإدارة — محادثتك محفوظة'
-                      : studentChat?.status === 'admin_active'
-                        ? 'محادثة مباشرة مع إدارة المنصة'
-                        : 'إجابة فورية حول المنصة ومحتوياتها فقط'}
+                <p className="truncate text-[11px] text-blue-100 flex items-center gap-1.5">
+                  {isAdmin ? (
+                    `${adminChats.length} محادثة محفوظة${adminWaitingCount > 0 ? ` • ${adminWaitingCount} بانتظار الرد` : ''}`
+                  ) : (
+                    <>
+                      <span
+                        className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                          isUserOnlineNow(adminPresence?.isOnline, adminPresence?.lastSeenAt, nowTick)
+                            ? 'bg-emerald-300'
+                            : 'bg-slate-300/80'
+                        }`}
+                      />
+                      <span className="truncate">
+                        {isUserOnlineNow(adminPresence?.isOnline, adminPresence?.lastSeenAt, nowTick)
+                          ? 'الإدارة متصلة الآن'
+                          : adminPresence?.lastSeenAt
+                            ? `الإدارة: ${formatLastSeenArabic(adminPresence.lastSeenAt, nowTick)}`
+                            : 'مساعد فوري حول المنصة ومحتوياتها'}
+                      </span>
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -845,7 +1002,23 @@ export const FloatingSupportChat: React.FC = () => {
                       const next = await requestNotificationPermission();
                       setNotifPerm(next);
                       if (next === 'granted') {
-                        showToast('تم تفعيل إشعارات الجهاز بنجاح', 'success');
+                        const role: 'student' | 'admin' | 'viewer' = isFullAdmin
+                          ? 'admin'
+                          : isAdmin
+                            ? 'viewer'
+                            : 'student';
+                        const pushRes = await subscribeToWebPush({
+                          uid: user.uid,
+                          role,
+                          gradeId: role === 'student' ? studentGradeId : undefined,
+                        });
+                        if (pushRes.ok) {
+                          showToast('تم تفعيل إشعارات الخلفية والجهاز بنجاح', 'success');
+                        } else if (pushRes.reason === 'not_configured') {
+                          showToast('تم تفعيل الإشعارات الفورية (مفاتيح Web Push للخلفية غير مضافة على الخادم بعد).', 'info');
+                        } else {
+                          showToast('تم تفعيل إشعارات الجهاز بنجاح', 'success');
+                        }
                         void showAppNotification({
                           title: 'منصة المذاكرة',
                           body: isAdmin
@@ -941,6 +1114,8 @@ export const FloatingSupportChat: React.FC = () => {
                     filteredAdminChats.map((chat) => {
                       const active = chat.studentUid === selectedStudentUid;
                       const meta = statusMeta(chat.status);
+                      const stuPresence = presenceMap[chat.studentUid];
+                      const stuOnline = isUserOnlineNow(stuPresence?.isOnline, stuPresence?.lastSeenAt, nowTick);
                       return (
                         <button
                           key={chat.studentUid}
@@ -955,6 +1130,12 @@ export const FloatingSupportChat: React.FC = () => {
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                                    stuOnline ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                                  }`}
+                                  title={stuOnline ? 'متصل الآن' : formatLastSeenArabic(stuPresence?.lastSeenAt, nowTick)}
+                                />
                                 <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
                                   {chat.studentName}
                                 </span>
@@ -1027,9 +1208,39 @@ export const FloatingSupportChat: React.FC = () => {
                               {statusMeta(selectedAdminChat.status).label}
                             </span>
                           </div>
-                          <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                            {getGradeName(selectedAdminChat.gradeId)}
-                            {selectedAdminChat.studentEmail ? ` • ${selectedAdminChat.studentEmail}` : ''}
+                          <p className="truncate text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                            {(() => {
+                              const stuPresence = presenceMap[selectedAdminChat.studentUid];
+                              const stuOnline = isUserOnlineNow(
+                                stuPresence?.isOnline,
+                                stuPresence?.lastSeenAt,
+                                nowTick,
+                              );
+                              return (
+                                <>
+                                  <span
+                                    className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                                      stuOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                                    }`}
+                                  />
+                                  <span
+                                    className={
+                                      stuOnline
+                                        ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }
+                                  >
+                                    {stuOnline
+                                      ? 'متصل الآن'
+                                      : stuPresence?.lastSeenAt
+                                        ? formatLastSeenArabic(stuPresence.lastSeenAt, nowTick)
+                                        : 'غير متصل'}
+                                  </span>
+                                  <span>•</span>
+                                  <span>{getGradeShort(selectedAdminChat.gradeId)}</span>
+                                </>
+                              );
+                            })()}
                           </p>
                         </div>
                       </div>

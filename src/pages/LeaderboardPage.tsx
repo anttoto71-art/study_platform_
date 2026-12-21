@@ -7,7 +7,7 @@ import {getGradeName, GRADES, isSupportedGrade, type LeaderboardEntry} from '../
 import {useSEO} from '../utils/seo';
 
 export const LeaderboardPage: React.FC = () => {
-  const {user, profile, isAdmin, selectedGradeId, loginWithGoogle} = useApp();
+  const {user, authReady, profile, isAdmin, selectedGradeId, loginWithGoogle} = useApp();
   const studentGradeId = !isAdmin && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
   const [gradeId, setGradeId] = useState(studentGradeId ?? profile?.gradeId ?? selectedGradeId);
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
@@ -92,7 +92,9 @@ export const LeaderboardPage: React.FC = () => {
         )}
       </div>
 
-      {!user ? (
+      {!authReady ? (
+        <div className="h-56 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+      ) : !user ? (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-4">
           <Trophy className="w-8 h-8 text-slate-400 mx-auto" />
           <p className="text-sm text-slate-600 dark:text-slate-300">سجّل الدخول لعرض ترتيب صفك الدراسي ومعرفة مركزك.</p>

@@ -12,13 +12,41 @@ const NAV_LINKS = [
 ];
 
 export const Header: React.FC = () => {
-  const {user, profile, isAdmin, isFullAdmin, unreadCount, theme, toggleTheme, loginWithGoogle, logout} = useApp();
+  const {
+    user,
+    authReady,
+    profileReady,
+    cachedUiHint,
+    profile,
+    isAdmin,
+    isFullAdmin,
+    unreadCount,
+    theme,
+    toggleTheme,
+    loginWithGoogle,
+    logout,
+  } = useApp();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const isActive = (path: string) =>
     path === '/' ? location.pathname === '/' : location.pathname.startsWith(path);
+
+  const effectiveIsAdmin = authReady ? isAdmin : Boolean(cachedUiHint?.isAdmin);
+  const displayName = (() => {
+    if (!authReady) return cachedUiHint?.displayName || '';
+    if (!user) return '';
+    if (isAdmin) {
+      return user.displayName || (cachedUiHint?.uid === user.uid ? cachedUiHint.displayName : '') || 'الإدارة';
+    }
+    // Never flash Google's email displayName for students — only platform profile name or cached hint
+    if (profile?.displayName) return profile.displayName;
+    if (cachedUiHint?.uid === user.uid && cachedUiHint.displayName) return cachedUiHint.displayName;
+    return profileReady ? 'حسابي' : '';
+  })();
+
+  const showStudentUnread = !effectiveIsAdmin && unreadCount > 0;
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
@@ -50,19 +78,34 @@ export const Header: React.FC = () => {
 
         {/* Zone 3: Single primary action */}
         <div className="flex items-center gap-2 shrink-0">
-          {user ? (
+          {!authReady ? (
+            cachedUiHint ? (
+              <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0">
+                {cachedUiHint.displayName ? (
+                  <span className="max-w-[110px] truncate">{cachedUiHint.displayName}</span>
+                ) : (
+                  <span className="inline-block h-4 w-16 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+                )}
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              </div>
+            ) : (
+              <div className="h-9 w-28 rounded-lg bg-slate-200/80 dark:bg-slate-800 animate-pulse" aria-hidden="true" />
+            )
+          ) : user ? (
             <div className="relative">
               <button
                 onClick={() => setMenuOpen((o) => !o)}
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 aria-expanded={menuOpen}
               >
-                <span className="max-w-[110px] truncate">
-                  {isAdmin ? user.displayName || 'الإدارة' : profile?.displayName || user.displayName || 'حسابي'}
-                </span>
-                {unreadCount > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
-                    ({unreadCount})
+                {displayName ? (
+                  <span className="max-w-[115px] truncate">{displayName}</span>
+                ) : (
+                  <span className="inline-block h-4 w-16 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+                )}
+                {showStudentUnread && (
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0B57D0] px-1.5 text-[11px] font-bold font-mono tabular-nums text-white">
+                    {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
                 <ChevronDown className="w-4 h-4 text-slate-500" />
@@ -97,9 +140,9 @@ export const Header: React.FC = () => {
                         <Bell className="w-4 h-4 text-slate-500" />
                         الإشعارات
                       </span>
-                      {unreadCount > 0 && (
-                        <span className="text-xs font-mono tabular-nums font-semibold text-[#0B57D0] dark:text-blue-400">
-                          {unreadCount}
+                      {showStudentUnread && (
+                        <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0B57D0] px-1.5 text-[11px] font-bold font-mono tabular-nums text-white">
+                          {unreadCount > 99 ? '99+' : unreadCount}
                         </span>
                       )}
                     </Link>

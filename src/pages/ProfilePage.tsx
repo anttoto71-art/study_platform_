@@ -10,7 +10,7 @@ import {getBookmarks} from '../utils/storage';
 import {useSEO} from '../utils/seo';
 
 export const ProfilePage: React.FC = () => {
-  const {user, profile, isAdmin, isFullAdmin, refreshProfile, loginWithGoogle, logout, showToast} = useApp();
+  const {user, authReady, profile, isAdmin, isFullAdmin, refreshProfile, loginWithGoogle, logout, showToast} = useApp();
   const [displayName, setDisplayName] = useState('');
   const [phone, setPhone] = useState('');
   const [school, setSchool] = useState('');
@@ -40,6 +40,15 @@ export const ProfilePage: React.FC = () => {
       setHideInLeaderboard(Boolean(profile.hideInLeaderboard));
     }
   }, [profile]);
+
+  if (!authReady) {
+    return (
+      <main className="mx-auto max-w-3xl px-4 sm:px-6 py-8 sm:py-12 space-y-6">
+        <div className="h-10 w-48 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+        <div className="h-64 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+      </main>
+    );
+  }
 
   if (!user) {
     return (

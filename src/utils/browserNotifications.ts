@@ -1,4 +1,46 @@
+import {deleteDoc, doc, serverTimestamp, setDoc} from 'firebase/firestore';
+import {authedFetch, db, makeSafeId} from '../lib/firebase';
+import type {TimestampLike} from '../types';
+
 export type AppNotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported';
+
+export const ONLINE_WINDOW_MS = 2.5 * 60 * 1000;
+
+export function timestampToMs(ts?: TimestampLike | null): number {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+}
+
+export function isUserOnlineNow(isOnlineFlag?: boolean, lastSeen?: TimestampLike | null, nowMs = Date.now()): boolean {
+  if (!isOnlineFlag) return false;
+  const lastMs = timestampToMs(lastSeen);
+  if (!lastMs) return false;
+  return nowMs - lastMs < ONLINE_WINDOW_MS;
+}
+
+export function formatLastSeenArabic(lastSeen?: TimestampLike | null, nowMs = Date.now()): string {
+  const ms = timestampToMs(lastSeen);
+  if (!ms) return 'غير متصل';
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (diffSec < 60) return 'آخر ظهور منذ لحظات';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin === 1) return 'آخر ظهور منذ دقيقة';
+  if (diffMin === 2) return 'آخر ظهور منذ دقيقتين';
+  if (diffMin <= 10) return `آخر ظهور منذ ${diffMin} دقائق`;
+  if (diffMin < 60) return `آخر ظهور منذ ${diffMin} دقيقة`;
+  const diffHrs = Math.floor(diffMin / 60);
+  if (diffHrs === 1) return 'آخر ظهور منذ ساعة';
+  if (diffHrs === 2) return 'آخر ظهور منذ ساعتين';
+  if (diffHrs <= 10) return `آخر ظهور منذ ${diffHrs} ساعات`;
+  if (diffHrs < 24) return `آخر ظهور منذ ${diffHrs} ساعة`;
+  const diffDays = Math.floor(diffHrs / 24);
+  if (diffDays === 1) return 'آخر ظهور منذ يوم';
+  if (diffDays === 2) return 'آخر ظهور منذ يومين';
+  if (diffDays <= 10) return `آخر ظهور منذ ${diffDays} أيام`;
+  return `آخر ظهور منذ ${diffDays} يوم`;
+}
 
 export function isNotificationSupported(): boolean {
   return typeof window !== 'undefined' && 'Notification' in window;
@@ -85,4 +127,147 @@ export async function showAppNotification(params: {
   } catch {
     return false;
   }
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+function hashEndpointShort(endpoint: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < endpoint.length; i++) {
+    h ^= endpoint.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+export interface SubscribeWebPushResult {
+  ok: boolean;
+  reason?: 'unsupported' | 'permission_denied' | 'not_configured' | 'no_sw' | 'error';
+  subId?: string;
+}
+
+export async function subscribeToWebPush(params: {
+  uid: string;
+  role: 'student' | 'admin' | 'viewer';
+  gradeId?: number;
+}): Promise<SubscribeWebPushResult> {
+  if (
+    typeof window === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window) ||
+    !isNotificationSupported()
+  ) {
+    return {ok: false, reason: 'unsupported'};
+  }
+
+  if (Notification.permission !== 'granted') {
+    return {ok: false, reason: 'permission_denied'};
+  }
+
+  try {
+    const configRes = await fetch('/api/push/config');
+    if (!configRes.ok) {
+      return {ok: false, reason: 'not_configured'};
+    }
+    const config = (await configRes.json()) as {configured?: boolean; publicKey?: string};
+    if (!config.configured || !config.publicKey) {
+      return {ok: false, reason: 'not_configured'};
+    }
+
+    const registration = await navigator.serviceWorker.ready;
+    if (!registration?.pushManager) {
+      return {ok: false, reason: 'no_sw'};
+    }
+
+    let sub = await registration.pushManager.getSubscription();
+    if (!sub) {
+      sub = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(config.publicKey),
+      });
+    }
+
+    const json = sub.toJSON();
+    const endpoint = json.endpoint || '';
+    const p256dh = json.keys?.p256dh || '';
+    const auth = json.keys?.auth || '';
+    if (!endpoint || !p256dh || !auth || !endpoint.startsWith('https://')) {
+      return {ok: false, reason: 'error'};
+    }
+
+    const subId = makeSafeId(`${params.uid}_${hashEndpointShort(endpoint)}`);
+    const payload: Record<string, unknown> = {
+      uid: params.uid,
+      role: params.role,
+      endpoint: endpoint.slice(0, 1000),
+      p256dh: p256dh.slice(0, 300),
+      auth: auth.slice(0, 200),
+      userAgent: (navigator.userAgent || '').slice(0, 200),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.role === 'student' && typeof params.gradeId === 'number' && params.gradeId >= 4 && params.gradeId <= 9) {
+      payload.gradeId = params.gradeId;
+    }
+
+    await setDoc(doc(db, 'pushSubscriptions', subId), payload);
+    return {ok: true, subId};
+  } catch (err) {
+    console.warn('Web Push subscribe failed:', err);
+    return {ok: false, reason: 'error'};
+  }
+}
+
+export async function unsubscribeFromWebPush(uid?: string): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = await reg?.pushManager?.getSubscription();
+    if (sub) {
+      const endpoint = sub.endpoint;
+      if (uid && endpoint) {
+        const subId = makeSafeId(`${uid}_${hashEndpointShort(endpoint)}`);
+        await deleteDoc(doc(db, 'pushSubscriptions', subId)).catch(() => {});
+      }
+      await sub.unsubscribe().catch(() => {});
+    }
+  } catch {
+    // Non-blocking cleanup
+  }
+}
+
+export function triggerPushToStudents(params: {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+  target: 'all' | 'grade' | 'student';
+  gradeId?: number;
+  targetUid?: string;
+}): void {
+  void authedFetch('/api/push/send', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  }).catch(() => {});
+}
+
+export function triggerPushToAdmin(params: {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}): void {
+  void authedFetch('/api/push/notify-admin', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  }).catch(() => {});
 }

@@ -1,6 +1,6 @@
 import React, {createContext, useCallback, useContext, useEffect, useState} from 'react';
 import {
-  browserSessionPersistence,
+  browserLocalPersistence,
   GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
@@ -48,6 +48,11 @@ import {
 import {getStoredSubject, getStoredTheme, setStoredSubject, setStoredTheme} from '../utils/storage';
 import {isValidEgyptianPhone, naturalCompareAr, normalizeArabicSearch} from '../utils/arabic';
 import {CompleteProfileModal} from '../components/CompleteProfileModal';
+import {
+  getNotificationPermission,
+  subscribeToWebPush,
+  unsubscribeFromWebPush,
+} from '../utils/browserNotifications';
 
 export interface ToastMessage {
   id: string;
@@ -55,9 +60,49 @@ export interface ToastMessage {
   tone: 'info' | 'success' | 'error';
 }
 
+export interface UiUserHint {
+  uid: string;
+  displayName: string;
+  isAdmin: boolean;
+  role: AdminRole | null;
+}
+
+const UI_HINT_STORAGE_KEY = 'study_ui_hint';
+
+function readUiHint(): UiUserHint | null {
+  try {
+    const raw = localStorage.getItem(UI_HINT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UiUserHint>;
+    if (typeof parsed.uid !== 'string' || !parsed.uid) return null;
+    return {
+      uid: parsed.uid.slice(0, 128),
+      displayName: typeof parsed.displayName === 'string' ? parsed.displayName.slice(0, 100) : '',
+      isAdmin: Boolean(parsed.isAdmin),
+      role: parsed.role === 'admin' || parsed.role === 'viewer' ? parsed.role : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeUiHint(hint: UiUserHint | null): void {
+  try {
+    if (!hint) {
+      localStorage.removeItem(UI_HINT_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(UI_HINT_STORAGE_KEY, JSON.stringify(hint));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 interface AppContextValue {
   user: User | null;
   authReady: boolean;
+  profileReady: boolean;
+  cachedUiHint: UiUserHint | null;
   profile: StudentProfile | null;
   needsProfileCompletion: boolean;
   adminRole: AdminRole | null;
@@ -91,6 +136,8 @@ const AppContext = createContext<AppContextValue | null>(null);
 export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [profileReady, setProfileReady] = useState(false);
+  const [cachedUiHint, setCachedUiHint] = useState<UiUserHint | null>(() => readUiHint());
   const [profile, setProfile] = useState<StudentProfile | null>(null);
   const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
@@ -101,6 +148,11 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const [selectedSubject, setSelectedSubjectState] = useState<string>(() => getStoredSubject());
   const [driveConnected, setDriveConnected] = useState(() => Boolean(getDriveAccessToken()));
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const updateHint = useCallback((hint: UiUserHint | null) => {
+    setCachedUiHint(hint);
+    writeUiHint(hint);
+  }, []);
 
   const setSelectedSubject = useCallback((name: string) => {
     const clean = (name || 'all').trim() || 'all';
@@ -201,71 +253,95 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     [user, adminRole, subjects, refreshSubjects, showToast],
   );
 
-  const loadUserRecords = useCallback(async (firebaseUser: User) => {
-    // 1. Check Admin/Viewer role
-    let role: AdminRole | null = null;
-    if (firebaseUser.emailVerified && firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL) {
-      role = 'admin';
-    } else {
-      try {
-        const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
-        if (adminSnap.exists()) {
-          const data = adminSnap.data() as {role?: AdminRole};
-          if (data.role === 'admin' || data.role === 'viewer') {
-            role = data.role;
-          }
-        }
-      } catch {
-        // non-admin user
-      }
-    }
-    setAdminRole(role);
-
-    // 2. Admins are NEVER students (no grade, no school, no student profile).
-    if (role !== null) {
-      setProfile(null);
-      if (role === 'admin' && firebaseUser.emailVerified) {
-        // Silently clean up any legacy stray student/leaderboard records for this admin account
-        void deleteDoc(doc(db, 'students', firebaseUser.uid)).catch(() => {});
-        void deleteDoc(doc(db, 'leaderboardEntries', firebaseUser.uid)).catch(() => {});
-      }
-      return;
-    }
-
-    // 3. Load student profile for non-admin accounts (do NOT auto-create silently)
-    try {
-      const stuRef = doc(db, 'students', firebaseUser.uid);
-      const stuSnap = await getDoc(stuRef);
-      if (stuSnap.exists()) {
-        const p = stuSnap.data() as StudentProfile;
-        setProfile(p);
-        if (isSupportedGrade(p.gradeId)) {
-          setSelectedGradeId(p.gradeId);
-        }
-        if (firebaseUser.emailVerified) {
-          void updateDoc(stuRef, {
-            lastSeenAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-        }
+  const loadUserRecords = useCallback(
+    async (firebaseUser: User) => {
+      // 1. Check Admin/Viewer role
+      let role: AdminRole | null = null;
+      if (firebaseUser.emailVerified && firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL) {
+        role = 'admin';
       } else {
-        setProfile(null);
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
+          if (adminSnap.exists()) {
+            const data = adminSnap.data() as {role?: AdminRole};
+            if (data.role === 'admin' || data.role === 'viewer') {
+              role = data.role;
+            }
+          }
+        } catch {
+          // non-admin user
+        }
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `students/${firebaseUser.uid}`);
-    }
-  }, []);
+      setAdminRole(role);
+
+      // 2. Admins are NEVER students (no grade, no school, no student profile).
+      if (role !== null) {
+        setProfile(null);
+        updateHint({
+          uid: firebaseUser.uid,
+          displayName: (firebaseUser.displayName || 'الإدارة').trim().slice(0, 100),
+          isAdmin: true,
+          role,
+        });
+        setProfileReady(true);
+        if (role === 'admin' && firebaseUser.emailVerified) {
+          void deleteDoc(doc(db, 'students', firebaseUser.uid)).catch(() => {});
+          void deleteDoc(doc(db, 'leaderboardEntries', firebaseUser.uid)).catch(() => {});
+        }
+        return;
+      }
+
+      // 3. Load student profile for non-admin accounts (do NOT auto-create silently)
+      try {
+        const stuRef = doc(db, 'students', firebaseUser.uid);
+        const stuSnap = await getDoc(stuRef);
+        if (stuSnap.exists()) {
+          const p = stuSnap.data() as StudentProfile;
+          setProfile(p);
+          updateHint({
+            uid: firebaseUser.uid,
+            displayName: (p.displayName || '').trim().slice(0, 100),
+            isAdmin: false,
+            role: null,
+          });
+          if (isSupportedGrade(p.gradeId)) {
+            setSelectedGradeId(p.gradeId);
+          }
+          if (firebaseUser.emailVerified) {
+            void updateDoc(stuRef, {
+              lastSeenAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        } else {
+          setProfile(null);
+          updateHint({
+            uid: firebaseUser.uid,
+            displayName: '',
+            isAdmin: false,
+            role: null,
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, `students/${firebaseUser.uid}`);
+      } finally {
+        setProfileReady(true);
+      }
+    },
+    [updateHint],
+  );
 
   const refreshUnreadCount = useCallback(async () => {
     const isAdminAccount = adminRole === 'admin' || adminRole === 'viewer';
-    if (!user || (!isAdminAccount && !profile)) {
+    // Admins create platform notifications — do not display unread badges for them.
+    if (!user || isAdminAccount || !profile) {
       setUnreadCount(0);
       return;
     }
     try {
       const [notifSnap, readsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'notifications'), limit(50))),
-        getDocs(query(collection(db, 'notificationReads'), where('uid', '==', user.uid), limit(100))),
+        getDocs(query(collection(db, 'notifications'), limit(200))),
+        getDocs(query(collection(db, 'notificationReads'), where('uid', '==', user.uid), limit(300))),
       ]);
       const readIds = new Set(readsSnap.docs.map((d) => String(d.data().notifId)));
       const relevant = notifSnap.docs.filter((d) => {
@@ -273,7 +349,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         const isForMe =
           data.target === 'all' ||
           data.targetUid === user.uid ||
-          (!isAdminAccount && profile && data.gradeId === profile.gradeId);
+          data.gradeId === profile.gradeId;
         return isForMe && !readIds.has(d.id);
       });
       setUnreadCount(relevant.length);
@@ -291,14 +367,12 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           setSettings({...DEFAULT_SETTINGS, ...(snap.data() as PlatformSettings)});
         }
       },
-      () => {
-        // Keep default settings on offline/permission error
-      },
+      () => {},
     );
     return unsub;
   }, []);
 
-  // Live real-time listener for subjects (updates Home, Library, Exams, Practice & Admin instantly)
+  // Live real-time listener for subjects
   useEffect(() => {
     const unsub = onSnapshot(
       query(collection(db, 'subjects'), limit(100)),
@@ -308,9 +382,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           .sort((a, b) => a.orderIndex - b.orderIndex || naturalCompareAr(a.name, b.name));
         setSubjects(list);
       },
-      () => {
-        // Keep fallback DEFAULT_SUBJECT_NAMES on offline error
-      },
+      () => {},
     );
     return unsub;
   }, []);
@@ -319,21 +391,25 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     let unsub: (() => void) | undefined;
     let active = true;
 
-    // Wait for per-tab browserSessionPersistence before listening to auth state
+    // Wait for browserLocalPersistence before listening to auth state
     void authPersistenceReady.then(() => {
       if (!active) return;
       unsub = onAuthStateChanged(auth, async (firebaseUser) => {
         setUser(firebaseUser);
         if (firebaseUser) {
+          setProfileReady(false);
           try {
             await loadUserRecords(firebaseUser);
           } catch (err) {
             console.error(err);
+            setProfileReady(true);
           }
         } else {
           setProfile(null);
           setAdminRole(null);
           setUnreadCount(0);
+          setProfileReady(true);
+          updateHint(null);
           clearDriveAccessToken();
           setDriveConnected(false);
         }
@@ -345,14 +421,16 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       active = false;
       unsub?.();
     };
-  }, [loadUserRecords]);
+  }, [loadUserRecords, updateHint]);
 
-  // Live real-time listener for non-admin student profile (reflects admin edits immediately)
   const userUid = user?.uid ?? null;
+  const userEmailVerified = Boolean(user?.emailVerified);
   const isAdminAccount = adminRole === 'admin' || adminRole === 'viewer';
+  const isFullAdminFlag = adminRole === 'admin';
   const studentGradeForBadge = profile?.gradeId ?? null;
   const hasProfile = Boolean(profile);
 
+  // Live real-time listener for non-admin student profile (keeps name & grade synced everywhere)
   useEffect(() => {
     if (!authReady || !userUid || isAdminAccount) return;
     const unsub = onSnapshot(
@@ -361,21 +439,25 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         if (snap.exists()) {
           const p = snap.data() as StudentProfile;
           setProfile(p);
+          updateHint({
+            uid: userUid,
+            displayName: (p.displayName || '').trim().slice(0, 100),
+            isAdmin: false,
+            role: null,
+          });
           if (isSupportedGrade(p.gradeId)) {
             setSelectedGradeId(p.gradeId);
           }
         }
       },
-      () => {
-        // non-blocking
-      },
+      () => {},
     );
     return unsub;
-  }, [authReady, userUid, isAdminAccount]);
+  }, [authReady, userUid, isAdminAccount, updateHint]);
 
-  // Live real-time listener for unread notification count badge
+  // Live real-time listener for student unread notification count (admins always see 0)
   useEffect(() => {
-    if (!authReady || !userUid || (!isAdminAccount && !hasProfile)) {
+    if (!authReady || !userUid || isAdminAccount || !hasProfile) {
       setUnreadCount(0);
       return;
     }
@@ -387,14 +469,14 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         const isForMe =
           n.target === 'all' ||
           n.targetUid === userUid ||
-          (!isAdminAccount && studentGradeForBadge !== null && n.gradeId === studentGradeForBadge);
+          (studentGradeForBadge !== null && n.gradeId === studentGradeForBadge);
         return isForMe && !latestReadIds.has(n.id);
       });
       setUnreadCount(relevant.length);
     };
 
     const unsubNotifs = onSnapshot(
-      query(collection(db, 'notifications'), limit(50)),
+      query(collection(db, 'notifications'), limit(200)),
       (snap) => {
         latestNotifs = snap.docs.map((d) => {
           const data = d.data();
@@ -411,7 +493,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
 
     const unsubReads = onSnapshot(
-      query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(100)),
+      query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(300)),
       (snap) => {
         latestReadIds = new Set(snap.docs.map((d) => String(d.data().notifId)));
         recomputeUnread();
@@ -425,6 +507,101 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
   }, [authReady, userUid, isAdminAccount, hasProfile, studentGradeForBadge]);
 
+  // Real-time presence heartbeat (presence/{uid} + presence/admin_status for full admin)
+  const presenceDisplayName = (
+    isAdminAccount
+      ? user?.displayName || 'الإدارة'
+      : profile?.displayName || (cachedUiHint?.uid === userUid ? cachedUiHint.displayName : '') || 'طالب'
+  )
+    .trim()
+    .slice(0, 100);
+
+  useEffect(() => {
+    if (!authReady || !profileReady || !userUid || !userEmailVerified) return;
+    if (!isAdminAccount && !hasProfile) return;
+
+    const role: 'student' | 'admin' | 'viewer' = isFullAdminFlag
+      ? 'admin'
+      : isAdminAccount
+        ? 'viewer'
+        : 'student';
+
+    const writePresence = (online: boolean) => {
+      const payload: Record<string, unknown> = {
+        uid: userUid,
+        displayName: presenceDisplayName || (role === 'student' ? 'طالب' : 'الإدارة'),
+        role,
+        isOnline: online,
+        lastSeenAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (role === 'student' && studentGradeForBadge !== null && isSupportedGrade(studentGradeForBadge)) {
+        payload.gradeId = studentGradeForBadge;
+      }
+      void setDoc(doc(db, 'presence', userUid), payload).catch(() => {});
+
+      if (isFullAdminFlag) {
+        void setDoc(doc(db, 'presence', 'admin_status'), {
+          isOnline: online,
+          lastSeenAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    };
+
+    writePresence(!document.hidden);
+
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) {
+        writePresence(true);
+      }
+    }, 60_000);
+
+    const handleVisibility = () => {
+      writePresence(!document.hidden);
+    };
+
+    const handlePageHide = () => {
+      writePresence(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [
+    authReady,
+    profileReady,
+    userUid,
+    userEmailVerified,
+    isAdminAccount,
+    isFullAdminFlag,
+    hasProfile,
+    studentGradeForBadge,
+    presenceDisplayName,
+  ]);
+
+  // Silently ensure Web Push subscription stays synced once user already granted permission
+  useEffect(() => {
+    if (!authReady || !profileReady || !userUid || !userEmailVerified) return;
+    if (!isAdminAccount && !hasProfile) return;
+    if (getNotificationPermission() !== 'granted') return;
+    const role: 'student' | 'admin' | 'viewer' = isFullAdminFlag
+      ? 'admin'
+      : isAdminAccount
+        ? 'viewer'
+        : 'student';
+    void subscribeToWebPush({
+      uid: userUid,
+      role,
+      gradeId: studentGradeForBadge ?? undefined,
+    });
+  }, [authReady, profileReady, userUid, userEmailVerified, isAdminAccount, isFullAdminFlag, hasProfile, studentGradeForBadge]);
+
   const refreshProfile = useCallback(async () => {
     if (!user) return;
     await loadUserRecords(user);
@@ -432,9 +609,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const loginWithGoogle = useCallback(async () => {
     try {
-      await setPersistence(auth, browserSessionPersistence);
+      await setPersistence(auth, browserLocalPersistence);
       await signInWithPopup(auth, googleProvider);
-      showToast('تم تسجيل الدخول بنجاح في هذه التابة', 'success');
+      showToast('تم تسجيل الدخول بنجاح', 'success');
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'تعذر تسجيل الدخول بحساب Google';
       if (!msg.includes('popup-closed-by-user')) {
@@ -445,17 +622,47 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const logout = useCallback(async () => {
     try {
+      if (user?.uid && user.emailVerified) {
+        const role: 'student' | 'admin' | 'viewer' = isFullAdminFlag
+          ? 'admin'
+          : isAdminAccount
+            ? 'viewer'
+            : 'student';
+        const offlinePayload: Record<string, unknown> = {
+          uid: user.uid,
+          displayName: presenceDisplayName || (role === 'student' ? 'طالب' : 'الإدارة'),
+          role,
+          isOnline: false,
+          lastSeenAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (role === 'student' && studentGradeForBadge !== null && isSupportedGrade(studentGradeForBadge)) {
+          offlinePayload.gradeId = studentGradeForBadge;
+        }
+        await Promise.allSettled([
+          setDoc(doc(db, 'presence', user.uid), offlinePayload),
+          isFullAdminFlag
+            ? setDoc(doc(db, 'presence', 'admin_status'), {
+                isOnline: false,
+                lastSeenAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            : Promise.resolve(),
+          unsubscribeFromWebPush(user.uid),
+        ]);
+      }
       await signOut(auth);
       clearDriveAccessToken();
       setDriveConnected(false);
       setProfile(null);
       setAdminRole(null);
       setUnreadCount(0);
-      showToast('تم تسجيل الخروج من هذه التابة فقط', 'info');
+      updateHint(null);
+      showToast('تم تسجيل الخروج بنجاح', 'info');
     } catch {
       showToast('حدث خطأ أثناء تسجيل الخروج', 'error');
     }
-  }, [showToast]);
+  }, [user, isFullAdminFlag, isAdminAccount, presenceDisplayName, studentGradeForBadge, updateHint, showToast]);
 
   const disconnectGoogleDrive = useCallback(() => {
     clearDriveAccessToken();
@@ -464,7 +671,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const connectGoogleDrive = useCallback(async (): Promise<string | null> => {
     try {
-      await setPersistence(auth, browserSessionPersistence);
+      await setPersistence(auth, browserLocalPersistence);
       if (auth.currentUser?.email) {
         driveProvider.setCustomParameters({
           login_hint: auth.currentUser.email,
@@ -496,9 +703,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const isAdmin = adminRole === 'admin' || adminRole === 'viewer';
   const isFullAdmin = adminRole === 'admin';
 
-  // Require mandatory phone, grade (4-9), and school for all non-admin students
   const needsProfileCompletion = Boolean(
     authReady &&
+      profileReady &&
       user &&
       !isAdmin &&
       (!profile ||
@@ -514,6 +721,8 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       value={{
         user,
         authReady,
+        profileReady,
+        cachedUiHint,
         profile,
         needsProfileCompletion,
         adminRole,

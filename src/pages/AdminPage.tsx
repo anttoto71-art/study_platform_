@@ -63,6 +63,7 @@ import {
   type LibraryItem,
   type NotificationItem,
   type PlatformSettings,
+  type PresenceDoc,
   type StudentProfile,
   type SupportRequest,
   type SystemAlert,
@@ -70,10 +71,14 @@ import {
 import {
   downloadCsv,
   formatArabicDate,
-  getTimestampMs,
   isValidEgyptianPhone,
   normalizeDigits,
 } from '../utils/arabic';
+import {
+  formatLastSeenArabic,
+  isUserOnlineNow,
+  triggerPushToStudents,
+} from '../utils/browserNotifications';
 import {seedStarterContent} from '../utils/seedData';
 import {useSEO} from '../utils/seo';
 import {AdminExamsTab} from './admin/AdminExamsTab';
@@ -148,6 +153,8 @@ export const AdminPage: React.FC = () => {
   const [auditLogs, setAuditLogs] = useState<AdminAudit[]>([]);
   const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
   const [adminMembers, setAdminMembers] = useState<AdminMember[]>([]);
+  const [presenceMap, setPresenceMap] = useState<Record<string, PresenceDoc>>({});
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   // Students filters & edit modal
   const [studentSearch, setStudentSearch] = useState('');
@@ -231,6 +238,7 @@ export const AdminPage: React.FC = () => {
       setAuditLogs([]);
       setSupportRequests([]);
       setAdminMembers([]);
+      setPresenceMap({});
       setLoading(false);
       return;
     }
@@ -323,12 +331,30 @@ export const AdminPage: React.FC = () => {
         },
         (err) => console.error('Admin live admins error:', err),
       ),
+      onSnapshot(
+        query(collection(db, 'presence'), limit(300)),
+        (snap) => {
+          const next: Record<string, PresenceDoc> = {};
+          for (const d of snap.docs) {
+            if (d.id === 'admin_status') continue;
+            next[d.id] = d.data() as PresenceDoc;
+          }
+          setPresenceMap(next);
+        },
+        (err) => console.error('Admin live presence error:', err),
+      ),
     ];
 
     return () => {
       for (const unsub of unsubs) unsub();
     };
   }, [authReady, userUid, isAdmin, reloadKey]);
+
+  // Re-evaluate live online status every 30s so disconnected users flip off promptly
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const loadAll = useCallback(async () => {
     setReloadKey((k) => k + 1);
@@ -354,11 +380,13 @@ export const AdminPage: React.FC = () => {
     [user, isFullAdmin],
   );
 
-  // KPI calculations
+  // KPI calculations (live real-time presence)
   const onlineStudents = useMemo(() => {
-    const cutoff = Date.now() - 5 * 60 * 1000;
-    return students.filter((s) => getTimestampMs(s.lastSeenAt) > cutoff);
-  }, [students]);
+    return students.filter((s) => {
+      const p = presenceMap[s.uid];
+      return isUserOnlineNow(p?.isOnline, p?.lastSeenAt, nowTick);
+    });
+  }, [students, presenceMap, nowTick]);
 
   const pendingAttempts = useMemo(
     () => attempts.filter((a) => a.hasPendingEssay || a.gradingStatus === 'pending'),
@@ -634,6 +662,15 @@ export const AdminPage: React.FC = () => {
         ref.id,
         `إرسال إشعار "${cleanTitle}" إلى ${payload.target}`,
       );
+      triggerPushToStudents({
+        target: notifTargetMode,
+        gradeId: notifTargetMode === 'grade' ? notifGradeId : undefined,
+        targetUid: notifTargetMode === 'student' ? notifStudentUid : undefined,
+        title: cleanTitle,
+        body: cleanBody,
+        url: cleanLink,
+        tag: `notif-${ref.id}`,
+      });
       setNotifTitle('');
       setNotifBody('');
       setNotifLink('/notifications');
@@ -946,10 +983,23 @@ export const AdminPage: React.FC = () => {
 
             {/* 5 KPI Stats */}
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">إجمالي المسجلين</div>
+                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {students.length}
+                </div>
+              </div>
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-4">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                  متصلون الآن
+                </div>
+                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-emerald-800 dark:text-emerald-300">
+                  {onlineStudents.length}
+                </div>
+              </div>
               {[
-                {label: 'الطلاب', val: students.length},
                 {label: 'المحاولات', val: attempts.length},
-                {label: 'نشطون مؤخرًا', val: onlineStudents.length},
                 {label: 'معلّق للتصحيح', val: pendingAttempts.length},
                 {label: 'تنبيهات مفتوحة', val: openAlerts.length},
               ].map((kpi) => (
@@ -985,16 +1035,19 @@ export const AdminPage: React.FC = () => {
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
                 <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-[#0B57D0]" />
-                  الطلاب النشطون مؤخرًا
+                  <Activity className="w-4 h-4 text-emerald-600" />
+                  الطلاب المتصلون الآن ({onlineStudents.length})
                 </h2>
                 {onlineStudents.length === 0 ? (
-                  <p className="text-xs text-slate-500">لا يوجد طلاب نشطون خلال آخر 5 دقائق.</p>
+                  <p className="text-xs text-slate-500">لا يوجد طلاب متصلون في هذه اللحظة.</p>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
                     {onlineStudents.slice(0, 8).map((s) => (
                       <div key={s.uid} className="py-2.5 flex items-center justify-between text-xs">
-                        <span className="font-semibold text-slate-900 dark:text-white">{s.displayName}</span>
+                        <span className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                          <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                          {s.displayName}
+                        </span>
                         <span className="text-slate-500">{getGradeName(s.gradeId)}</span>
                       </div>
                     ))}
@@ -1093,7 +1146,26 @@ export const AdminPage: React.FC = () => {
                           <td className="py-3 px-4 text-xs font-mono whitespace-nowrap">{s.phone || '—'}</td>
                           <td className="py-3 px-4 text-xs">{s.school || '—'}</td>
                           <td className="py-3 px-4 text-xs font-mono tabular-nums">{stuAttCount}</td>
-                          <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">{formatArabicDate(s.lastSeenAt)}</td>
+                          <td className="py-3 px-4 text-xs whitespace-nowrap">
+                            {(() => {
+                              const p = presenceMap[s.uid];
+                              const online = isUserOnlineNow(p?.isOnline, p?.lastSeenAt, nowTick);
+                              if (online) {
+                                return (
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                                    <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                                    متصل الآن
+                                  </span>
+                                );
+                              }
+                              const last = p?.lastSeenAt || s.lastSeenAt;
+                              return (
+                                <span className="text-slate-500 tabular-nums">
+                                  {last ? formatLastSeenArabic(last, nowTick) : formatArabicDate(s.lastSeenAt)}
+                                </span>
+                              );
+                            })()}
+                          </td>
                           {isFullAdmin && (
                             <td className="py-3 px-4 text-left whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">

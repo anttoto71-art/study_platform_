@@ -123,6 +123,15 @@ export const PracticePage: React.FC = () => {
     setAnswers((p) => ({...p, [m.id]: copy.join(' | ')}));
   };
 
+  if (!authReady) {
+    return (
+      <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+        <div className="h-10 w-48 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+        <div className="h-52 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+      </main>
+    );
+  }
+
   if (!user) {
     return (
       <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-4">

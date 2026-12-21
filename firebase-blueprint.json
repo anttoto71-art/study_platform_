@@ -321,6 +321,8 @@
         "lastMessageAt": { "type": "string", "format": "date-time" },
         "unreadForAdmin": { "type": "integer" },
         "unreadForStudent": { "type": "integer" },
+        "studentLastReadAt": { "type": "string", "format": "date-time" },
+        "adminLastReadAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -337,6 +339,48 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["sender", "senderName", "text", "createdAt"]
+    },
+    "Presence": {
+      "title": "Presence",
+      "description": "Real-time user online status and last seen heartbeat keyed by UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "gradeId": { "type": "integer" },
+        "isOnline": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "isOnline", "lastSeenAt", "updatedAt"]
+    },
+    "AdminPresenceStatus": {
+      "title": "AdminPresenceStatus",
+      "description": "Non-PII aggregate admin online indicator readable by signed-in students.",
+      "type": "object",
+      "properties": {
+        "isOnline": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["isOnline", "lastSeenAt", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Web Push VAPID subscription record keyed by owner UID and endpoint hash.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "gradeId": { "type": "integer" },
+        "endpoint": { "type": "string", "maxLength": 1000 },
+        "p256dh": { "type": "string", "maxLength": 300 },
+        "auth": { "type": "string", "maxLength": 200 },
+        "userAgent": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "endpoint", "p256dh", "auth", "updatedAt"]
     }
   },
   "firestore": {
@@ -419,6 +463,18 @@
     "/supportChats/{studentId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/SupportChatMessage" },
       "description": "Immutable message history for student support chats (AI + admin + student)."
+    },
+    "/presence/admin_status": {
+      "schema": { "$ref": "#/entities/AdminPresenceStatus" },
+      "description": "Non-PII admin online status readable by signed-in users."
+    },
+    "/presence/{uid}": {
+      "schema": { "$ref": "#/entities/Presence" },
+      "description": "Per-user live presence heartbeat for admin dashboard and chat indicators."
+    },
+    "/pushSubscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Web Push subscriptions for background notifications when app is closed."
     }
   }
 }

@@ -1,6 +1,6 @@
 import {initializeApp} from 'firebase/app';
 import {
-  browserSessionPersistence,
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
   setPersistence,
@@ -16,13 +16,12 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
-// Isolate auth session per browser tab so signing into /admin and student tabs
-// with different Google accounts NEVER overwrites the other tab.
+// Persist auth session across tabs and installed PWA restarts until explicit manual logout.
 export const authPersistenceReady: Promise<void> = setPersistence(
   auth,
-  browserSessionPersistence,
+  browserLocalPersistence,
 ).catch((err) => {
-  console.error('Failed to enable session persistence:', err);
+  console.error('Failed to enable local persistence:', err);
 });
 
 export const googleProvider = new GoogleAuthProvider();

@@ -308,6 +308,8 @@ export interface SupportChat {
   lastMessageAt?: TimestampLike | null;
   unreadForAdmin: number;
   unreadForStudent: number;
+  studentLastReadAt?: TimestampLike | null;
+  adminLastReadAt?: TimestampLike | null;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
 }
@@ -318,6 +320,33 @@ export interface SupportChatMessage {
   senderName: string;
   text: string;
   createdAt?: TimestampLike | null;
+}
+
+export interface PresenceDoc {
+  uid: string;
+  displayName: string;
+  role: 'student' | 'admin' | 'viewer';
+  gradeId?: number;
+  isOnline: boolean;
+  lastSeenAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface AdminPresenceStatusDoc {
+  isOnline: boolean;
+  lastSeenAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface PushSubscriptionDoc {
+  uid: string;
+  role: 'student' | 'admin' | 'viewer';
+  gradeId?: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent?: string;
+  updatedAt?: TimestampLike | null;
 }
 
 export const getGradeName = (id: number) => GRADES.find((g) => g.id === id)?.name ?? `الصف ${id}`;

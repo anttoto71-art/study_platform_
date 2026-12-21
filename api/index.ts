@@ -1,5 +1,6 @@
 import express, {type NextFunction, type Request, type Response} from 'express';
 import crypto from 'crypto';
+import {sendNotification, setVapidDetails} from 'web-push';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'anttoto71@gmail.com';
 const PUBLIC_FIREBASE_PROJECT_ID = 'gen-lang-client-0491724109';
@@ -441,6 +442,120 @@ function sameOriginGuard(req: Request, res: Response, next: NextFunction): void 
   }
 }
 
+function getVapidConfig(): {publicKey: string; privateKey: string; subject: string} | null {
+  const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  const rawSubject = (process.env.VAPID_SUBJECT || `mailto:${BOOTSTRAP_ADMIN_EMAIL}`).trim();
+  if (!publicKey || !privateKey) return null;
+  const subject =
+    rawSubject.startsWith('mailto:') || rawSubject.startsWith('https://')
+      ? rawSubject
+      : `mailto:${rawSubject}`;
+  return {publicKey, privateKey, subject};
+}
+
+function sanitizePushUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed.slice(0, 240);
+  }
+  return '/';
+}
+
+interface StoredPushSub {
+  docName: string;
+  uid: string;
+  role: string;
+  gradeId?: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+async function listPushSubscriptionsViaRest(idToken: string): Promise<StoredPushSub[]> {
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID,
+  )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/pushSubscriptions?pageSize=300`;
+  const resp = await fetch(baseUrl, {
+    headers: {Authorization: `Bearer ${idToken}`},
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!resp.ok) return [];
+  const data = (await resp.json()) as {
+    documents?: Array<{
+      name?: string;
+      fields?: {
+        uid?: {stringValue?: string};
+        role?: {stringValue?: string};
+        gradeId?: {integerValue?: string; doubleValue?: number};
+        endpoint?: {stringValue?: string};
+        p256dh?: {stringValue?: string};
+        auth?: {stringValue?: string};
+      };
+    }>;
+  };
+  const docs = Array.isArray(data.documents) ? data.documents : [];
+  const results: StoredPushSub[] = [];
+  for (const d of docs) {
+    const f = d.fields;
+    const endpoint = f?.endpoint?.stringValue || '';
+    const p256dh = f?.p256dh?.stringValue || '';
+    const auth = f?.auth?.stringValue || '';
+    if (!d.name || !endpoint.startsWith('https://') || !p256dh || !auth) continue;
+    const rawGrade = f?.gradeId?.integerValue ?? f?.gradeId?.doubleValue;
+    results.push({
+      docName: d.name,
+      uid: f?.uid?.stringValue || '',
+      role: f?.role?.stringValue || 'student',
+      gradeId: rawGrade !== undefined ? Number(rawGrade) : undefined,
+      endpoint,
+      p256dh,
+      auth,
+    });
+  }
+  return results;
+}
+
+async function deleteFirestoreDocViaRest(docName: string, idToken: string): Promise<void> {
+  const url = `https://firestore.googleapis.com/v1/${docName}`;
+  await fetch(url, {
+    method: 'DELETE',
+    headers: {Authorization: `Bearer ${idToken}`},
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => {});
+}
+
+function parseAdminEnvSubscriptions(): Array<{endpoint: string; keys: {p256dh: string; auth: string}}> {
+  const raw = (process.env.ADMIN_PUSH_SUBSCRIPTION_JSON || '').trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    const valid: Array<{endpoint: string; keys: {p256dh: string; auth: string}}> = [];
+    for (const item of list) {
+      const sub = item as {endpoint?: unknown; keys?: {p256dh?: unknown; auth?: unknown}};
+      if (
+        typeof sub?.endpoint === 'string' &&
+        sub.endpoint.startsWith('https://') &&
+        typeof sub?.keys?.p256dh === 'string' &&
+        sub.keys.p256dh.length > 0 &&
+        typeof sub?.keys?.auth === 'string' &&
+        sub.keys.auth.length > 0
+      ) {
+        valid.push({
+          endpoint: sub.endpoint,
+          keys: {p256dh: sub.keys.p256dh, auth: sub.keys.auth},
+        });
+      }
+    }
+    return valid;
+  } catch {
+    console.error('Invalid ADMIN_PUSH_SUBSCRIPTION_JSON format');
+    return [];
+  }
+}
+
 export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
@@ -462,7 +577,160 @@ export function createApiApp(): express.Express {
       service: 'study-platform',
       aiConfigured: Boolean(getAiConfig()),
       aiModel: getActiveAiModel(),
+      pushConfigured: Boolean(getVapidConfig()),
     });
+  });
+
+  // Public Web Push configuration (returns ONLY the public VAPID key)
+  app.get('/api/push/config', (_req, res) => {
+    const vapid = getVapidConfig();
+    res.json({
+      configured: Boolean(vapid),
+      publicKey: vapid ? vapid.publicKey : '',
+    });
+  });
+
+  // Send Web Push notifications to students (Admin only)
+  app.post('/api/push/send', sameOriginGuard, requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    const rawToken = req.rawIdToken!;
+
+    if (!consumeRateLimit(`push_send_${uid}`, 60, 60 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم تجاوز الحد المسموح لإرسال الإشعارات حاليًا.'});
+      return;
+    }
+
+    const vapid = getVapidConfig();
+    if (!vapid) {
+      res.json({ok: true, configured: false, sent: 0, skipped: 'vapid_not_configured'});
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      title?: unknown;
+      body?: unknown;
+      url?: unknown;
+      tag?: unknown;
+      target?: unknown;
+      gradeId?: unknown;
+      targetUid?: unknown;
+    };
+
+    const title = String(body.title || 'منصة المذاكرة').trim().slice(0, 120);
+    const msgBody = String(body.body || '').trim().slice(0, 280);
+    const url = sanitizePushUrl(body.url);
+    const tag = String(body.tag || 'study-platform').trim().slice(0, 80);
+    const target = body.target === 'grade' || body.target === 'student' ? body.target : 'all';
+    const gradeId = Number(body.gradeId);
+    const targetUid = String(body.targetUid || '').trim().slice(0, 128);
+
+    if (!msgBody) {
+      res.status(400).json({ok: false, error: 'نص الإشعار مطلوب.'});
+      return;
+    }
+
+    try {
+      const allSubs = await listPushSubscriptionsViaRest(rawToken);
+      const matched = allSubs.filter((sub) => {
+        if (target === 'student') return sub.uid === targetUid;
+        if (target === 'grade') return sub.role === 'student' && sub.gradeId === gradeId;
+        return sub.role === 'student';
+      });
+
+      if (matched.length === 0) {
+        res.json({ok: true, configured: true, sent: 0, failed: 0});
+        return;
+      }
+
+      setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+      const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
+
+      let sent = 0;
+      let failed = 0;
+      const expiredDocs: string[] = [];
+
+      await Promise.allSettled(
+        matched.map(async (sub) => {
+          try {
+            await sendNotification(
+              {endpoint: sub.endpoint, keys: {p256dh: sub.p256dh, auth: sub.auth}},
+              payloadStr,
+              {TTL: 60 * 60 * 24},
+            );
+            sent += 1;
+          } catch (err) {
+            failed += 1;
+            const statusCode = (err as {statusCode?: number})?.statusCode;
+            if (statusCode === 404 || statusCode === 410) {
+              expiredDocs.push(sub.docName);
+            }
+          }
+        }),
+      );
+
+      if (expiredDocs.length > 0) {
+        await Promise.allSettled(expiredDocs.map((docName) => deleteFirestoreDocViaRest(docName, rawToken)));
+      }
+
+      res.json({ok: true, configured: true, sent, failed, expiredCleaned: expiredDocs.length});
+    } catch (error) {
+      console.error('Push send error:', error instanceof Error ? error.message : 'unknown');
+      res.status(502).json({ok: false, error: 'تعذر إرسال إشعارات الخلفية حاليًا.'});
+    }
+  });
+
+  // Notify admin device(s) in background when a student sends a chat message or handoff request
+  app.post('/api/push/notify-admin', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    if (!consumeRateLimit(`push_admin_${uid}`, 30, 60 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم تجاوز حد التنبيهات حاليًا.'});
+      return;
+    }
+
+    const vapid = getVapidConfig();
+    if (!vapid) {
+      res.json({ok: true, configured: false, sent: 0, skipped: 'vapid_not_configured'});
+      return;
+    }
+
+    const adminSubs = parseAdminEnvSubscriptions();
+    if (adminSubs.length === 0) {
+      res.json({ok: true, configured: true, sent: 0, skipped: 'no_admin_subscription'});
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      title?: unknown;
+      body?: unknown;
+      url?: unknown;
+      tag?: unknown;
+    };
+
+    const title = String(body.title || 'رسالة جديدة في منصة المذاكرة').trim().slice(0, 120);
+    const msgBody = String(body.body || 'اضغط لفتح محادثات الطلاب').trim().slice(0, 280);
+    const url = sanitizePushUrl(body.url || '/admin');
+    const tag = String(body.tag || 'admin-chat').trim().slice(0, 80);
+
+    try {
+      setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+      const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
+      let sent = 0;
+      let failed = 0;
+      await Promise.allSettled(
+        adminSubs.map(async (sub) => {
+          try {
+            await sendNotification(sub, payloadStr, {TTL: 60 * 60 * 12});
+            sent += 1;
+          } catch {
+            failed += 1;
+          }
+        }),
+      );
+      res.json({ok: true, configured: true, sent, failed});
+    } catch (error) {
+      console.error('Admin push error:', error instanceof Error ? error.message : 'unknown');
+      res.status(502).json({ok: false, error: 'تعذر إرسال تنبيه الإدارة حاليًا.'});
+    }
   });
 
   // Live Groq / OpenAI-compatible connectivity check (Admin only)

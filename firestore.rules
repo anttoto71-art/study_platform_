@@ -334,7 +334,7 @@ service cloud.firestore {
 
     function isValidSupportChat(data) {
       return data.keys().hasAll(['studentUid', 'studentName', 'studentEmail', 'gradeId', 'status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['studentUid', 'studentName', 'studentEmail', 'gradeId', 'status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['studentUid', 'studentName', 'studentEmail', 'gradeId', 'status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'studentLastReadAt', 'adminLastReadAt', 'createdAt', 'updatedAt']) &&
         isValidId(data.studentUid) &&
         data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
         data.studentEmail is string && data.studentEmail.size() <= 160 &&
@@ -345,6 +345,8 @@ service cloud.firestore {
         data.lastMessageAt is timestamp &&
         data.unreadForAdmin is int && data.unreadForAdmin >= 0 && data.unreadForAdmin <= 10000 &&
         data.unreadForStudent is int && data.unreadForStudent >= 0 && data.unreadForStudent <= 10000 &&
+        (!('studentLastReadAt' in data) || data.studentLastReadAt is timestamp) &&
+        (!('adminLastReadAt' in data) || data.adminLastReadAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -356,6 +358,40 @@ service cloud.firestore {
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
         data.createdAt is timestamp;
+    }
+
+    function isValidPresenceDoc(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'isOnline', 'lastSeenAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'gradeId', 'isOnline', 'lastSeenAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['student', 'admin', 'viewer'] &&
+        (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
+        data.isOnline is bool &&
+        data.lastSeenAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminPresenceStatus(data) {
+      return data.keys().hasAll(['isOnline', 'lastSeenAt', 'updatedAt']) &&
+        data.keys().hasOnly(['isOnline', 'lastSeenAt', 'updatedAt']) &&
+        data.isOnline is bool &&
+        data.lastSeenAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll(['uid', 'role', 'endpoint', 'p256dh', 'auth', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'gradeId', 'endpoint', 'p256dh', 'auth', 'userAgent', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.role in ['student', 'admin', 'viewer'] &&
+        (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
+        data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 1000 &&
+        data.endpoint.matches('^https://.*') &&
+        data.p256dh is string && data.p256dh.size() >= 10 && data.p256dh.size() <= 300 &&
+        data.auth is string && data.auth.size() >= 8 && data.auth.size() <= 200 &&
+        (!('userAgent' in data) || isOptString(data.userAgent, 200)) &&
+        data.updatedAt is timestamp;
     }
 
     // ------------------------------------------------------------------
@@ -540,8 +576,8 @@ service cloud.firestore {
       allow list: if isViewerOrAdmin();
       allow create: if isVerifiedUser() && !isViewerOrAdmin() && isValidId(studentId) && isOwner(studentId) && isValidSupportChat(incoming()) && incoming().studentUid == studentId && incoming().status in ['ai', 'waiting_admin'] && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(studentId) && isValidSupportChat(incoming()) && incoming().studentUid == existing().studentUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
-        (isFullAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'updatedAt'])) ||
-        (isOwner(studentId) && !isViewerOrAdmin() && (incoming().status == existing().status || incoming().status in ['ai', 'waiting_admin']) && incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentEmail', 'gradeId', 'status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'updatedAt']))
+        (isFullAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'adminLastReadAt', 'updatedAt'])) ||
+        (isOwner(studentId) && !isViewerOrAdmin() && (incoming().status == existing().status || incoming().status in ['ai', 'waiting_admin']) && incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentEmail', 'gradeId', 'status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'studentLastReadAt', 'updatedAt']))
       );
       allow delete: if isFullAdmin() && isValidId(studentId);
 
@@ -554,6 +590,42 @@ service cloud.firestore {
         );
         allow delete: if isFullAdmin() && isValidId(studentId) && isValidId(messageId);
       }
+    }
+
+    match /presence/admin_status {
+      allow get: if isSignedIn();
+      allow create, update: if isFullAdmin() && isValidAdminPresenceStatus(incoming()) && incoming().updatedAt == request.time;
+    }
+
+    match /presence/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && uid != 'admin_status' && (isOwner(uid) || isViewerOrAdmin());
+      allow list: if isViewerOrAdmin();
+      allow create, update: if isVerifiedUser() && isValidId(uid) && uid != 'admin_status' && isOwner(uid) && isValidPresenceDoc(incoming()) && incoming().uid == uid && incoming().updatedAt == request.time && (
+        (isFullAdmin() && incoming().role == 'admin') ||
+        (isViewerOrAdmin() && !isFullAdmin() && incoming().role == 'viewer') ||
+        (!isViewerOrAdmin() && incoming().role == 'student')
+      );
+      allow delete: if isFullAdmin() && isValidId(uid) && uid != 'admin_status';
+    }
+
+    match /pushSubscriptions/{subId} {
+      allow get: if isSignedIn() && isValidId(subId) && (
+        isViewerOrAdmin() ||
+        (resource == null && subId.matches('^' + request.auth.uid + '_.*')) ||
+        (resource != null && resource.data.uid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (isViewerOrAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(subId) && isValidPushSubscription(incoming()) && incoming().uid == request.auth.uid && incoming().updatedAt == request.time && (
+        (isFullAdmin() && incoming().role == 'admin') ||
+        (isViewerOrAdmin() && !isFullAdmin() && incoming().role == 'viewer') ||
+        (!isViewerOrAdmin() && incoming().role == 'student')
+      );
+      allow update: if isVerifiedUser() && isValidId(subId) && isValidPushSubscription(incoming()) && incoming().uid == existing().uid && incoming().uid == request.auth.uid && incoming().updatedAt == request.time && (
+        (isFullAdmin() && incoming().role == 'admin') ||
+        (isViewerOrAdmin() && !isFullAdmin() && incoming().role == 'viewer') ||
+        (!isViewerOrAdmin() && incoming().role == 'student')
+      );
+      allow delete: if isSignedIn() && isValidId(subId) && (resource.data.uid == request.auth.uid || isFullAdmin());
     }
   }
 }
