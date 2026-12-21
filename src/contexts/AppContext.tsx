@@ -16,6 +16,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -39,8 +40,10 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_SETTINGS,
   DEFAULT_SUBJECT_NAMES,
+  getGradeShort,
   isSupportedGrade,
   type AdminRole,
+  type NotificationActivityItem,
   type PlatformSettings,
   type StudentProfile,
   type SubjectItem,
@@ -50,9 +53,15 @@ import {isValidEgyptianPhone, naturalCompareAr, normalizeArabicSearch} from '../
 import {CompleteProfileModal} from '../components/CompleteProfileModal';
 import {
   getNotificationPermission,
+  playAlertChime,
+  showAppNotification,
   subscribeToWebPush,
   unsubscribeFromWebPush,
 } from '../utils/browserNotifications';
+import {
+  fetchUserNotifications,
+  subscribeToUserNotifications,
+} from '../utils/notificationQueries';
 
 export interface ToastMessage {
   id: string;
@@ -339,22 +348,14 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return;
     }
     try {
-      const [notifSnap, readsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'notifications'), limit(200))),
+      const [notifs, readsSnap] = await Promise.all([
+        fetchUserNotifications({uid: user.uid, isAdmin: false, gradeId: profile.gradeId}),
         getDocs(query(collection(db, 'notificationReads'), where('uid', '==', user.uid), limit(300))),
       ]);
       const readIds = new Set(readsSnap.docs.map((d) => String(d.data().notifId)));
-      const relevant = notifSnap.docs.filter((d) => {
-        const data = d.data();
-        const isForMe =
-          data.target === 'all' ||
-          data.targetUid === user.uid ||
-          data.gradeId === profile.gradeId;
-        return isForMe && !readIds.has(d.id);
-      });
-      setUnreadCount(relevant.length);
-    } catch {
-      // ignore non-critical badge count error
+      setUnreadCount(notifs.filter((n) => !readIds.has(n.id)).length);
+    } catch (err) {
+      console.error('refreshUnreadCount error:', err);
     }
   }, [user, profile, adminRole]);
 
@@ -457,55 +458,55 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   // Live real-time listener for student unread notification count (admins always see 0)
   useEffect(() => {
-    if (!authReady || !userUid || isAdminAccount || !hasProfile) {
+    if (!authReady || !profileReady || !userUid || isAdminAccount || !hasProfile) {
       setUnreadCount(0);
       return;
     }
-    let latestNotifs: Array<{id: string; target?: string; targetUid?: string; gradeId?: number}> = [];
+    let latestNotifIds: string[] = [];
     let latestReadIds = new Set<string>();
+    let notifsLoaded = false;
+    let readsLoaded = false;
 
     const recomputeUnread = () => {
-      const relevant = latestNotifs.filter((n) => {
-        const isForMe =
-          n.target === 'all' ||
-          n.targetUid === userUid ||
-          (studentGradeForBadge !== null && n.gradeId === studentGradeForBadge);
-        return isForMe && !latestReadIds.has(n.id);
-      });
-      setUnreadCount(relevant.length);
+      if (!notifsLoaded || !readsLoaded) return;
+      const count = latestNotifIds.filter((id) => !latestReadIds.has(id)).length;
+      setUnreadCount(count);
     };
 
-    const unsubNotifs = onSnapshot(
-      query(collection(db, 'notifications'), limit(200)),
-      (snap) => {
-        latestNotifs = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            target: typeof data.target === 'string' ? data.target : undefined,
-            targetUid: typeof data.targetUid === 'string' ? data.targetUid : undefined,
-            gradeId: typeof data.gradeId === 'number' ? data.gradeId : undefined,
-          };
-        });
+    const unsubNotifs = subscribeToUserNotifications({
+      uid: userUid,
+      isAdmin: false,
+      gradeId: studentGradeForBadge,
+      onData: (list) => {
+        latestNotifIds = list.map((n) => n.id);
+        notifsLoaded = true;
         recomputeUnread();
       },
-      () => {},
-    );
+      onError: () => {
+        notifsLoaded = true;
+        recomputeUnread();
+      },
+    });
 
     const unsubReads = onSnapshot(
       query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(300)),
       (snap) => {
         latestReadIds = new Set(snap.docs.map((d) => String(d.data().notifId)));
+        readsLoaded = true;
         recomputeUnread();
       },
-      () => {},
+      (err) => {
+        console.error('NotificationReads listener error:', err);
+        readsLoaded = true;
+        recomputeUnread();
+      },
     );
 
     return () => {
       unsubNotifs();
       unsubReads();
     };
-  }, [authReady, userUid, isAdminAccount, hasProfile, studentGradeForBadge]);
+  }, [authReady, profileReady, userUid, isAdminAccount, hasProfile, studentGradeForBadge]);
 
   // Real-time presence heartbeat (presence/{uid} + presence/admin_status for full admin)
   const presenceDisplayName = (
@@ -526,7 +527,14 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         ? 'viewer'
         : 'student';
 
-    const writePresence = (online: boolean) => {
+    let hideTimer: number | null = null;
+    let lastOnlineWriteAt = 0;
+
+    const writePresence = (online: boolean, force = false) => {
+      const now = Date.now();
+      if (online && !force && now - lastOnlineWriteAt < 8_000) return;
+      if (online) lastOnlineWriteAt = now;
+
       const payload: Record<string, unknown> = {
         uid: userUid,
         displayName: presenceDisplayName || (role === 'student' ? 'طالب' : 'الإدارة'),
@@ -538,39 +546,87 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       if (role === 'student' && studentGradeForBadge !== null && isSupportedGrade(studentGradeForBadge)) {
         payload.gradeId = studentGradeForBadge;
       }
-      void setDoc(doc(db, 'presence', userUid), payload).catch(() => {});
+      void setDoc(doc(db, 'presence', userUid), payload).catch((err) => {
+        console.warn('Presence write failed:', err);
+      });
 
       if (isFullAdminFlag) {
         void setDoc(doc(db, 'presence', 'admin_status'), {
           isOnline: online,
           lastSeenAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn('Admin presence status write failed:', err);
+        });
       }
     };
 
-    writePresence(!document.hidden);
+    const clearHideTimer = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+
+    writePresence(!document.hidden, true);
 
     const intervalId = window.setInterval(() => {
-      if (!document.hidden) {
-        writePresence(true);
+      if (!document.hidden && navigator.onLine !== false) {
+        writePresence(true, true);
       }
-    }, 60_000);
+    }, 40_000);
 
     const handleVisibility = () => {
-      writePresence(!document.hidden);
+      if (document.hidden) {
+        clearHideTimer();
+        // Wait 10s before marking offline to avoid flicker during quick tab switches
+        hideTimer = window.setTimeout(() => {
+          hideTimer = null;
+          if (document.hidden) writePresence(false, true);
+        }, 10_000);
+      } else {
+        clearHideTimer();
+        writePresence(true, true);
+      }
+    };
+
+    const handleFocus = () => {
+      if (!document.hidden) {
+        clearHideTimer();
+        writePresence(true);
+      }
+    };
+
+    const handleOnline = () => {
+      if (!document.hidden) {
+        clearHideTimer();
+        writePresence(true, true);
+      }
+    };
+
+    const handleOffline = () => {
+      clearHideTimer();
+      writePresence(false, true);
     };
 
     const handlePageHide = () => {
-      writePresence(false);
+      clearHideTimer();
+      writePresence(false, true);
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     window.addEventListener('pagehide', handlePageHide);
 
     return () => {
+      clearHideTimer();
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('pagehide', handlePageHide);
     };
   }, [
@@ -601,6 +657,49 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       gradeId: studentGradeForBadge ?? undefined,
     });
   }, [authReady, profileReady, userUid, userEmailVerified, isAdminAccount, isFullAdminFlag, hasProfile, studentGradeForBadge]);
+
+  // Real-time admin alert listener for student reactions & comments on notifications
+  useEffect(() => {
+    if (!authReady || !profileReady || !userUid || !isAdminAccount) return;
+    let initialized = false;
+    const seenIds = new Set<string>();
+
+    const unsub = onSnapshot(
+      query(collection(db, 'notificationActivity'), orderBy('createdAt', 'desc'), limit(20)),
+      (snap) => {
+        if (!initialized) {
+          for (const d of snap.docs) seenIds.add(d.id);
+          initialized = true;
+          return;
+        }
+        for (const change of snap.docChanges()) {
+          if (change.type !== 'added' || seenIds.has(change.doc.id)) continue;
+          seenIds.add(change.doc.id);
+          const act = change.doc.data() as NotificationActivityItem;
+          if (act.role !== 'student') continue;
+          const gradeLabel = act.gradeId ? ` (${getGradeShort(act.gradeId)})` : '';
+          const shortTitle = (act.notifTitle || 'إشعار').slice(0, 50);
+          const text =
+            act.kind === 'reaction'
+              ? `${act.userName}${gradeLabel} تفاعل بـ ${act.emoji || '👍'} على «${shortTitle}»`
+              : `${act.userName}${gradeLabel} علّق على «${shortTitle}»: ${(act.text || '').slice(0, 80)}`;
+          playAlertChime();
+          showToast(text, 'info');
+          void showAppNotification({
+            title: act.kind === 'reaction' ? 'تفاعل جديد على إشعار' : 'تعليق جديد على إشعار',
+            body: text,
+            tag: `notif-act-${change.doc.id}`,
+            url: '/admin?tab=notifications',
+          });
+        }
+      },
+      (err) => {
+        console.error('Admin notificationActivity alert listener error:', err);
+      },
+    );
+
+    return unsub;
+  }, [authReady, profileReady, userUid, isAdminAccount, showToast]);
 
   const refreshProfile = useCallback(async () => {
     if (!user) return;

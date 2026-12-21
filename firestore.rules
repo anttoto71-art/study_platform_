@@ -269,6 +269,58 @@ service cloud.firestore {
         data.readAt is timestamp;
     }
 
+    function canReadParentNotification(notifId) {
+      return isViewerOrAdmin() || (
+        exists(/databases/$(database)/documents/notifications/$(notifId)) && (
+          get(/databases/$(database)/documents/notifications/$(notifId)).data.target == 'all' ||
+          get(/databases/$(database)/documents/notifications/$(notifId)).data.targetUid == request.auth.uid ||
+          get(/databases/$(database)/documents/notifications/$(notifId)).data.gradeId >= 1
+        )
+      );
+    }
+
+    function isValidNotificationEmoji(emoji) {
+      return emoji in ['👍', '❤️', '🔥', '👏', '🎉', '😮'];
+    }
+
+    function isValidNotificationReaction(data) {
+      return data.keys().hasAll(['uid', 'userName', 'role', 'emoji', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'userName', 'role', 'gradeId', 'emoji', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        data.role in ['student', 'admin', 'viewer'] &&
+        (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
+        isValidNotificationEmoji(data.emoji) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationComment(data) {
+      return data.keys().hasAll(['uid', 'userName', 'role', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'userName', 'role', 'gradeId', 'text', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        data.role in ['student', 'admin', 'viewer'] &&
+        (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 600 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotificationActivity(data) {
+      return data.keys().hasAll(['notifId', 'notifTitle', 'uid', 'userName', 'role', 'kind', 'createdAt']) &&
+        data.keys().hasOnly(['notifId', 'notifTitle', 'uid', 'userName', 'role', 'gradeId', 'kind', 'emoji', 'text', 'createdAt']) &&
+        isValidId(data.notifId) &&
+        isOptString(data.notifTitle, 140) &&
+        isValidId(data.uid) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        data.role in ['student', 'admin', 'viewer'] &&
+        (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
+        data.kind in ['reaction', 'comment'] &&
+        (!('emoji' in data) || isValidNotificationEmoji(data.emoji)) &&
+        (!('text' in data) || isOptString(data.text, 600)) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidPlatformSettings(data) {
       return data.keys().hasAll(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedAt']) &&
         data.keys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']) &&
@@ -527,6 +579,32 @@ service cloud.firestore {
         (incoming().type == 'ai_graded' && incoming().targetUid == request.auth.uid)
       );
       allow delete: if isFullAdmin() && isValidId(notifId);
+
+      match /reactions/{userId} {
+        allow get, list: if isSignedIn() && isValidId(notifId) && isValidId(userId) && canReadParentNotification(notifId);
+        allow create: if isVerifiedUser() && isValidId(notifId) && isValidId(userId) && isOwner(userId) && canReadParentNotification(notifId) && isValidNotificationReaction(incoming()) && incoming().uid == userId && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+          (isFullAdmin() && incoming().role == 'admin') ||
+          (!isViewerOrAdmin() && incoming().role == 'student')
+        );
+        allow update: if isVerifiedUser() && isValidId(notifId) && isValidId(userId) && isOwner(userId) && canReadParentNotification(notifId) && isValidNotificationReaction(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['emoji', 'userName', 'gradeId', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(notifId) && isValidId(userId) && (isOwner(userId) || isFullAdmin());
+      }
+
+      match /comments/{commentId} {
+        allow get, list: if isSignedIn() && isValidId(notifId) && isValidId(commentId) && canReadParentNotification(notifId);
+        allow create: if isVerifiedUser() && isValidId(notifId) && isValidId(commentId) && canReadParentNotification(notifId) && isValidNotificationComment(incoming()) && incoming().uid == request.auth.uid && incoming().createdAt == request.time && (
+          (isFullAdmin() && incoming().role == 'admin') ||
+          (!isViewerOrAdmin() && incoming().role == 'student')
+        );
+        allow delete: if isSignedIn() && isValidId(notifId) && isValidId(commentId) && (resource.data.uid == request.auth.uid || isFullAdmin());
+      }
+    }
+
+    match /notificationActivity/{activityId} {
+      allow get: if isViewerOrAdmin() && isValidId(activityId);
+      allow list: if isViewerOrAdmin();
+      allow create: if isVerifiedUser() && !isViewerOrAdmin() && isValidId(activityId) && isValidNotificationActivity(incoming()) && incoming().uid == request.auth.uid && incoming().role == 'student' && incoming().createdAt == request.time && canReadParentNotification(incoming().notifId);
+      allow delete: if isFullAdmin() && isValidId(activityId);
     }
 
     match /notificationReads/{readId} {

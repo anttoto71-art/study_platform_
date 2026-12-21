@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {Link, useSearchParams} from 'react-router-dom';
 import {
   Activity,
   AlertCircle,
@@ -61,6 +61,7 @@ import {
   type Exam,
   type ExamAttempt,
   type LibraryItem,
+  type NotificationActivityItem,
   type NotificationItem,
   type PlatformSettings,
   type PresenceDoc,
@@ -148,6 +149,7 @@ export const AdminPage: React.FC = () => {
   const [exams, setExams] = useState<Exam[]>([]);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifActivity, setNotifActivity] = useState<NotificationActivityItem[]>([]);
   const [alerts, setAlerts] = useState<SystemAlert[]>([]);
   const [aiLogs, setAiLogs] = useState<AiUsageLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAudit[]>([]);
@@ -233,6 +235,7 @@ export const AdminPage: React.FC = () => {
       setExams([]);
       setLibraryItems([]);
       setNotifications([]);
+      setNotifActivity([]);
       setAlerts([]);
       setAiLogs([]);
       setAuditLogs([]);
@@ -297,6 +300,15 @@ export const AdminPage: React.FC = () => {
         (err) => console.error('Admin live notifications error:', err),
       ),
       onSnapshot(
+        query(collection(db, 'notificationActivity'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setNotifActivity(
+            snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationActivityItem, 'id'>)})),
+          );
+        },
+        (err) => console.error('Admin live notificationActivity error:', err),
+      ),
+      onSnapshot(
         query(collection(db, 'alerts'), limit(100)),
         (snap) => {
           setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
@@ -350,9 +362,9 @@ export const AdminPage: React.FC = () => {
     };
   }, [authReady, userUid, isAdmin, reloadKey]);
 
-  // Re-evaluate live online status every 30s so disconnected users flip off promptly
+  // Re-evaluate live online status every 15s so disconnected users flip off promptly
   useEffect(() => {
-    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -1376,9 +1388,100 @@ export const AdminPage: React.FC = () => {
               </form>
             )}
 
+            {/* Real-time student reactions & comments feed */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-sm text-slate-900 dark:text-white">
+                    أحدث التفاعلات والتعليقات على الإشعارات ({notifActivity.length})
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    يظهر هنا كل تفاعل أو تعليق من الطلاب لحظيًا مع اسم الطالب والصف والتفاصيل الكاملة.
+                  </p>
+                </div>
+                <Link
+                  to="/notifications"
+                  className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
+                >
+                  عرض والرد على جميع الإشعارات
+                </Link>
+              </div>
+              {notifActivity.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  لا توجد تفاعلات أو تعليقات جديدة من الطلاب حتى الآن.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
+                  {notifActivity.map((act) => (
+                    <div
+                      key={act.id}
+                      className="p-4 flex items-start justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="text-base leading-none">
+                            {act.kind === 'reaction' ? act.emoji || '👍' : '💬'}
+                          </span>
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {act.userName}
+                          </span>
+                          {act.gradeId && (
+                            <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                              {getGradeShort(act.gradeId)}
+                            </span>
+                          )}
+                          <span className="text-slate-500">
+                            {act.kind === 'reaction' ? 'تفاعل مع' : 'علّق على'}
+                          </span>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-xs">
+                            «{act.notifTitle}»
+                          </span>
+                        </div>
+                        {act.kind === 'comment' && act.text && (
+                          <p className="text-xs text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-lg px-3 py-2 whitespace-pre-wrap break-words">
+                            {act.text}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400">
+                          <span className="tabular-nums">{formatArabicDate(act.createdAt)}</span>
+                          <Link
+                            to="/notifications"
+                            className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                          >
+                            فتح الإشعار والرد
+                          </Link>
+                        </div>
+                      </div>
+                      {isFullAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void deleteDoc(doc(db, 'notificationActivity', act.id))
+                              .then(() => showToast('تم حذف السجل', 'info'))
+                              .catch(() => showToast('تعذر حذف السجل', 'error'));
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer shrink-0"
+                          aria-label="حذف السجل"
+                          title="حذف من السجل"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800 font-bold text-sm">
-                آخر الإشعارات المرسلة ({notifications.length})
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-sm">آخر الإشعارات المرسلة ({notifications.length})</span>
+                <Link
+                  to="/notifications"
+                  className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                >
+                  عرض التفاعلات والتعليقات
+                </Link>
               </div>
               <table className="w-full text-xs text-right">
                 <thead>

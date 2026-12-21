@@ -4,7 +4,7 @@ import type {TimestampLike} from '../types';
 
 export type AppNotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported';
 
-export const ONLINE_WINDOW_MS = 2.5 * 60 * 1000;
+export const ONLINE_WINDOW_MS = 105 * 1000;
 
 export function timestampToMs(ts?: TimestampLike | null): number {
   if (!ts) return 0;
@@ -17,7 +17,9 @@ export function isUserOnlineNow(isOnlineFlag?: boolean, lastSeen?: TimestampLike
   if (!isOnlineFlag) return false;
   const lastMs = timestampToMs(lastSeen);
   if (!lastMs) return false;
-  return nowMs - lastMs < ONLINE_WINDOW_MS;
+  const diff = nowMs - lastMs;
+  // Allow slight client-server clock skew (e.g. phone clock a few minutes behind server)
+  return diff < ONLINE_WINDOW_MS && diff > -5 * 60 * 1000;
 }
 
 export function formatLastSeenArabic(lastSeen?: TimestampLike | null, nowMs = Date.now()): string {

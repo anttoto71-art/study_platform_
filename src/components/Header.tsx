@@ -92,24 +92,33 @@ export const Header: React.FC = () => {
               <div className="h-9 w-28 rounded-lg bg-slate-200/80 dark:bg-slate-800 animate-pulse" aria-hidden="true" />
             )
           ) : user ? (
-            <div className="relative">
-              <button
-                onClick={() => setMenuOpen((o) => !o)}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                aria-expanded={menuOpen}
+            <div className="flex items-center gap-2">
+              <Link
+                to="/notifications"
+                className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0"
+                aria-label="الإشعارات"
+                title="الإشعارات"
               >
-                {displayName ? (
-                  <span className="max-w-[115px] truncate">{displayName}</span>
-                ) : (
-                  <span className="inline-block h-4 w-16 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
-                )}
+                <Bell className="h-4.5 w-4.5" />
                 {showStudentUnread && (
-                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0B57D0] px-1.5 text-[11px] font-bold font-mono tabular-nums text-white">
+                  <span className="absolute -top-1.5 -left-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white dark:border-slate-950 bg-[#0B57D0] px-1 text-[10px] font-bold font-mono tabular-nums text-white">
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
-                <ChevronDown className="w-4 h-4 text-slate-500" />
-              </button>
+              </Link>
+              <div className="relative">
+                <button
+                  onClick={() => setMenuOpen((o) => !o)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  aria-expanded={menuOpen}
+                >
+                  {displayName ? (
+                    <span className="max-w-[115px] truncate">{displayName}</span>
+                  ) : (
+                    <span className="inline-block h-4 w-16 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+                  )}
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                </button>
 
               {menuOpen && (
                 <>
@@ -189,6 +198,7 @@ export const Header: React.FC = () => {
                   </div>
                 </>
               )}
+              </div>
             </div>
           ) : (
             <div className="flex items-center gap-2">

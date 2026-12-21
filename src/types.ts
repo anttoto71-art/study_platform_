@@ -228,6 +228,43 @@ export interface NotificationItem {
   createdAt?: TimestampLike | null;
 }
 
+export const NOTIFICATION_REACTION_EMOJIS = ['👍', '❤️', '🔥', '👏', '🎉', '😮'] as const;
+export type NotificationReactionEmoji = (typeof NOTIFICATION_REACTION_EMOJIS)[number];
+
+export interface NotificationReaction {
+  uid: string;
+  userName: string;
+  role: 'student' | 'admin' | 'viewer';
+  gradeId?: number;
+  emoji: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface NotificationComment {
+  id: string;
+  uid: string;
+  userName: string;
+  role: 'student' | 'admin' | 'viewer';
+  gradeId?: number;
+  text: string;
+  createdAt?: TimestampLike | null;
+}
+
+export interface NotificationActivityItem {
+  id: string;
+  notifId: string;
+  notifTitle: string;
+  uid: string;
+  userName: string;
+  role: 'student' | 'admin' | 'viewer';
+  gradeId?: number;
+  kind: 'reaction' | 'comment';
+  emoji?: string;
+  text?: string;
+  createdAt?: TimestampLike | null;
+}
+
 export interface PlatformSettings {
   showModelAnswers: boolean;
   aiGradingEnabled: boolean;

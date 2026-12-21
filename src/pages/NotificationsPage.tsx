@@ -7,9 +7,11 @@ import {useApp} from '../contexts/AppContext';
 import type {NotificationItem} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
+import {subscribeToUserNotifications} from '../utils/notificationQueries';
+import {NotificationEngagement} from '../components/NotificationEngagement';
 
 export const NotificationsPage: React.FC = () => {
-  const {user, authReady, profile, isAdmin, unreadCount, refreshUnreadCount, loginWithGoogle, showToast} = useApp();
+  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, unreadCount, refreshUnreadCount, loginWithGoogle, showToast} = useApp();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
@@ -31,32 +33,25 @@ export const NotificationsPage: React.FC = () => {
       setLoading(false);
       return;
     }
+    if (!profileReady) {
+      setLoading(true);
+      return;
+    }
     setLoading(true);
 
-    const unsubNotifs = onSnapshot(
-      query(collection(db, 'notifications'), limit(200)),
-      (notifSnap) => {
-        const list = notifSnap.docs
-          .map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)}))
-          .filter(
-            (n) =>
-              n.target === 'all' ||
-              n.targetUid === userUid ||
-              (!isAdmin && studentGradeId !== null && n.gradeId === studentGradeId),
-          )
-          .sort((a, b) => {
-            const am = a.createdAt?.seconds ?? 0;
-            const bm = b.createdAt?.seconds ?? 0;
-            return bm - am;
-          });
+    const unsubNotifs = subscribeToUserNotifications({
+      uid: userUid,
+      isAdmin,
+      gradeId: studentGradeId,
+      onData: (list) => {
         setItems(list);
         setLoading(false);
       },
-      () => {
+      onError: () => {
         setItems([]);
         setLoading(false);
       },
-    );
+    });
 
     if (isAdmin) {
       setReadIds(new Set());
@@ -70,14 +65,16 @@ export const NotificationsPage: React.FC = () => {
       (readSnap) => {
         setReadIds(new Set(readSnap.docs.map((d) => String(d.data().notifId))));
       },
-      () => {},
+      (err) => {
+        console.error('NotificationsPage reads error:', err);
+      },
     );
 
     return () => {
       unsubNotifs();
       unsubReads();
     };
-  }, [authReady, userUid, studentGradeId, isAdmin]);
+  }, [authReady, profileReady, userUid, studentGradeId, isAdmin]);
 
   const markRead = async (notifId: string) => {
     if (isAdmin || !user?.emailVerified || readIds.has(notifId)) return;
@@ -169,7 +166,7 @@ export const NotificationsPage: React.FC = () => {
               <div
                 key={n.id}
                 onClick={isAdmin ? undefined : () => void markRead(n.id)}
-                className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                className={`p-5 transition-colors ${
                   isAdmin
                     ? 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
                     : isUnreadStudent
@@ -177,45 +174,64 @@ export const NotificationsPage: React.FC = () => {
                       : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30'
                 }`}
               >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    {isUnreadStudent && (
-                      <span className="inline-flex items-center gap-1 font-bold text-[#0B57D0] dark:text-blue-400">
-                        <span className="h-2 w-2 rounded-full bg-[#0B57D0] dark:bg-blue-400" />
-                        جديد ·
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      {isUnreadStudent && (
+                        <span className="inline-flex items-center gap-1 font-bold text-[#0B57D0] dark:text-blue-400">
+                          <span className="h-2 w-2 rounded-full bg-[#0B57D0] dark:bg-blue-400" />
+                          جديد ·
+                        </span>
+                      )}
+                      <span className={isUnreadStudent ? 'font-bold text-slate-700 dark:text-slate-300' : ''}>
+                        {formatArabicDate(n.createdAt)}
                       </span>
-                    )}
-                    <span className={isUnreadStudent ? 'font-bold text-slate-700 dark:text-slate-300' : ''}>
-                      {formatArabicDate(n.createdAt)}
-                    </span>
+                    </div>
+                    <h2
+                      className={`text-sm ${
+                        isUnreadStudent
+                          ? 'font-extrabold text-slate-950 dark:text-white'
+                          : 'font-semibold text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {n.title}
+                    </h2>
+                    <p
+                      className={`text-sm ${
+                        isUnreadStudent
+                          ? 'font-bold text-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {n.body}
+                    </p>
                   </div>
-                  <h2
-                    className={`text-sm ${
-                      isUnreadStudent
-                        ? 'font-extrabold text-slate-950 dark:text-white'
-                        : 'font-semibold text-slate-800 dark:text-slate-200'
-                    }`}
-                  >
-                    {n.title}
-                  </h2>
-                  <p
-                    className={`text-sm ${
-                      isUnreadStudent
-                        ? 'font-bold text-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    {n.body}
-                  </p>
+                  {n.link && (
+                    <Link
+                      to={n.link}
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      عرض التفاصيل
+                    </Link>
+                  )}
                 </div>
-                {n.link && (
-                  <Link
-                    to={n.link}
-                    className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
-                  >
-                    عرض التفاصيل
-                  </Link>
-                )}
+
+                <NotificationEngagement
+                  notifId={n.id}
+                  notifTitle={n.title}
+                  user={user}
+                  isAdmin={isAdmin}
+                  isFullAdmin={isFullAdmin}
+                  displayName={
+                    isAdmin
+                      ? user.displayName || 'إدارة المنصة'
+                      : profile?.displayName || user.displayName || 'طالب'
+                  }
+                  studentGradeId={!isAdmin ? profile?.gradeId : null}
+                  onStudentInteract={isAdmin ? undefined : () => void markRead(n.id)}
+                  showToast={showToast}
+                />
               </div>
             );
           })}

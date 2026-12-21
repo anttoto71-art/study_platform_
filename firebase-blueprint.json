@@ -214,6 +214,53 @@
       },
       "required": ["uid", "notifId", "readAt"]
     },
+    "NotificationReaction": {
+      "title": "NotificationReaction",
+      "description": "Per-user emoji reaction on a notification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "gradeId": { "type": "integer" },
+        "emoji": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userName", "role", "emoji", "createdAt", "updatedAt"]
+    },
+    "NotificationComment": {
+      "title": "NotificationComment",
+      "description": "User comment on a notification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "gradeId": { "type": "integer" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userName", "role", "text", "createdAt"]
+    },
+    "NotificationActivity": {
+      "title": "NotificationActivity",
+      "description": "Admin-only real-time feed of student reactions and comments on notifications.",
+      "type": "object",
+      "properties": {
+        "notifId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "notifTitle": { "type": "string", "maxLength": 140 },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "gradeId": { "type": "integer" },
+        "kind": { "type": "string", "enum": ["reaction", "comment"] },
+        "emoji": { "type": "string", "maxLength": 16 },
+        "text": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notifId", "notifTitle", "uid", "userName", "role", "kind", "createdAt"]
+    },
     "PlatformSettings": {
       "title": "PlatformSettings",
       "description": "Global platform configuration toggled by admins.",
@@ -427,6 +474,18 @@
     "/notifications/{notifId}": {
       "schema": { "$ref": "#/entities/NotificationItem" },
       "description": "Notifications sent to grades or individual students."
+    },
+    "/notifications/{notifId}/reactions/{userId}": {
+      "schema": { "$ref": "#/entities/NotificationReaction" },
+      "description": "Per-user reactions on a notification."
+    },
+    "/notifications/{notifId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/NotificationComment" },
+      "description": "Comment thread on a notification."
+    },
+    "/notificationActivity/{activityId}": {
+      "schema": { "$ref": "#/entities/NotificationActivity" },
+      "description": "Admin-only real-time stream of student reactions and comments on notifications."
     },
     "/notificationReads/{readId}": {
       "schema": { "$ref": "#/entities/NotificationRead" },

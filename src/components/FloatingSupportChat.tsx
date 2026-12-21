@@ -142,6 +142,9 @@ export const FloatingSupportChat: React.FC = () => {
   const [adminPresence, setAdminPresence] = useState<AdminPresenceStatusDoc | null>(null);
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceDoc>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [isPageVisible, setIsPageVisible] = useState(() =>
+    typeof document !== 'undefined' ? !document.hidden : true,
+  );
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const adminChatsInitializedRef = useRef(false);
   const prevAdminChatStampRef = useRef<Map<string, {ms: number; unread: number; status: SupportChatStatus}>>(
@@ -170,9 +173,22 @@ export const FloatingSupportChat: React.FC = () => {
     .slice(0, 100);
   const studentEmailClean = (user?.email || '').trim().slice(0, 160);
 
-  // Periodically refresh online/last-seen calculations every 30s
+  // Track tab visibility so read receipts only fire when user is actively viewing the page
   useEffect(() => {
-    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    const syncVisibility = () => {
+      setIsPageVisible(!document.hidden);
+    };
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('focus', syncVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('focus', syncVisibility);
+    };
+  }, []);
+
+  // Periodically refresh online/last-seen calculations every 15s
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -187,7 +203,9 @@ export const FloatingSupportChat: React.FC = () => {
       (snap) => {
         setAdminPresence(snap.exists() ? (snap.data() as AdminPresenceStatusDoc) : null);
       },
-      () => {},
+      (err) => {
+        console.warn('admin_status listener error:', err);
+      },
     );
   }, [authReady, userUid, isAdmin]);
 
@@ -207,7 +225,9 @@ export const FloatingSupportChat: React.FC = () => {
         }
         setPresenceMap(next);
       },
-      () => {},
+      (err) => {
+        console.warn('presence listener error:', err);
+      },
     );
   }, [authReady, userUid, isAdmin]);
 
@@ -368,28 +388,47 @@ export const FloatingSupportChat: React.FC = () => {
     return unsub;
   }, [authReady, userUid, isAdmin, selectedStudentUid]);
 
-  // Reset student unread counter AND update studentLastReadAt when student opens/views the chat
+  const latestAdminMsgForStudentMs = useMemo(() => {
+    let maxMs = 0;
+    for (const m of studentMessages) {
+      if (m.sender === 'admin' || m.sender === 'system') {
+        const ms = tsToMs(m.createdAt);
+        if (ms > maxMs) maxMs = ms;
+      }
+    }
+    return maxMs;
+  }, [studentMessages]);
+
+  // Reset student unread counter AND update studentLastReadAt when student actively views the chat
   const lastStudentReadStampRef = useRef<string>('');
   useEffect(() => {
-    if (!isOpen || isAdmin || !userUid || !user?.emailVerified || !studentChat) return;
-    const latestMsgMs = tsToMs(studentChat.lastMessageAt);
+    if (!isOpen || !isPageVisible || isAdmin || !userUid || !user?.emailVerified || !studentChat) return;
+    const chatLastMs =
+      studentChat.lastMessageSender !== 'student' ? tsToMs(studentChat.lastMessageAt) : 0;
+    const latestIncomingMs = Math.max(latestAdminMsgForStudentMs, chatLastMs);
     const readMs = tsToMs(studentChat.studentLastReadAt);
-    const needsUnreadReset = studentChat.unreadForStudent > 0;
-    const needsReadReceipt = latestMsgMs > readMs && studentChat.lastMessageSender !== 'student';
+    const needsUnreadReset = (studentChat.unreadForStudent || 0) > 0;
+    const needsReadReceipt = latestIncomingMs > 0 && latestIncomingMs > readMs;
     if (!needsUnreadReset && !needsReadReceipt) return;
-    const key = `${userUid}_${latestMsgMs}_${studentChat.unreadForStudent}`;
+    const key = `${userUid}_${latestIncomingMs}_${studentChat.unreadForStudent || 0}`;
     if (lastStudentReadStampRef.current === key) return;
     lastStudentReadStampRef.current = key;
     void updateDoc(doc(db, 'supportChats', userUid), {
       unreadForStudent: 0,
       studentLastReadAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    }).catch((err) => {
+      // Allow retry if update fails transiently
+      if (lastStudentReadStampRef.current === key) lastStudentReadStampRef.current = '';
+      console.warn('studentLastReadAt update failed:', err);
+    });
   }, [
     isOpen,
+    isPageVisible,
     isAdmin,
     userUid,
     user?.emailVerified,
+    latestAdminMsgForStudentMs,
     studentChat?.unreadForStudent,
     studentChat?.lastMessageAt,
     studentChat?.lastMessageSender,
@@ -401,28 +440,48 @@ export const FloatingSupportChat: React.FC = () => {
     [adminChats, selectedStudentUid],
   );
 
-  // Reset admin unread counter AND update adminLastReadAt when full admin opens/views a thread
+  const latestStudentMsgForAdminMs = useMemo(() => {
+    let maxMs = 0;
+    for (const m of adminMessages) {
+      if (m.sender === 'student') {
+        const ms = tsToMs(m.createdAt);
+        if (ms > maxMs) maxMs = ms;
+      }
+    }
+    return maxMs;
+  }, [adminMessages]);
+
+  // Reset admin unread counter AND update adminLastReadAt when full admin actively views a thread
   const lastAdminReadStampRef = useRef<string>('');
   useEffect(() => {
-    if (!isOpen || !isAdmin || !isFullAdmin || !selectedStudentUid || !selectedAdminChat) return;
-    const latestMsgMs = tsToMs(selectedAdminChat.lastMessageAt);
+    if (!isOpen || !isPageVisible || !isAdmin || !isFullAdmin || !selectedStudentUid || !selectedAdminChat) {
+      return;
+    }
+    const chatLastMs =
+      selectedAdminChat.lastMessageSender !== 'admin' ? tsToMs(selectedAdminChat.lastMessageAt) : 0;
+    const latestIncomingMs = Math.max(latestStudentMsgForAdminMs, chatLastMs);
     const readMs = tsToMs(selectedAdminChat.adminLastReadAt);
-    const needsUnreadReset = selectedAdminChat.unreadForAdmin > 0;
-    const needsReadReceipt = latestMsgMs > readMs && selectedAdminChat.lastMessageSender !== 'admin';
+    const needsUnreadReset = (selectedAdminChat.unreadForAdmin || 0) > 0;
+    const needsReadReceipt = latestIncomingMs > 0 && latestIncomingMs > readMs;
     if (!needsUnreadReset && !needsReadReceipt) return;
-    const key = `${selectedStudentUid}_${latestMsgMs}_${selectedAdminChat.unreadForAdmin}`;
+    const key = `${selectedStudentUid}_${latestIncomingMs}_${selectedAdminChat.unreadForAdmin || 0}`;
     if (lastAdminReadStampRef.current === key) return;
     lastAdminReadStampRef.current = key;
     void updateDoc(doc(db, 'supportChats', selectedStudentUid), {
       unreadForAdmin: 0,
       adminLastReadAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    }).catch((err) => {
+      if (lastAdminReadStampRef.current === key) lastAdminReadStampRef.current = '';
+      console.warn('adminLastReadAt update failed:', err);
+    });
   }, [
     isOpen,
+    isPageVisible,
     isAdmin,
     isFullAdmin,
     selectedStudentUid,
+    latestStudentMsgForAdminMs,
     selectedAdminChat?.unreadForAdmin,
     selectedAdminChat?.lastMessageAt,
     selectedAdminChat?.lastMessageSender,
@@ -640,6 +699,8 @@ export const FloatingSupportChat: React.FC = () => {
         lastMessageText: cleanText.slice(0, 300),
         lastMessageSender: 'student',
         lastMessageAt: serverTimestamp(),
+        unreadForStudent: 0,
+        studentLastReadAt: serverTimestamp(),
         ...(isHandedOff ? {unreadForAdmin: Math.min(10000, prevUnreadAdmin + 1)} : {}),
         updatedAt: serverTimestamp(),
       });
@@ -814,6 +875,55 @@ export const FloatingSupportChat: React.FC = () => {
   // Locate where admin first joined so admin clearly sees the preserved student↔AI history above it
   const firstAdminMsgIndex = isAdmin ? adminMessages.findIndex((m) => m.sender === 'admin') : -1;
 
+  const lastOutgoingStudentMsgId = useMemo(() => {
+    for (let i = studentMessages.length - 1; i >= 0; i--) {
+      if (studentMessages[i].sender === 'student') return studentMessages[i].id;
+    }
+    return null;
+  }, [studentMessages]);
+
+  const lastOutgoingAdminMsgId = useMemo(() => {
+    for (let i = adminMessages.length - 1; i >= 0; i--) {
+      if (adminMessages[i].sender === 'admin') return adminMessages[i].id;
+    }
+    return null;
+  }, [adminMessages]);
+
+  const renderReceiptStatus = (
+    msgMs: number,
+    seen: boolean,
+    variant: 'blue' | 'emerald',
+    isLatestOutgoing: boolean,
+  ) => {
+    if (!msgMs) {
+      return (
+        <span className="inline-flex items-center gap-0.5 text-white/65" title="جاري الإرسال">
+          <Clock className="h-3 w-3" />
+          {isLatestOutgoing && <span className="text-[10px]">جاري الإرسال</span>}
+        </span>
+      );
+    }
+    if (seen) {
+      return (
+        <span
+          className={`inline-flex items-center gap-0.5 font-semibold ${
+            variant === 'blue' ? 'text-[#7DD3FC]' : 'text-[#67E8F9]'
+          }`}
+          title="تمت القراءة"
+        >
+          <CheckCheck className="h-4 w-4" strokeWidth={2.5} />
+          {isLatestOutgoing && <span className="text-[10px]">تمت القراءة</span>}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-0.5 text-white/75" title="تم الإرسال">
+        <Check className="h-3.5 w-3.5" strokeWidth={2.25} />
+        {isLatestOutgoing && <span className="text-[10px]">تم الإرسال</span>}
+      </span>
+    );
+  };
+
   const renderMessageBubble = (msg: SupportChatMessage, idx: number, perspective: 'student' | 'admin') => {
     const showHandoffDivider =
       perspective === 'admin' && idx === firstAdminMsgIndex && firstAdminMsgIndex > 0;
@@ -854,21 +964,13 @@ export const FloatingSupportChat: React.FC = () => {
               )}
               <p className="whitespace-pre-wrap break-words">{msg.text}</p>
               <span
-                className={`mt-1 flex items-center gap-1 text-[10px] ${
+                className={`mt-1 flex items-center gap-1.5 text-[10px] ${
                   isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
                 }`}
               >
                 <span>{formatTimeShort(msg.createdAt)}</span>
                 {isMine &&
-                  (seenByAdmin ? (
-                    <span className="inline-flex items-center gap-0.5 text-sky-200" title="تمت القراءة">
-                      <CheckCheck className="h-3.5 w-3.5" />
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-0.5 text-blue-200/80" title="تم الإرسال">
-                      <Check className="h-3.5 w-3.5" />
-                    </span>
-                  ))}
+                  renderReceiptStatus(msgMs, seenByAdmin, 'blue', msg.id === lastOutgoingStudentMsgId)}
               </span>
             </div>
           </div>
@@ -912,21 +1014,13 @@ export const FloatingSupportChat: React.FC = () => {
               </div>
               <p className="whitespace-pre-wrap break-words">{msg.text}</p>
               <span
-                className={`mt-1 flex items-center gap-1 text-[10px] ${
+                className={`mt-1 flex items-center gap-1.5 text-[10px] ${
                   isMine ? 'text-emerald-100' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 <span>{formatTimeShort(msg.createdAt)}</span>
                 {isMine &&
-                  (seenByStudent ? (
-                    <span className="inline-flex items-center gap-0.5 text-sky-200" title="تمت القراءة">
-                      <CheckCheck className="h-3.5 w-3.5" />
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-0.5 text-emerald-200/80" title="تم الإرسال">
-                      <Check className="h-3.5 w-3.5" />
-                    </span>
-                  ))}
+                  renderReceiptStatus(msgMs, seenByStudent, 'emerald', msg.id === lastOutgoingAdminMsgId)}
               </span>
             </div>
           </div>
@@ -976,7 +1070,7 @@ export const FloatingSupportChat: React.FC = () => {
                       <span
                         className={`inline-block h-2 w-2 shrink-0 rounded-full ${
                           isUserOnlineNow(adminPresence?.isOnline, adminPresence?.lastSeenAt, nowTick)
-                            ? 'bg-emerald-300'
+                            ? 'bg-emerald-300 animate-pulse'
                             : 'bg-slate-300/80'
                         }`}
                       />
@@ -985,7 +1079,7 @@ export const FloatingSupportChat: React.FC = () => {
                           ? 'الإدارة متصلة الآن'
                           : adminPresence?.lastSeenAt
                             ? `الإدارة: ${formatLastSeenArabic(adminPresence.lastSeenAt, nowTick)}`
-                            : 'مساعد فوري حول المنصة ومحتوياتها'}
+                            : 'الإدارة غير متصلة حاليًا'}
                       </span>
                     </>
                   )}
@@ -1116,6 +1210,10 @@ export const FloatingSupportChat: React.FC = () => {
                       const meta = statusMeta(chat.status);
                       const stuPresence = presenceMap[chat.studentUid];
                       const stuOnline = isUserOnlineNow(stuPresence?.isOnline, stuPresence?.lastSeenAt, nowTick);
+                      const lastMsgMs = tsToMs(chat.lastMessageAt);
+                      const stuReadMs = tsToMs(chat.studentLastReadAt);
+                      const lastAdminReadByStu =
+                        chat.lastMessageSender === 'admin' && lastMsgMs > 0 && stuReadMs >= lastMsgMs;
                       return (
                         <button
                           key={chat.studentUid}
@@ -1132,9 +1230,8 @@ export const FloatingSupportChat: React.FC = () => {
                               <div className="flex items-center gap-1.5">
                                 <span
                                   className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-                                    stuOnline ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                                    stuOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300 dark:bg-slate-600'
                                   }`}
-                                  title={stuOnline ? 'متصل الآن' : formatLastSeenArabic(stuPresence?.lastSeenAt, nowTick)}
                                 />
                                 <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
                                   {chat.studentName}
@@ -1143,13 +1240,40 @@ export const FloatingSupportChat: React.FC = () => {
                                   {getGradeShort(chat.gradeId)}
                                 </span>
                               </div>
+                              <div
+                                className={`mt-0.5 truncate text-[10px] ${
+                                  stuOnline
+                                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-400 dark:text-slate-500'
+                                }`}
+                              >
+                                {stuOnline
+                                  ? 'متصل الآن'
+                                  : stuPresence?.lastSeenAt
+                                    ? formatLastSeenArabic(stuPresence.lastSeenAt, nowTick)
+                                    : 'غير متصل'}
+                              </div>
                             </div>
                             <span className="shrink-0 text-[10px] text-slate-400">
                               {formatTimeShort(chat.lastMessageAt)}
                             </span>
                           </div>
-                          <p className="mt-1 truncate text-[11px] text-slate-600 dark:text-slate-400">
-                            {chat.lastMessageText || '—'}
+                          <p className="mt-1 flex items-center gap-1 truncate text-[11px] text-slate-600 dark:text-slate-400">
+                            {chat.lastMessageSender === 'admin' &&
+                              (lastAdminReadByStu ? (
+                                <CheckCheck
+                                  className="h-3.5 w-3.5 shrink-0 text-[#0B57D0] dark:text-sky-400"
+                                  strokeWidth={2.5}
+                                  aria-label="تمت القراءة"
+                                />
+                              ) : (
+                                <Check
+                                  className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
+                                  strokeWidth={2.25}
+                                  aria-label="تم الإرسال"
+                                />
+                              ))}
+                            <span className="truncate">{chat.lastMessageText || '—'}</span>
                           </p>
                           <div className="mt-1.5 flex items-center justify-between gap-2">
                             <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${meta.className}`}>
@@ -1220,7 +1344,7 @@ export const FloatingSupportChat: React.FC = () => {
                                 <>
                                   <span
                                     className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                                      stuOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                                      stuOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
                                     }`}
                                   />
                                   <span
