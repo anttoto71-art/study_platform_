@@ -867,14 +867,6 @@ export const FloatingSupportChat: React.FC = () => {
     }
   };
 
-  // Never render for logged-out guests or during an active timed exam
-  if (!authReady || !user || isOnActiveExam) {
-    return null;
-  }
-
-  // Locate where admin first joined so admin clearly sees the preserved student↔AI history above it
-  const firstAdminMsgIndex = isAdmin ? adminMessages.findIndex((m) => m.sender === 'admin') : -1;
-
   const lastOutgoingStudentMsgId = useMemo(() => {
     for (let i = studentMessages.length - 1; i >= 0; i--) {
       if (studentMessages[i].sender === 'student') return studentMessages[i].id;
@@ -888,6 +880,14 @@ export const FloatingSupportChat: React.FC = () => {
     }
     return null;
   }, [adminMessages]);
+
+  // Never render for logged-out guests or during an active timed exam
+  if (!authReady || !user || isOnActiveExam) {
+    return null;
+  }
+
+  // Locate where admin first joined so admin clearly sees the preserved student↔AI history above it
+  const firstAdminMsgIndex = isAdmin ? adminMessages.findIndex((m) => m.sender === 'admin') : -1;
 
   const renderReceiptStatus = (
     msgMs: number,
