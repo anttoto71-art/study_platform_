@@ -35,7 +35,8 @@ import {
   type QuestionType,
 } from '../../types';
 import {parseDocxExam} from '../../utils/docxParser';
-import {matchKnownSubject} from '../../components/SubjectBar';
+import {normalizeArabicSearch} from '../../utils/arabic';
+import {matchesSubjectName, matchKnownSubject} from '../../components/SubjectBar';
 import {triggerPushToStudents} from '../../utils/browserNotifications';
 import {
   downloadDriveFileAsFile,
@@ -83,6 +84,52 @@ function formatScheduleLabel(ms?: number): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function stripExamFileExtension(fileName: string): string {
+  return fileName.replace(/\.(docx?|rtf|odt|pdf)$/i, '').trim();
+}
+
+function detectGradeFromText(raw: string): number | null {
+  const n = normalizeArabicSearch(raw);
+  if (!n) return null;
+  if (/(?:رابع|رابعه|\bب\s*4\b|\bb_4\b|\bg_4\b|صف\s*4|\b4\s*ابتدا)/.test(n)) return 4;
+  if (/(?:خامس|خامسه|\bب\s*5\b|\bb_5\b|\bg_5\b|صف\s*5|\b5\s*ابتدا)/.test(n)) return 5;
+  if (/(?:سادس|سادسه|\bب\s*6\b|\bb_6\b|\bg_6\b|صف\s*6|\b6\s*ابتدا)/.test(n)) return 6;
+  if (/(?:(?:اول|اولي)\s*اعداد|\b1\s*اعداد|\ba_1\b|\bg_7\b)/.test(n)) return 7;
+  if (/(?:(?:ثاني|ثانيه|تاني|تانيه)\s*اعداد|\b2\s*اعداد|\ba_2\b|\bg_8\b)/.test(n)) return 8;
+  if (/(?:(?:ثالث|ثالثه|تالت|تالته)\s*اعداد|\b3\s*اعداد|\ba_3\b|\bg_9\b)/.test(n)) return 9;
+  return null;
+}
+
+function detectExamTypeFromText(raw: string): ExamType | null {
+  const n = normalizeArabicSearch(raw);
+  if (!n) return null;
+  if (/(?:نماذج\s*_?\s*امتحان|نموذج\s*امتحان|نماذج\s*04|نموذج|نماذج)/.test(n)) return 'models';
+  if (/(?:امتحانات\s*_?\s*موقت|امتحان\s*موقت|اختبار\s*موقت|موقت)/.test(n)) return 'timed';
+  if (/(?:اختبارات\s*_?\s*شامل|امتحان\s*شامل|اختبار\s*شامل|شامل|مراجعه\s*نهاي|نصف\s*العام|اخر\s*العام)/.test(n)) {
+    return 'comprehensive';
+  }
+  if (/(?:اختبارات\s*_?\s*الوحد|علي\s*(?:كل\s*)?(?:ال)?وحد|اختبار\s*وحد|امتحان\s*وحد|\bوحد(?:ه|ات)\b)/.test(n)) {
+    return 'unit';
+  }
+  if (/(?:اختبارات\s*_?\s*الدروس|علي\s*(?:كل\s*)?(?:ال)?درس|اختبار\s*درس|امتحان\s*درس|\bدروس\b|\bدرس\b)/.test(n)) {
+    return 'lesson';
+  }
+  return null;
+}
+
+function detectSubjectExact(raw: string | undefined, availableSubjects: string[]): string | null {
+  const clean = (raw || '').trim();
+  if (!clean) return null;
+  const exact = availableSubjects.find((s) => matchesSubjectName(clean, s));
+  if (exact) return exact;
+  const normRaw = normalizeArabicSearch(clean);
+  const contained = availableSubjects.find((s) => {
+    const ns = normalizeArabicSearch(s).replace(/^ال/, '');
+    return ns.length >= 2 && normRaw.includes(ns);
+  });
+  return contained || null;
 }
 
 export const AdminExamsTab: React.FC<Props> = ({
@@ -299,9 +346,9 @@ export const AdminExamsTab: React.FC<Props> = ({
     setSourceFileUrl(item.viewUrl);
     setGradeId(item.gradeId);
     setExamType(item.examType);
-    const matchedSubj = matchKnownSubject(item.subject, activeSubjectNames);
+    const matchedSubj = detectSubjectExact(item.subject, activeSubjectNames);
     setSubject(matchedSubj || item.subject || activeSubjectNames[0] || 'عربي');
-    setTitle(item.name.replace(/\.(docx?|rtf|odt|pdf)$/i, '').trim());
+    setTitle(stripExamFileExtension(item.name));
     setDurationMinutes(item.examType === 'models' || item.examType === 'comprehensive' ? 60 : 30);
     setIsPublished(true);
     setQuestions([emptyQuestion('q_1')]);
@@ -320,8 +367,8 @@ export const AdminExamsTab: React.FC<Props> = ({
       setWarnings(parsed.warnings || []);
       setParsedBy(parsed.parsedBy || 'local');
       if (parsed.durationMinutes > 0) setDurationMinutes(parsed.durationMinutes);
-      if (!matchedSubj && parsed.subject) {
-        const detectedMatch = matchKnownSubject(parsed.subject, activeSubjectNames);
+      if (!matchedSubj && !item.subject && parsed.subject) {
+        const detectedMatch = detectSubjectExact(parsed.subject, activeSubjectNames);
         if (detectedMatch) setSubject(detectedMatch);
       }
       if (parsed.warnings?.length) {
@@ -422,10 +469,27 @@ export const AdminExamsTab: React.FC<Props> = ({
     setLastDrivePath(null);
     try {
       const parsed = await parseDocxExam(file);
+      const cleanFileTitle = stripExamFileExtension(file.name);
+      const hintText = `${cleanFileTitle} ${parsed.title || ''}`;
+      const detectedGrade = detectGradeFromText(hintText);
+      const detectedType = detectExamTypeFromText(hintText);
+      const detectedSubj =
+        detectSubjectExact(parsed.subject, activeSubjectNames) ||
+        detectSubjectExact(hintText, activeSubjectNames) ||
+        matchKnownSubject(parsed.subject, activeSubjectNames);
+
       setEditingExamId(null);
-      setTitle(parsed.title);
-      setSubject(matchKnownSubject(parsed.subject, activeSubjectNames));
-      setDurationMinutes(parsed.durationMinutes);
+      setTitle(cleanFileTitle);
+      setSubject(detectedSubj);
+      if (detectedGrade !== null) setGradeId(detectedGrade);
+      if (detectedType !== null) setExamType(detectedType);
+      setDurationMinutes(
+        parsed.durationMinutes > 0
+          ? parsed.durationMinutes
+          : detectedType === 'models' || detectedType === 'comprehensive'
+            ? 60
+            : 30,
+      );
       setIsPublished(true);
       setSourceFileName(file.name);
       setSourceFileUrl('');
@@ -438,7 +502,7 @@ export const AdminExamsTab: React.FC<Props> = ({
       scrollToForm();
       const answeredCount = parsed.questions.filter((q) => q.correctAnswer.trim().length > 0).length;
       showToast(
-        `تم استخراج ${parsed.questions.length} سؤال (${answeredCount} بإجابة جاهزة) — راجع البيانات ثم اضغط «نشر/حفظ» للرفع إلى Google Drive`,
+        `تم استخراج ${parsed.questions.length} سؤال (${answeredCount} بإجابة جاهزة) وتعبئة بيانات الامتحان تلقائيًا — راجع ثم أكد الحفظ`,
         answeredCount === parsed.questions.length && parsed.questions.length > 0 ? 'success' : 'info',
       );
     } catch (err) {
