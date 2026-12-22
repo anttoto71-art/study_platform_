@@ -56,9 +56,12 @@ function destroyExistingDailyInstance(): Promise<void> {
 }
 
 function extractDailyError(err: unknown): string {
-  if (!err) return 'حدث خطأ غير معروف أثناء الاتصال بـ Daily.co.';
-  if (typeof err === 'string') return err.slice(0, 260);
-  if (err instanceof Error && err.message) return err.message.slice(0, 260);
+  if (err === null || err === undefined) return 'EMPTY_ERROR (null/undefined)';
+  if (typeof err === 'string') return err.trim().slice(0, 260) || 'EMPTY_STRING_ERROR';
+  if (err instanceof Error) {
+    const label = err.name && err.name !== 'Error' ? `[${err.name}] ` : '';
+    return `${label}${err.message || err.toString()}`.slice(0, 260);
+  }
   if (typeof err === 'object') {
     const obj = err as Record<string, unknown>;
     if (typeof obj.errorMsg === 'string' && obj.errorMsg.trim()) return obj.errorMsg.trim().slice(0, 260);
@@ -69,15 +72,22 @@ function extractDailyError(err: unknown): string {
       }
       if (typeof inner.type === 'string' && inner.type.trim()) return inner.type.trim().slice(0, 260);
     }
+    if (typeof obj.action === 'string' && typeof obj.error === 'string') {
+      return `${obj.action}: ${obj.error}`.slice(0, 260);
+    }
     if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim().slice(0, 260);
     try {
-      const raw = JSON.stringify(obj);
+      const propNames = Object.getOwnPropertyNames(obj);
+      const raw = JSON.stringify(obj, propNames);
       if (raw && raw !== '{}') return raw.slice(0, 260);
     } catch {
       // ignore
     }
+    const str = String(err);
+    if (str && str !== '[object Object]') return str.slice(0, 260);
+    return `DAILY_REJECTED (${Object.getOwnPropertyNames(obj).join(', ') || 'no details'})`;
   }
-  return 'تعذر الانضمام إلى غرفة Daily.co.';
+  return String(err).slice(0, 260);
 }
 
 function isTrackPlayable(track?: {state?: string; persistentTrack?: MediaStreamTrack}): MediaStreamTrack | null {

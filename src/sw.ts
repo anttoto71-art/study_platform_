@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import {cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute} from 'workbox-precaching';
 import {NavigationRoute, registerRoute} from 'workbox-routing';
-import {CacheFirst} from 'workbox-strategies';
+import {CacheFirst, NetworkFirst} from 'workbox-strategies';
 import {ExpirationPlugin} from 'workbox-expiration';
 import {CacheableResponsePlugin} from 'workbox-cacheable-response';
 
@@ -26,11 +26,29 @@ self.addEventListener('activate', (event) => {
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 
-// Serve SPA index.html for navigation requests, excluding API routes
+const fallbackIndex = createHandlerBoundToURL('index.html');
+const navStrategy = new NetworkFirst({
+  cacheName: 'pages-cache',
+  networkTimeoutSeconds: 4,
+  plugins: [new CacheableResponsePlugin({statuses: [200]})],
+});
+
+// Prefer fresh HTML from network so deploys never trap users on deleted asset hashes; fall back offline
 registerRoute(
-  new NavigationRoute(createHandlerBoundToURL('index.html'), {
-    denylist: [/^\/api\//],
-  }),
+  new NavigationRoute(
+    async (options) => {
+      try {
+        const response = await navStrategy.handle(options);
+        if (response && response.ok) return response;
+      } catch {
+        // Offline — fall through to precached shell
+      }
+      return fallbackIndex(options);
+    },
+    {
+      denylist: [/^\/api\//, /^\/assets\//],
+    },
+  ),
 );
 
 // Cache Google Fonts stylesheets and font files
