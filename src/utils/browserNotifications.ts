@@ -152,16 +152,67 @@ function hashEndpointShort(endpoint: string): string {
   return (h >>> 0).toString(36);
 }
 
+export interface PushServerConfig {
+  configured: boolean;
+  publicKey: string;
+  adminPushConfigured: boolean;
+  serviceAccountConfigured: boolean;
+}
+
+export async function fetchPushServerConfig(): Promise<PushServerConfig> {
+  try {
+    const res = await fetch('/api/push/config', {cache: 'no-store'});
+    if (!res.ok) {
+      return {configured: false, publicKey: '', adminPushConfigured: false, serviceAccountConfigured: false};
+    }
+    const data = (await res.json()) as Partial<PushServerConfig>;
+    return {
+      configured: Boolean(data.configured && data.publicKey),
+      publicKey: String(data.publicKey || ''),
+      adminPushConfigured: Boolean(data.adminPushConfigured),
+      serviceAccountConfigured: Boolean(data.serviceAccountConfigured),
+    };
+  } catch {
+    return {configured: false, publicKey: '', adminPushConfigured: false, serviceAccountConfigured: false};
+  }
+}
+
+export interface SerializedPushSubscription {
+  endpoint: string;
+  keys: {p256dh: string; auth: string};
+}
+
+export async function getCurrentPushSubscriptionJson(): Promise<SerializedPushSubscription | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return null;
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = await reg?.pushManager?.getSubscription();
+    if (!sub) return null;
+    const json = sub.toJSON();
+    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return null;
+    return {
+      endpoint: json.endpoint,
+      keys: {p256dh: json.keys.p256dh, auth: json.keys.auth},
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface SubscribeWebPushResult {
   ok: boolean;
   reason?: 'unsupported' | 'permission_denied' | 'not_configured' | 'no_sw' | 'error';
   subId?: string;
+  subscription?: SerializedPushSubscription;
 }
 
 export async function subscribeToWebPush(params: {
   uid: string;
   role: 'student' | 'admin' | 'viewer';
   gradeId?: number;
+  forceResubscribe?: boolean;
 }): Promise<SubscribeWebPushResult> {
   if (
     typeof window === 'undefined' ||
@@ -177,11 +228,7 @@ export async function subscribeToWebPush(params: {
   }
 
   try {
-    const configRes = await fetch('/api/push/config');
-    if (!configRes.ok) {
-      return {ok: false, reason: 'not_configured'};
-    }
-    const config = (await configRes.json()) as {configured?: boolean; publicKey?: string};
+    const config = await fetchPushServerConfig();
     if (!config.configured || !config.publicKey) {
       return {ok: false, reason: 'not_configured'};
     }
@@ -191,11 +238,19 @@ export async function subscribeToWebPush(params: {
       return {ok: false, reason: 'no_sw'};
     }
 
+    const targetKey = urlBase64ToUint8Array(config.publicKey);
     let sub = await registration.pushManager.getSubscription();
+
+    // If VAPID key changed on the server or caller forced refresh, re-subscribe cleanly
+    if (sub && params.forceResubscribe) {
+      await sub.unsubscribe().catch(() => {});
+      sub = null;
+    }
+
     if (!sub) {
       sub = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(config.publicKey),
+        applicationServerKey: targetKey,
       });
     }
 
@@ -222,7 +277,11 @@ export async function subscribeToWebPush(params: {
     }
 
     await setDoc(doc(db, 'pushSubscriptions', subId), payload);
-    return {ok: true, subId};
+    return {
+      ok: true,
+      subId,
+      subscription: {endpoint, keys: {p256dh, auth}},
+    };
   } catch (err) {
     console.warn('Web Push subscribe failed:', err);
     return {ok: false, reason: 'error'};
@@ -247,6 +306,26 @@ export async function unsubscribeFromWebPush(uid?: string): Promise<void> {
   }
 }
 
+export async function sendTestWebPush(
+  subscription: SerializedPushSubscription,
+): Promise<{ok: boolean; expired?: boolean; error?: string}> {
+  try {
+    const res = await authedFetch('/api/push/test', {
+      method: 'POST',
+      body: JSON.stringify({subscription}),
+    });
+    const data = (await res.json().catch(() => ({}))) as {ok?: boolean; expired?: boolean; error?: string};
+    if (res.ok && data.ok) return {ok: true};
+    return {
+      ok: false,
+      expired: Boolean(data.expired),
+      error: data.error || 'تعذر إرسال الإشعار التجريبي.',
+    };
+  } catch {
+    return {ok: false, error: 'تعذر الاتصال بالخادم لإرسال الإشعار التجريبي.'};
+  }
+}
+
 export function triggerPushToStudents(params: {
   title: string;
   body: string;
@@ -258,7 +337,10 @@ export function triggerPushToStudents(params: {
 }): void {
   void authedFetch('/api/push/send', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      ...params,
+      tag: params.tag || `student-event-${Date.now()}`,
+    }),
   }).catch(() => {});
 }
 
@@ -270,6 +352,28 @@ export function triggerPushToAdmin(params: {
 }): void {
   void authedFetch('/api/push/notify-admin', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      ...params,
+      tag: params.tag || `admin-event-${Date.now()}`,
+    }),
   }).catch(() => {});
+}
+
+export function triggerPushToSelf(params: {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}): void {
+  void (async () => {
+    const subscription = await getCurrentPushSubscriptionJson();
+    await authedFetch('/api/push/notify-self', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...params,
+        tag: params.tag || `self-event-${Date.now()}`,
+        ...(subscription ? {subscription} : {}),
+      }),
+    }).catch(() => {});
+  })();
 }

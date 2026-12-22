@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocation} from 'react-router-dom';
+import {UserAvatar} from './UserAvatar';
 import {
   collection,
   deleteDoc,
@@ -144,7 +145,17 @@ function statusMeta(status: SupportChatStatus): {label: string; className: strin
 }
 
 export const FloatingSupportChat: React.FC = () => {
-  const {user, authReady, profile, isAdmin, isFullAdmin, activeSubjectNames, showToast} = useApp();
+  const {
+    user,
+    authReady,
+    profile,
+    isAdmin,
+    isFullAdmin,
+    adminDisplayName,
+    adminPhotoURL,
+    activeSubjectNames,
+    showToast,
+  } = useApp();
   const location = useLocation();
 
   const [isOpen, setIsOpen] = useState(false);
@@ -204,6 +215,9 @@ export const FloatingSupportChat: React.FC = () => {
     .trim()
     .slice(0, 100);
   const studentEmailClean = (user?.email || '').trim().slice(0, 160);
+  const studentPhotoClean = (profile?.photoURL || user?.photoURL || '').trim().slice(0, 500);
+  const adminNameClean = (adminDisplayName || user?.displayName || 'إدارة المنصة').trim().slice(0, 100);
+  const adminPhotoClean = (adminPhotoURL || user?.photoURL || '').trim().slice(0, 500);
 
   // Track tab visibility so read receipts only fire when user is actively viewing the page
   useEffect(() => {
@@ -666,14 +680,19 @@ export const FloatingSupportChat: React.FC = () => {
       sender: SupportChatMessageSender,
       senderName: string,
       text: string,
+      opts?: {senderUid?: string; senderPhotoURL?: string},
     ) => {
       const msgRef = doc(collection(db, 'supportChats', chatUid, 'messages'));
-      await setDoc(msgRef, {
+      const payload: Record<string, unknown> = {
         sender,
         senderName: senderName.trim().slice(0, 100) || 'مستخدم',
         text: text.trim().slice(0, 2000),
         createdAt: serverTimestamp(),
-      });
+      };
+      if (opts?.senderUid) payload.senderUid = opts.senderUid;
+      const cleanPhoto = (opts?.senderPhotoURL || '').trim().slice(0, 500);
+      if (cleanPhoto) payload.senderPhotoURL = cleanPhoto;
+      await setDoc(msgRef, payload);
     },
     [],
   );
@@ -696,6 +715,7 @@ export const FloatingSupportChat: React.FC = () => {
           studentUid: user.uid,
           studentName: studentNameClean,
           studentEmail: studentEmailClean,
+          ...(studentPhotoClean ? {studentPhotoURL: studentPhotoClean} : {}),
           gradeId: studentGradeId,
           status: 'waiting_admin',
           lastMessageText: FALLBACK_HANDOFF_TEXT.slice(0, 300),
@@ -711,6 +731,7 @@ export const FloatingSupportChat: React.FC = () => {
       await updateDoc(chatRef, {
         studentName: studentNameClean,
         studentEmail: studentEmailClean,
+        ...(studentPhotoClean ? {studentPhotoURL: studentPhotoClean} : {}),
         gradeId: studentGradeId,
         status: 'waiting_admin',
         lastMessageText: FALLBACK_HANDOFF_TEXT.slice(0, 300),
@@ -722,7 +743,7 @@ export const FloatingSupportChat: React.FC = () => {
       triggerPushToAdmin({
         title: `طلب تواصل مع الإدارة: ${studentNameClean}`,
         body: `${getGradeShort(studentGradeId)} — ينتظر رد الإدارة في المحادثة.`,
-        tag: `admin-handoff-${user.uid}`,
+        tag: `admin-handoff-${user.uid}-${Date.now()}`,
         url: '/admin',
       });
     } catch {
@@ -737,6 +758,7 @@ export const FloatingSupportChat: React.FC = () => {
     studentChat,
     studentNameClean,
     studentEmailClean,
+    studentPhotoClean,
     studentGradeId,
     appendMessage,
     showToast,
@@ -764,6 +786,7 @@ export const FloatingSupportChat: React.FC = () => {
           studentUid: user.uid,
           studentName: studentNameClean,
           studentEmail: studentEmailClean,
+          ...(studentPhotoClean ? {studentPhotoURL: studentPhotoClean} : {}),
           gradeId: studentGradeId,
           status: 'ai',
           lastMessageText: cleanText.slice(0, 300),
@@ -777,12 +800,16 @@ export const FloatingSupportChat: React.FC = () => {
       }
 
       // 1. Permanently store the student's message
-      await appendMessage(user.uid, 'student', studentNameClean, cleanText);
+      await appendMessage(user.uid, 'student', studentNameClean, cleanText, {
+        senderUid: user.uid,
+        senderPhotoURL: studentPhotoClean,
+      });
 
       // Update preview immediately while AI evaluates (preserve admin handoff status if active)
       await updateDoc(chatRef, {
         studentName: studentNameClean,
         studentEmail: studentEmailClean,
+        ...(studentPhotoClean ? {studentPhotoURL: studentPhotoClean} : {}),
         gradeId: studentGradeId,
         status: isHandedOff ? prevStatus : 'ai',
         lastMessageText: cleanText.slice(0, 300),
@@ -797,7 +824,7 @@ export const FloatingSupportChat: React.FC = () => {
         triggerPushToAdmin({
           title: `رسالة جديدة من: ${studentNameClean}`,
           body: `${getGradeShort(studentGradeId)} · ${cleanText.slice(0, 120)}`,
-          tag: `admin-chat-${user.uid}`,
+          tag: `admin-chat-${user.uid}-${Date.now()}`,
           url: '/admin',
         });
       }
@@ -862,7 +889,7 @@ export const FloatingSupportChat: React.FC = () => {
         triggerPushToAdmin({
           title: `طلب تواصل مع الإدارة: ${studentNameClean}`,
           body: `${getGradeShort(studentGradeId)} · ${cleanText.slice(0, 120)}`,
-          tag: `admin-handoff-${user.uid}`,
+          tag: `admin-handoff-${user.uid}-${Date.now()}`,
           url: '/admin',
         });
       }
@@ -878,6 +905,7 @@ export const FloatingSupportChat: React.FC = () => {
     studentChat,
     studentNameClean,
     studentEmailClean,
+    studentPhotoClean,
     studentGradeId,
     studentMessages,
     activeSubjectNames,
@@ -893,11 +921,13 @@ export const FloatingSupportChat: React.FC = () => {
 
     setSending(true);
     setDraft('');
-    const adminName = (user.displayName || 'إدارة المنصة').trim().slice(0, 100);
     const prevUnreadStudent = selectedAdminChat?.unreadForStudent || 0;
 
     try {
-      await appendMessage(selectedStudentUid, 'admin', adminName, cleanText);
+      await appendMessage(selectedStudentUid, 'admin', adminNameClean, cleanText, {
+        senderUid: user.uid,
+        senderPhotoURL: adminPhotoClean,
+      });
       await updateDoc(doc(db, 'supportChats', selectedStudentUid), {
         status: 'admin_active',
         lastMessageText: cleanText.slice(0, 300),
@@ -911,9 +941,9 @@ export const FloatingSupportChat: React.FC = () => {
       triggerPushToStudents({
         target: 'student',
         targetUid: selectedStudentUid,
-        title: 'رد جديد من إدارة منصة المذاكرة',
+        title: `رد جديد من ${adminNameClean}`,
         body: cleanText.slice(0, 140),
-        tag: 'student-admin-reply',
+        tag: `student-admin-reply-${Date.now()}`,
         url: '/',
       });
     } catch {
@@ -921,7 +951,18 @@ export const FloatingSupportChat: React.FC = () => {
     } finally {
       setSending(false);
     }
-  }, [draft, user, isFullAdmin, selectedStudentUid, selectedAdminChat?.unreadForStudent, sending, appendMessage, showToast]);
+  }, [
+    draft,
+    user,
+    isFullAdmin,
+    selectedStudentUid,
+    selectedAdminChat?.unreadForStudent,
+    sending,
+    adminNameClean,
+    adminPhotoClean,
+    appendMessage,
+    showToast,
+  ]);
 
   // Admin resolve & re-enable AI assistant for student
   const handleAdminResolve = useCallback(async () => {
@@ -1046,8 +1087,12 @@ export const FloatingSupportChat: React.FC = () => {
               }`}
             >
               {!isMine && (
-                <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-blue-700 dark:text-blue-400">
-                  <UserRound className="h-3 w-3" />
+                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+                  <UserAvatar
+                    name={msg.senderName}
+                    photoURL={msg.senderPhotoURL || selectedAdminChat?.studentPhotoURL || presenceMap[selectedAdminChat?.studentUid || '']?.photoURL}
+                    size="xs"
+                  />
                   <span>{msg.senderName}</span>
                 </div>
               )}
@@ -1084,6 +1129,17 @@ export const FloatingSupportChat: React.FC = () => {
         const msgMs = tsToMs(msg.createdAt);
         const studentReadMs = tsToMs(selectedAdminChat?.studentLastReadAt);
         const seenByStudent = isMine && msgMs > 0 && studentReadMs >= msgMs;
+        const resolvedAdminName = isMine
+          ? `${adminNameClean} (أنت)`
+          : adminPresence?.displayName && (!msg.senderUid || msg.senderUid === adminPresence.adminUid)
+            ? adminPresence.displayName
+            : msg.senderName || 'إدارة المنصة';
+        const resolvedAdminPhoto = isMine
+          ? adminPhotoClean
+          : msg.senderPhotoURL ||
+            (adminPresence?.photoURL && (!msg.senderUid || msg.senderUid === adminPresence.adminUid)
+              ? adminPresence.photoURL
+              : '');
         bubbleContent = (
           <div className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}>
             <div
@@ -1094,12 +1150,12 @@ export const FloatingSupportChat: React.FC = () => {
               }`}
             >
               <div
-                className={`mb-1 flex items-center gap-1 text-[11px] font-semibold ${
+                className={`mb-1 flex items-center gap-1.5 text-[11px] font-semibold ${
                   isMine ? 'text-emerald-100' : 'text-emerald-700 dark:text-emerald-400'
                 }`}
               >
-                <ShieldCheck className="h-3 w-3" />
-                <span>{isMine ? 'إدارة المنصة (أنت)' : msg.senderName || 'إدارة المنصة'}</span>
+                <UserAvatar name={isMine ? adminNameClean : resolvedAdminName} photoURL={resolvedAdminPhoto} size="xs" />
+                <span>{resolvedAdminName}</span>
               </div>
               <p className="whitespace-pre-wrap break-words">{msg.text}</p>
               <span
@@ -1132,21 +1188,32 @@ export const FloatingSupportChat: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-3" dir="rtl">
+    <div className="fixed bottom-4 sm:bottom-5 right-3 sm:right-5 z-40 flex flex-col items-end gap-3 max-w-[calc(100vw-1.5rem)]" dir="rtl">
       {isOpen && (
         <div
-          className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 ${
+          className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-w-[calc(100vw-1.5rem)] ${
             isAdmin
-              ? 'h-[580px] max-h-[82vh] w-[calc(100vw-2.5rem)] sm:w-[760px]'
-              : 'h-[540px] max-h-[80vh] w-[calc(100vw-2.5rem)] sm:w-[400px]'
+              ? 'h-[580px] max-h-[82vh] w-[calc(100vw-1.5rem)] sm:w-[760px]'
+              : 'h-[540px] max-h-[80vh] w-[calc(100vw-1.5rem)] sm:w-[400px]'
           }`}
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-[#0B57D0] px-4 py-3 text-white dark:border-slate-800">
             <div className="flex min-w-0 items-center gap-2.5">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15">
-                {isAdmin ? <Headphones className="h-5 w-5" /> : <Sparkles className="h-5 w-5" />}
-              </div>
+              {isAdmin ? (
+                <UserAvatar name={adminNameClean} photoURL={adminPhotoClean} size="md" ringClassName="ring-2 ring-white/30" />
+              ) : adminPresence?.photoURL || adminPresence?.displayName ? (
+                <UserAvatar
+                  name={adminPresence.displayName || 'الإدارة'}
+                  photoURL={adminPresence.photoURL}
+                  size="md"
+                  ringClassName="ring-2 ring-white/30"
+                />
+              ) : (
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+              )}
               <div className="min-w-0">
                 <h2 className="truncate text-sm font-bold">
                   {isAdmin ? 'مركز محادثات الطلاب والإدارة' : 'مساعد منصة المذاكرة'}
@@ -1164,11 +1231,16 @@ export const FloatingSupportChat: React.FC = () => {
                         }`}
                       />
                       <span className="truncate">
-                        {isUserOnlineNow(adminPresence?.isOnline, adminPresence?.lastSeenAt, nowTick)
-                          ? 'الإدارة متصلة الآن'
-                          : adminPresence?.lastSeenAt
-                            ? `الإدارة: ${formatLastSeenArabic(adminPresence.lastSeenAt, nowTick)}`
-                            : 'الإدارة غير متصلة حاليًا'}
+                        {(() => {
+                          const labelName = adminPresence?.displayName || 'الإدارة';
+                          if (isUserOnlineNow(adminPresence?.isOnline, adminPresence?.lastSeenAt, nowTick)) {
+                            return `${labelName} متاح الآن`;
+                          }
+                          if (adminPresence?.lastSeenAt) {
+                            return `${labelName}: ${formatLastSeenArabic(adminPresence.lastSeenAt, nowTick)}`;
+                          }
+                          return `${labelName} غير متصل حاليًا`;
+                        })()}
                       </span>
                     </>
                   )}
@@ -1315,32 +1387,41 @@ export const FloatingSupportChat: React.FC = () => {
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
+                            <div className="flex min-w-0 flex-1 items-start gap-2">
+                              <div className="relative shrink-0 mt-0.5">
+                                <UserAvatar
+                                  name={chat.studentName}
+                                  photoURL={chat.studentPhotoURL || stuPresence?.photoURL}
+                                  size="sm"
+                                />
                                 <span
-                                  className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-                                    stuOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300 dark:bg-slate-600'
+                                  className={`absolute -bottom-0.5 -left-0.5 inline-block h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
+                                    stuOnline ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
                                   }`}
                                 />
-                                <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
-                                  {chat.studentName}
-                                </span>
-                                <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
-                                  {getGradeShort(chat.gradeId)}
-                                </span>
                               </div>
-                              <div
-                                className={`mt-0.5 truncate text-[10px] ${
-                                  stuOnline
-                                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                                    : 'text-slate-400 dark:text-slate-500'
-                                }`}
-                              >
-                                {stuOnline
-                                  ? 'متصل الآن'
-                                  : stuPresence?.lastSeenAt
-                                    ? formatLastSeenArabic(stuPresence.lastSeenAt, nowTick)
-                                    : 'غير متصل'}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                                    {chat.studentName}
+                                  </span>
+                                  <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
+                                    {getGradeShort(chat.gradeId)}
+                                  </span>
+                                </div>
+                                <div
+                                  className={`mt-0.5 truncate text-[10px] ${
+                                    stuOnline
+                                      ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                      : 'text-slate-400 dark:text-slate-500'
+                                  }`}
+                                >
+                                  {stuOnline
+                                    ? 'متصل الآن'
+                                    : stuPresence?.lastSeenAt
+                                      ? formatLastSeenArabic(stuPresence.lastSeenAt, nowTick)
+                                      : 'غير متصل'}
+                                </div>
                               </div>
                             </div>
                             <span className="shrink-0 text-[10px] text-slate-400">
@@ -1410,6 +1491,11 @@ export const FloatingSupportChat: React.FC = () => {
                         >
                           <ArrowRight className="h-4 w-4" />
                         </button>
+                        <UserAvatar
+                          name={selectedAdminChat.studentName}
+                          photoURL={selectedAdminChat.studentPhotoURL || presenceMap[selectedAdminChat.studentUid]?.photoURL}
+                          size="sm"
+                        />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">

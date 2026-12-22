@@ -59,6 +59,7 @@ export interface AdminMember {
   uid: string;
   email: string;
   displayName: string;
+  photoURL?: string;
   role: AdminRole;
   createdBy?: string;
   createdAt?: TimestampLike | null;
@@ -93,6 +94,7 @@ export interface LeaderboardEntry {
 export interface ClassmateEntry {
   uid: string;
   displayName: string;
+  photoURL?: string;
   gradeId: number;
   updatedAt?: TimestampLike | null;
 }
@@ -241,6 +243,7 @@ export type NotificationReactionEmoji = (typeof NOTIFICATION_REACTION_EMOJIS)[nu
 export interface NotificationReaction {
   uid: string;
   userName: string;
+  photoURL?: string;
   role: 'student' | 'admin' | 'viewer';
   gradeId?: number;
   emoji: string;
@@ -252,6 +255,7 @@ export interface NotificationComment {
   id: string;
   uid: string;
   userName: string;
+  photoURL?: string;
   role: 'student' | 'admin' | 'viewer';
   gradeId?: number;
   text: string;
@@ -368,6 +372,7 @@ export interface SupportChat {
   studentUid: string;
   studentName: string;
   studentEmail: string;
+  studentPhotoURL?: string;
   gradeId: number;
   status: SupportChatStatus;
   lastMessageText: string;
@@ -384,7 +389,9 @@ export interface SupportChat {
 export interface SupportChatMessage {
   id: string;
   sender: SupportChatMessageSender;
+  senderUid?: string;
   senderName: string;
+  senderPhotoURL?: string;
   text: string;
   createdAt?: TimestampLike | null;
 }
@@ -392,6 +399,7 @@ export interface SupportChatMessage {
 export interface PresenceDoc {
   uid: string;
   displayName: string;
+  photoURL?: string;
   role: 'student' | 'admin' | 'viewer';
   gradeId?: number;
   isOnline: boolean;
@@ -401,7 +409,32 @@ export interface PresenceDoc {
 
 export interface AdminPresenceStatusDoc {
   isOnline: boolean;
+  displayName?: string;
+  photoURL?: string;
+  adminUid?: string;
   lastSeenAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export type PwaInstallStatus = 'not_installed' | 'installed' | 'uninstalled';
+export type PwaPlatform = 'android' | 'ios' | 'desktop' | 'other';
+
+export interface PwaDeviceDoc {
+  deviceId: string;
+  uid: string;
+  displayName: string;
+  role: 'student' | 'admin' | 'viewer';
+  gradeId?: number;
+  status: PwaInstallStatus;
+  everInstalled: boolean;
+  installCount?: number;
+  platform: PwaPlatform;
+  visitCount: number;
+  userAgent?: string;
+  installedAt?: TimestampLike | null;
+  uninstalledAt?: TimestampLike | null;
+  lastSeenAt?: TimestampLike | null;
+  createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
 }
 
@@ -452,36 +485,26 @@ export interface QuickReply {
 }
 
 export type LiveSessionStatus = 'scheduled' | 'live' | 'ended';
-export type LiveProviderId = 'daily' | 'livekit';
+export type LiveProviderId = 'livekit';
 export type LiveProviderPreference = 'auto' | LiveProviderId | 'jitsi';
 export type LiveActiveProvider = LiveProviderId | 'jitsi';
 
 export interface LiveProviderSettings {
-  primaryProvider: LiveProviderId;
-  autoFailover: boolean;
-  dailyMonthlyLimit: number;
   livekitMonthlyLimit: number;
-  dailyDailyLimit: number;
   livekitDailyLimit: number;
   updatedBy?: string;
   updatedAt?: TimestampLike | null;
 }
 
 export const DEFAULT_LIVE_PROVIDER_SETTINGS: LiveProviderSettings = {
-  primaryProvider: 'daily',
-  autoFailover: true,
-  dailyMonthlyLimit: 10000,
   livekitMonthlyLimit: 5000,
-  dailyDailyLimit: 350,
   livekitDailyLimit: 170,
 };
 
 export interface LiveProviderUsageDoc {
   periodId: string;
   kind: 'day' | 'month';
-  dailyMinutes: number;
   livekitMinutes: number;
-  dailySessions: number;
   livekitSessions: number;
   updatedAt?: TimestampLike | null;
 }

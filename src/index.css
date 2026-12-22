@@ -14,10 +14,26 @@
     font-family: var(--font-sans);
     direction: rtl;
     scroll-behavior: smooth;
+    overflow-x: clip;
+    max-width: 100%;
   }
 
   body {
     font-feature-settings: "cv02", "cv03";
+    overflow-x: clip;
+    max-width: 100%;
+    width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #root {
+    overflow-x: clip;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  img, svg, iframe, video {
+    max-width: 100%;
   }
 
   .tabular-nums {

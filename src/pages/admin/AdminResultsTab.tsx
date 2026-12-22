@@ -24,6 +24,7 @@ import {
   type ExamType,
 } from '../../types';
 import {downloadCsv, formatArabicDate} from '../../utils/arabic';
+import {triggerPushToStudents} from '../../utils/browserNotifications';
 
 interface Props {
   attempts: ExamAttempt[];
@@ -181,12 +182,14 @@ export const AdminResultsTab: React.FC<Props> = ({
 
       await syncLeaderboardForStudent(selected.uid, selected.studentName, selected.gradeId);
 
+      const gradeNotifTitle = `تمت مراجعة درجتك في "${selected.examTitle}"`;
+      const gradeNotifBody = `درجتك بعد المراجعة اليدوية: ${total} من ${selected.maxScore} (${pct}%).`;
       try {
         await setDoc(doc(collection(db, 'notifications')), {
           target: `user_${selected.uid}`,
           targetUid: selected.uid,
-          title: `تمت مراجعة درجتك في "${selected.examTitle}"`,
-          body: `درجتك بعد المراجعة اليدوية: ${total} من ${selected.maxScore} (${pct}%).`,
+          title: gradeNotifTitle,
+          body: gradeNotifBody,
           type: 'manual_grade',
           link: `/results/${selected.id}`,
           createdBy: adminUid,
@@ -195,6 +198,14 @@ export const AdminResultsTab: React.FC<Props> = ({
       } catch (notifErr) {
         console.warn('Manual grade notification skipped:', notifErr);
       }
+      triggerPushToStudents({
+        target: 'student',
+        targetUid: selected.uid,
+        title: gradeNotifTitle,
+        body: gradeNotifBody,
+        url: `/results/${selected.id}`,
+        tag: `grade-${selected.id}-${Date.now()}`,
+      });
 
       await onAudit('manual_grade', 'attempt', selected.id, `تعديل درجة ${selected.studentName} إلى ${total}/${selected.maxScore}`);
       showToast('تم حفظ الدرجات وتحديث لوحة الشرف وإشعار الطالب', 'success');

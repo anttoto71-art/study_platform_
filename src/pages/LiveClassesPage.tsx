@@ -51,7 +51,6 @@ import {downloadCsv, formatArabicDate, formatCountdown} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {JitsiMeetRoom} from '../components/JitsiMeetRoom';
 import {LiveKitRoomView} from '../components/LiveKitRoomView';
-import {DailyRoomView} from '../components/DailyRoomView';
 
 interface ActiveLiveConnection {
   sessionId: string;
@@ -71,10 +70,9 @@ function getUtcPeriodKeys(): {dayKey: string; monthKey: string} {
 }
 
 function getProviderLabel(p?: string): string {
-  if (p === 'daily') return 'Daily.co';
   if (p === 'livekit') return 'LiveKit Cloud';
   if (p === 'jitsi') return 'Jitsi (احتياطي)';
-  return 'تلقائي';
+  return 'LiveKit Cloud';
 }
 
 function tsToMs(ts?: TimestampLike | null): number {
@@ -216,7 +214,7 @@ export const LiveClassesPage: React.FC = () => {
   }, [authReady, userUid, activeSessionId, canManageActive, showToast]);
 
   const recordProviderUsageTick = useCallback(
-    async (provider: 'daily' | 'livekit', addSession: boolean) => {
+    async (addSession: boolean) => {
       if (!user?.emailVerified) return;
       const {dayKey, monthKey} = getUtcPeriodKeys();
       const bump = async (periodId: string, kind: 'day' | 'month') => {
@@ -227,19 +225,17 @@ export const LiveClassesPage: React.FC = () => {
             tx.set(ref, {
               periodId,
               kind,
-              dailyMinutes: provider === 'daily' ? 1 : 0,
-              livekitMinutes: provider === 'livekit' ? 1 : 0,
-              dailySessions: provider === 'daily' && addSession ? 1 : 0,
-              livekitSessions: provider === 'livekit' && addSession ? 1 : 0,
+              livekitMinutes: 1,
+              livekitSessions: addSession ? 1 : 0,
               updatedAt: serverTimestamp(),
             });
           } else {
             const d = snap.data() as Record<string, number>;
-            tx.update(ref, {
-              dailyMinutes: (Number(d.dailyMinutes) || 0) + (provider === 'daily' ? 1 : 0),
-              livekitMinutes: (Number(d.livekitMinutes) || 0) + (provider === 'livekit' ? 1 : 0),
-              dailySessions: (Number(d.dailySessions) || 0) + (provider === 'daily' && addSession ? 1 : 0),
-              livekitSessions: (Number(d.livekitSessions) || 0) + (provider === 'livekit' && addSession ? 1 : 0),
+            tx.set(ref, {
+              periodId,
+              kind,
+              livekitMinutes: (Number(d.livekitMinutes) || 0) + 1,
+              livekitSessions: (Number(d.livekitSessions) || 0) + (addSession ? 1 : 0),
               updatedAt: serverTimestamp(),
             });
           }
@@ -250,14 +246,13 @@ export const LiveClassesPage: React.FC = () => {
     [user?.emailVerified],
   );
 
-  // Track participant-minutes every 60 seconds while inside a Daily or LiveKit session
+  // Track participant-minutes every 60 seconds while inside a LiveKit Cloud session
   useEffect(() => {
-    if (!activeConnection || activeConnection.provider === 'jitsi' || !activeSession || activeSession.status === 'ended') {
+    if (!activeConnection || activeConnection.provider !== 'livekit' || !activeSession || activeSession.status === 'ended') {
       return;
     }
-    const prov = activeConnection.provider;
     const intervalId = window.setInterval(() => {
-      void recordProviderUsageTick(prov, false);
+      void recordProviderUsageTick(false);
     }, 60_000);
     return () => window.clearInterval(intervalId);
   }, [activeConnection, activeSession, recordProviderUsageTick]);
@@ -406,19 +401,8 @@ export const LiveClassesPage: React.FC = () => {
           }).catch(() => {});
         }
 
-        if (chosenProvider === 'daily' || chosenProvider === 'livekit') {
-          void recordProviderUsageTick(chosenProvider, true);
-        }
-
-        if (data.failovered) {
-          const label = getProviderLabel(chosenProvider);
-          const msg =
-            data.failoverReason === 'quota_limit' || data.failoverReason === 'api_quota_exceeded'
-              ? `تم التحويل تلقائيًا إلى ${label} لأن حصة المزود الأساسي اكتملت.`
-              : data.failoverReason === 'not_configured' && chosenProvider === 'jitsi'
-                ? 'تم تشغيل Jitsi الاحتياطي مؤقتًا لحين إضافة مفاتيح Daily.co و LiveKit.'
-                : `تم التحويل تلقائيًا إلى ${label} لضمان استمرارية الحصة.`;
-          showToast(msg, 'info');
+        if (chosenProvider === 'livekit') {
+          void recordProviderUsageTick(true);
         }
 
         window.scrollTo({top: 0, behavior: 'smooth'});
@@ -838,18 +822,6 @@ export const LiveClassesPage: React.FC = () => {
           {activeSession.status !== 'ended' && activeConnection && activeConnection.sessionId === activeSession.id && (
             activeConnection.provider === 'livekit' && activeConnection.url && activeConnection.token ? (
               <LiveKitRoomView
-                url={activeConnection.url}
-                token={activeConnection.token}
-                title={activeSession.title}
-                displayName={displayName}
-                isHost={canControlActive}
-                allowStudentMic={activeSession.allowStudentMic ?? true}
-                allowStudentCamera={activeSession.allowStudentCamera ?? true}
-                allowStudentScreenShare={activeSession.allowStudentScreenShare ?? false}
-                onLeave={handleLeaveRoom}
-              />
-            ) : activeConnection.provider === 'daily' && activeConnection.url && activeConnection.token ? (
-              <DailyRoomView
                 url={activeConnection.url}
                 token={activeConnection.token}
                 title={activeSession.title}

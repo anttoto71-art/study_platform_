@@ -27,6 +27,7 @@ import {
 import {formatCountdown, normalizeArabicSearch} from '../utils/arabic';
 import {clearLocalDraft, getLocalDraft, setLocalDraft} from '../utils/storage';
 import {useSEO} from '../utils/seo';
+import {triggerPushToAdmin, triggerPushToSelf} from '../utils/browserNotifications';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -101,6 +102,12 @@ export const ExamRunnerPage: React.FC = () => {
         const cleanNote = reportNote.trim().slice(0, 400);
         if (cleanNote) payload.note = cleanNote;
         await setDoc(ref, payload);
+        triggerPushToAdmin({
+          title: `بلاغ عن سؤال من ${String(payload.studentName)}`,
+          body: `${exam.title}: ${cleanNote || 'تم الإبلاغ عن خطأ في أحد الأسئلة.'}`.slice(0, 180),
+          url: '/admin?tab=reports',
+          tag: `report-${ref.id}`,
+        });
         setReportedQids((prev) => new Set(prev).add(q.id));
         setReportingQid(null);
         setReportNote('');
@@ -573,6 +580,12 @@ export const ExamRunnerPage: React.FC = () => {
           });
         };
         await refreshLeaderboard(initialPct);
+        triggerPushToAdmin({
+          title: `تسليم امتحان جديد: ${(profile?.displayName || user.displayName || 'طالب').slice(0, 60)}`,
+          body: `${exam.title} — ${getGradeName(profile?.gradeId ?? exam.gradeId)} (${initialPct}%)`,
+          url: '/admin?tab=results',
+          tag: `attempt-${attemptId}`,
+        });
 
         // Background AI essay grading (non-blocking navigate after firing!)
         if (hasEssay && settings.aiGradingEnabled) {
@@ -645,6 +658,12 @@ export const ExamRunnerPage: React.FC = () => {
                   link: `/results/${attemptId}`,
                   createdBy: user.uid,
                   createdAt: serverTimestamp(),
+                });
+                triggerPushToSelf({
+                  title: 'اكتمل تصحيح الأسئلة المقالية',
+                  body: `تم تقييم امتحان "${exam.title}" ودرجتك ${totalScore} من ${maxScore}.`,
+                  url: `/results/${attemptId}`,
+                  tag: `ai-graded-${attemptId}`,
                 });
                 await refreshLeaderboard(pct);
               } else {

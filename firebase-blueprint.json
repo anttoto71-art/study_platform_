@@ -8,6 +8,7 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "maxLength": 160 },
         "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
         "role": { "type": "string", "enum": ["admin", "viewer"] },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -57,6 +58,7 @@
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
         "gradeId": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -233,6 +235,7 @@
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
         "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
         "gradeId": { "type": "integer" },
         "emoji": { "type": "string", "maxLength": 16 },
@@ -248,6 +251,7 @@
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
         "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
         "gradeId": { "type": "integer" },
         "text": { "type": "string", "minLength": 1, "maxLength": 600 },
@@ -406,6 +410,7 @@
         "studentUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "studentName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "studentEmail": { "type": "string", "maxLength": 160 },
+        "studentPhotoURL": { "type": "string", "maxLength": 500 },
         "gradeId": { "type": "integer" },
         "status": { "type": "string", "enum": ["ai", "waiting_admin", "admin_active", "resolved"] },
         "lastMessageText": { "type": "string", "maxLength": 300 },
@@ -422,11 +427,13 @@
     },
     "SupportChatMessage": {
       "title": "SupportChatMessage",
-      "description": "Immutable message inside a student support chat thread (student, AI, admin, or system handoff).",
+      "description": "Message inside a student support chat thread (student, AI, admin, or system handoff).",
       "type": "object",
       "properties": {
         "sender": { "type": "string", "enum": ["student", "ai", "admin", "system"] },
         "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderPhotoURL": { "type": "string", "maxLength": 500 },
         "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -439,6 +446,7 @@
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
         "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
         "gradeId": { "type": "integer" },
         "isOnline": { "type": "boolean" },
@@ -453,6 +461,9 @@
       "type": "object",
       "properties": {
         "isOnline": { "type": "boolean" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "adminUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "lastSeenAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -521,7 +532,7 @@
     },
     "LiveSession": {
       "title": "LiveSession",
-      "description": "Embedded live classroom session supporting Daily.co, LiveKit Cloud, and Jitsi Meet fallback.",
+      "description": "Embedded live classroom session supporting LiveKit Cloud and Jitsi Meet fallback.",
       "type": "object",
       "properties": {
         "title": { "type": "string", "minLength": 2, "maxLength": 140 },
@@ -532,8 +543,8 @@
         "hostUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "hostName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "roomName": { "type": "string", "minLength": 8, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "provider": { "type": "string", "enum": ["auto", "daily", "livekit", "jitsi"] },
-        "activeProvider": { "type": "string", "enum": ["daily", "livekit", "jitsi"] },
+        "provider": { "type": "string", "enum": ["auto", "livekit", "jitsi"] },
+        "activeProvider": { "type": "string", "enum": ["livekit", "jitsi"] },
         "scheduledAt": { "type": "string", "format": "date-time" },
         "durationMinutes": { "type": "integer" },
         "status": { "type": "string", "enum": ["scheduled", "live", "ended"] },
@@ -549,34 +560,28 @@
     },
     "LiveProviderSettings": {
       "title": "LiveProviderSettings",
-      "description": "Admin-managed live streaming provider priority, failover toggle, and daily/monthly minute quotas.",
+      "description": "Admin-managed LiveKit Cloud daily and monthly minute quotas.",
       "type": "object",
       "properties": {
-        "primaryProvider": { "type": "string", "enum": ["daily", "livekit"] },
-        "autoFailover": { "type": "boolean" },
-        "dailyMonthlyLimit": { "type": "integer" },
         "livekitMonthlyLimit": { "type": "integer" },
-        "dailyDailyLimit": { "type": "integer" },
         "livekitDailyLimit": { "type": "integer" },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["primaryProvider", "autoFailover", "dailyMonthlyLimit", "livekitMonthlyLimit", "dailyDailyLimit", "livekitDailyLimit", "updatedAt"]
+      "required": ["livekitMonthlyLimit", "livekitDailyLimit", "updatedAt"]
     },
     "LiveProviderUsage": {
       "title": "LiveProviderUsage",
-      "description": "Aggregate non-PII participant-minute counters per day or month for Daily.co and LiveKit Cloud.",
+      "description": "Aggregate non-PII participant-minute counters per day or month for LiveKit Cloud.",
       "type": "object",
       "properties": {
         "periodId": { "type": "string", "maxLength": 32, "pattern": "^(day_\\d{4}-\\d{2}-\\d{2}|month_\\d{4}-\\d{2})$" },
         "kind": { "type": "string", "enum": ["day", "month"] },
-        "dailyMinutes": { "type": "integer" },
         "livekitMinutes": { "type": "integer" },
-        "dailySessions": { "type": "integer" },
         "livekitSessions": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["periodId", "kind", "dailyMinutes", "livekitMinutes", "dailySessions", "livekitSessions", "updatedAt"]
+      "required": ["periodId", "kind", "livekitMinutes", "livekitSessions", "updatedAt"]
     },
     "LiveAttendance": {
       "title": "LiveAttendance",
@@ -603,6 +608,30 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "studentName", "kickedBy", "createdAt"]
+    },
+    "PwaDevice": {
+      "title": "PwaDevice",
+      "description": "Per-device PWA install, uninstall, and never-installed tracking record for admin analytics.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "gradeId": { "type": "integer" },
+        "platform": { "type": "string", "enum": ["android", "ios", "desktop", "other"] },
+        "status": { "type": "string", "enum": ["not_installed", "installed", "uninstalled"] },
+        "everInstalled": { "type": "boolean" },
+        "installCount": { "type": "integer" },
+        "visitCount": { "type": "integer" },
+        "userAgent": { "type": "string", "maxLength": 200 },
+        "installedAt": { "type": "string", "format": "date-time" },
+        "uninstalledAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "uid", "displayName", "role", "platform", "status", "everInstalled", "installCount", "visitCount", "lastSeenAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -692,7 +721,7 @@
     },
     "/liveProviderUsage/{periodId}": {
       "schema": { "$ref": "#/entities/LiveProviderUsage" },
-      "description": "Aggregate daily and monthly minute usage counters for Daily.co and LiveKit Cloud."
+      "description": "Aggregate daily and monthly minute usage counters for LiveKit Cloud."
     },
     "/alerts/{alertId}": {
       "schema": { "$ref": "#/entities/SystemAlert" },
@@ -757,6 +786,10 @@
     "/liveSessions/{sessionId}/kicked/{uid}": {
       "schema": { "$ref": "#/entities/LiveKick" },
       "description": "Students removed from a live session by an admin or assigned host."
+    },
+    "/pwaDevices/{deviceId}": {
+      "schema": { "$ref": "#/entities/PwaDevice" },
+      "description": "Per-device PWA installation state (installed, uninstalled, or not installed)."
     }
   }
 }

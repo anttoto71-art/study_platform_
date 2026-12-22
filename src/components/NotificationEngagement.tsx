@@ -40,7 +40,8 @@ import {
   type NotificationReaction,
 } from '../types';
 import {formatArabicDate} from '../utils/arabic';
-import {triggerPushToAdmin} from '../utils/browserNotifications';
+import {triggerPushToAdmin, triggerPushToStudents} from '../utils/browserNotifications';
+import {UserAvatar} from './UserAvatar';
 
 interface NotificationEngagementProps {
   notifId: string;
@@ -49,6 +50,7 @@ interface NotificationEngagementProps {
   isAdmin: boolean;
   isFullAdmin: boolean;
   displayName: string;
+  photoURL?: string;
   studentGradeId?: number | null;
   gradeClassmates?: ClassmateEntry[];
   isCurrentUserBlocked?: boolean;
@@ -98,6 +100,7 @@ interface CommentReactionsProps {
   isFullAdmin: boolean;
   canWrite: boolean;
   safeName: string;
+  safePhotoURL: string;
   validGradeId: number | null;
   isCurrentUserBlocked: boolean;
   onStudentInteract?: () => void;
@@ -113,6 +116,7 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
   isFullAdmin,
   canWrite,
   safeName,
+  safePhotoURL,
   validGradeId,
   isCurrentUserBlocked,
   onStudentInteract,
@@ -211,6 +215,7 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
           userName: safeName,
           updatedAt: serverTimestamp(),
         };
+        if (safePhotoURL) updatePayload.photoURL = safePhotoURL;
         if (validGradeId !== null) updatePayload.gradeId = validGradeId;
         await updateDoc(ref, updatePayload);
         if (!isAdmin) {
@@ -226,6 +231,7 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+        if (safePhotoURL) createPayload.photoURL = safePhotoURL;
         if (validGradeId !== null) createPayload.gradeId = validGradeId;
         await setDoc(ref, createPayload);
         if (!isAdmin) {
@@ -347,6 +353,7 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
               key={r.uid}
               className="inline-flex items-center gap-1 rounded bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-1.5 py-0.5 text-[10px] text-slate-700 dark:text-slate-200"
             >
+              <UserAvatar name={r.userName} photoURL={r.photoURL} size="xs" />
               <span>{r.emoji}</span>
               <span className="font-semibold">{r.userName}</span>
             </span>
@@ -364,6 +371,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   isAdmin,
   isFullAdmin,
   displayName,
+  photoURL,
   studentGradeId,
   gradeClassmates = [],
   isCurrentUserBlocked = false,
@@ -516,7 +524,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   const mentionableUsers = useMemo(() => {
     const map = new Map<
       string,
-      {uid: string; name: string; role: 'student' | 'admin' | 'viewer'; gradeId?: number; source: 'comment' | 'classmate'}
+      {uid: string; name: string; photoURL?: string; role: 'student' | 'admin' | 'viewer'; gradeId?: number; source: 'comment' | 'classmate'}
     >();
 
     for (const mate of gradeClassmates) {
@@ -525,6 +533,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       map.set(mate.uid, {
         uid: mate.uid,
         name: mate.displayName.trim(),
+        photoURL: mate.photoURL,
         role: 'student',
         gradeId: mate.gradeId,
         source: 'classmate',
@@ -536,6 +545,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       map.set(c.uid, {
         uid: c.uid,
         name: c.userName.trim(),
+        photoURL: c.photoURL || map.get(c.uid)?.photoURL,
         role: c.role,
         gradeId: c.gradeId,
         source: 'comment',
@@ -557,6 +567,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   const safeName = (displayName || user.displayName || (isFullAdmin ? 'إدارة المنصة' : 'طالب'))
     .trim()
     .slice(0, 100);
+  const safePhotoURL = (photoURL || user.photoURL || '').trim().slice(0, 500);
   const validGradeId =
     !isAdmin && typeof studentGradeId === 'number' && isSupportedGrade(studentGradeId)
       ? studentGradeId
@@ -626,6 +637,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
           userName: safeName,
           updatedAt: serverTimestamp(),
         };
+        if (safePhotoURL) updatePayload.photoURL = safePhotoURL;
         if (validGradeId !== null) updatePayload.gradeId = validGradeId;
         await updateDoc(ref, updatePayload);
         if (!isAdmin) {
@@ -641,6 +653,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+        if (safePhotoURL) createPayload.photoURL = safePhotoURL;
         if (validGradeId !== null) createPayload.gradeId = validGradeId;
         await setDoc(ref, createPayload);
         if (!isAdmin) {
@@ -718,6 +731,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
         text,
         createdAt: serverTimestamp(),
       };
+      if (safePhotoURL) payload.photoURL = safePhotoURL;
       if (validGradeId !== null) payload.gradeId = validGradeId;
       if (activeReply) {
         payload.replyToId = activeReply.id;
@@ -759,6 +773,16 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
           createdBy: user.uid,
           createdAt: serverTimestamp(),
         }).catch(() => {});
+        if (isFullAdmin) {
+          triggerPushToStudents({
+            target: 'student',
+            targetUid: t.uid,
+            title: alertTitle.slice(0, 120),
+            body: alertBody.slice(0, 260),
+            url: `/notifications?notif=${notifId}&comment=${commentRef.id}`,
+            tag: `reply-${commentRef.id}-${t.uid}`,
+          });
+        }
       }
 
       if (!isAdmin) {
@@ -1017,6 +1041,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                       : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
                   }`}
                 >
+                  <UserAvatar name={r.userName} photoURL={r.photoURL} size="xs" />
                   <span className="text-sm leading-none">{r.emoji}</span>
                   <span className="font-semibold text-slate-900 dark:text-white">{r.userName}</span>
                   {r.role === 'admin' ? (
@@ -1141,6 +1166,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                             مثبّت
                           </span>
                         )}
+                        <UserAvatar name={c.userName} photoURL={c.photoURL} size="sm" />
                         <span className="font-bold text-slate-900 dark:text-white">
                           {c.userName}
                         </span>
@@ -1336,6 +1362,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                         isFullAdmin={isFullAdmin}
                         canWrite={canWrite}
                         safeName={safeName}
+                        safePhotoURL={safePhotoURL}
                         validGradeId={validGradeId}
                         isCurrentUserBlocked={isCurrentUserBlocked}
                         onStudentInteract={onStudentInteract}
@@ -1426,7 +1453,10 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                             onClick={() => handleInsertMention(m.name)}
                             className="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-right text-xs text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           >
-                            <span className="truncate font-medium">{m.name}</span>
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <UserAvatar name={m.name} photoURL={m.photoURL} size="xs" />
+                              <span className="truncate font-medium">{m.name}</span>
+                            </span>
                             {m.role === 'admin' ? (
                               <span className="text-[10px] text-[#0B57D0] dark:text-blue-400 shrink-0">
                                 الإدارة

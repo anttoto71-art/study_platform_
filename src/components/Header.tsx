@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
 import {Bell, ChevronDown, LogOut, Menu, Moon, ShieldCheck, Sun, User, X} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
+import {UserAvatar} from './UserAvatar';
 
 const NAV_LINKS = [
   {to: '/', label: 'الرئيسية'},
@@ -21,6 +22,8 @@ export const Header: React.FC = () => {
     profile,
     isAdmin,
     isFullAdmin,
+    adminDisplayName,
+    adminPhotoURL,
     unreadCount,
     theme,
     toggleTheme,
@@ -39,7 +42,7 @@ export const Header: React.FC = () => {
     if (!authReady) return cachedUiHint?.displayName || '';
     if (!user) return '';
     if (isAdmin) {
-      return user.displayName || (cachedUiHint?.uid === user.uid ? cachedUiHint.displayName : '') || 'الإدارة';
+      return adminDisplayName || (cachedUiHint?.uid === user.uid ? cachedUiHint.displayName : '') || 'الإدارة';
     }
     // Never flash Google's email displayName for students — only platform profile name or cached hint
     if (profile?.displayName) return profile.displayName;
@@ -47,21 +50,28 @@ export const Header: React.FC = () => {
     return profileReady ? 'حسابي' : '';
   })();
 
+  const avatarPhotoURL = (() => {
+    if (!authReady) return cachedUiHint?.photoURL || '';
+    if (!user) return '';
+    if (isAdmin) return adminPhotoURL || user.photoURL || '';
+    return profile?.photoURL || user.photoURL || (cachedUiHint?.uid === user.uid ? cachedUiHint.photoURL : '') || '';
+  })();
+
   const showStudentUnread = !effectiveIsAdmin && unreadCount > 0;
 
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+    <header className="sticky top-0 z-40 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
+      <div className="mx-auto max-w-7xl px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6 min-w-0">
         {/* Zone 1: Single-line brand wordmark */}
         <Link
           to="/"
-          className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B57D0] rounded"
+          className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B57D0] rounded"
         >
           منصة المذاكرة
         </Link>
 
         {/* Zone 2: 5 concise single-line navigation links */}
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+        <nav className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium min-w-0">
           {NAV_LINKS.map((link) => (
             <Link
               key={link.to}
@@ -78,22 +88,23 @@ export const Header: React.FC = () => {
         </nav>
 
         {/* Zone 3: Single primary action */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
           {!authReady ? (
             cachedUiHint ? (
-              <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0">
+              <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 sm:px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0">
+                <UserAvatar name={cachedUiHint.displayName} photoURL={cachedUiHint.photoURL} size="xs" />
                 {cachedUiHint.displayName ? (
-                  <span className="max-w-[110px] truncate">{cachedUiHint.displayName}</span>
+                  <span className="max-w-[85px] sm:max-w-[110px] truncate">{cachedUiHint.displayName}</span>
                 ) : (
-                  <span className="inline-block h-4 w-16 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+                  <span className="inline-block h-4 w-14 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
                 )}
-                <ChevronDown className="w-4 h-4 text-slate-400" />
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
               </div>
             ) : (
-              <div className="h-9 w-28 rounded-lg bg-slate-200/80 dark:bg-slate-800 animate-pulse" aria-hidden="true" />
+              <div className="h-9 w-24 sm:w-28 rounded-lg bg-slate-200/80 dark:bg-slate-800 animate-pulse" aria-hidden="true" />
             )
           ) : user ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <Link
                 to="/notifications"
                 className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0"
@@ -110,15 +121,16 @@ export const Header: React.FC = () => {
               <div className="relative">
                 <button
                   onClick={() => setMenuOpen((o) => !o)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 sm:gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 sm:px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   aria-expanded={menuOpen}
                 >
+                  <UserAvatar name={displayName || user.email || 'مستخدم'} photoURL={avatarPhotoURL} size="xs" />
                   {displayName ? (
-                    <span className="max-w-[115px] truncate">{displayName}</span>
+                    <span className="max-w-[78px] sm:max-w-[115px] truncate">{displayName}</span>
                   ) : (
-                    <span className="inline-block h-4 w-16 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+                    <span className="inline-block h-4 w-14 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
                   )}
-                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                  <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-500 shrink-0" />
                 </button>
 
               {menuOpen && (

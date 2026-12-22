@@ -91,12 +91,12 @@ function sanitizeNotificationUrl(raw?: string): string {
   return '/';
 }
 
-// Background Web Push handler — wakes the SW even when the app/browser is closed
+// Background Web Push handler — wakes the SW even when the app/browser/screen is locked or closed
 self.addEventListener('push', (event) => {
   let title = 'منصة المذاكرة';
   let body = 'لديك إشعار جديد في منصة المذاكرة.';
   let url = '/';
-  let tag = 'study-platform-push';
+  let tag = `study-push-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   if (event.data) {
     try {
@@ -119,24 +119,64 @@ self.addEventListener('push', (event) => {
         tag = payload.tag.trim().slice(0, 80);
       }
     } catch {
-      const text = event.data.text();
-      if (text && text.trim()) {
-        body = text.trim().slice(0, 280);
+      try {
+        const text = event.data.text();
+        if (text && text.trim()) {
+          body = text.trim().slice(0, 280);
+        }
+      } catch {
+        // Keep defaults
       }
     }
   }
 
-  const options: NotificationOptions = {
+  const options = {
     body,
     tag,
+    renotify: true,
+    vibrate: [200, 100, 200],
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     lang: 'ar',
-    dir: 'rtl',
+    dir: 'rtl' as const,
+    timestamp: Date.now(),
     data: {url},
-  };
+  } as NotificationOptions;
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    self.registration.showNotification(title, options).catch(() =>
+      self.registration.showNotification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        data: {url},
+      }),
+    ),
+  );
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const swEvent = event as ExtendableEvent & {
+    oldSubscription?: PushSubscription;
+  };
+  swEvent.waitUntil(
+    (async () => {
+      try {
+        const existingKey = swEvent.oldSubscription?.options?.applicationServerKey;
+        if (!existingKey) return;
+        const fresh = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: existingKey,
+        });
+        const allClients = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+        for (const client of allClients) {
+          client.postMessage({type: 'PUSH_SUBSCRIPTION_CHANGED', subscription: fresh.toJSON()});
+        }
+      } catch {
+        // Client will re-sync on next open
+      }
+    })(),
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {

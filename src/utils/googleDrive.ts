@@ -495,6 +495,141 @@ export async function scanLibraryFilesInDrive(params: {
 }
 
 /**
+ * Extracts a Google Drive file ID from common view/preview/open URLs.
+ */
+export function extractGoogleDriveFileId(url: string): string | null {
+  if (!url) return null;
+  const byPath = url.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (byPath) return byPath[1];
+  const byParam = url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (byParam) return byParam[1];
+  return null;
+}
+
+export interface DriveListedExamFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeMb: number;
+  viewUrl: string;
+  subject: string;
+  gradeId: number;
+  examType: ExamType;
+}
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+/**
+ * Discovers Word (.docx) exam files inside:
+ * static data / {subject} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..امتحانات_مؤقتة_05}
+ * Downloads metadata only; individual files are fetched one by one during sequential admin review.
+ */
+export async function scanExamFilesInDrive(params: {
+  accessToken?: string | null;
+  rootFolderId?: string;
+  onStatus?: (msg: string) => void;
+}): Promise<DriveListedExamFile[]> {
+  const accessToken = params.accessToken ?? getDriveAccessToken();
+  if (!accessToken) throw new DriveAuthExpiredError();
+  const rootFolderId = params.rootFolderId ?? DRIVE_ROOT_FOLDER_ID;
+
+  const discovered: DriveListedExamFile[] = [];
+  const gradeFolderNames = new Set(Object.values(DRIVE_GRADE_FOLDER_MAP));
+  const grades = Object.entries(DRIVE_GRADE_FOLDER_MAP);
+  const examTypes = Object.entries(DRIVE_EXAM_TYPE_FOLDER_MAP) as Array<[ExamType, string]>;
+
+  params.onStatus?.('جاري قراءة مجلدات المواد داخل static data...');
+  const rootChildren = await listChildFolders(accessToken, rootFolderId);
+  const subjectFolders = rootChildren.filter((f) => !gradeFolderNames.has(f.name.trim()));
+
+  for (const subjectFolder of subjectFolders) {
+    const subjectName = subjectFolder.name.trim();
+    for (const [gIdStr, gradeFolderName] of grades) {
+      const gradeId = Number(gIdStr);
+      const gradeFolderId = await findChildFolder(accessToken, subjectFolder.id, gradeFolderName);
+      if (!gradeFolderId) continue;
+
+      const examsRootId = await findChildFolder(accessToken, gradeFolderId, DRIVE_EXAMS_ROOT_FOLDER);
+      if (!examsRootId) continue;
+
+      for (const [examType, typeFolderName] of examTypes) {
+        params.onStatus?.(`جاري فحص امتحانات ${subjectName} / ${gradeFolderName} / ${typeFolderName}...`);
+        const typeFolderId = await findChildFolder(accessToken, examsRootId, typeFolderName);
+        if (!typeFolderId) continue;
+
+        const q = `'${escapeDriveQueryValue(
+          typeFolderId,
+        )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
+        const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+          q,
+        )}&fields=files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+        const data = await driveFetchJson<{
+          files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
+        }>(url, accessToken);
+
+        for (const f of data.files || []) {
+          const isDocx =
+            f.name.toLowerCase().endsWith('.docx') ||
+            f.mimeType === DOCX_MIME ||
+            f.mimeType === 'application/vnd.google-apps.document';
+          if (!isDocx) continue;
+          const bytes = Number(f.size) || 0;
+          discovered.push({
+            id: f.id,
+            name: f.name,
+            mimeType: f.mimeType || DOCX_MIME,
+            sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
+            viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
+            subject: subjectName,
+            gradeId,
+            examType,
+          });
+        }
+      }
+    }
+  }
+  return discovered;
+}
+
+/**
+ * Downloads a single Drive file (or exports a Google Doc to .docx) as a browser File object.
+ */
+export async function downloadDriveFileAsFile(params: {
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  accessToken?: string | null;
+}): Promise<File> {
+  const accessToken = params.accessToken ?? getDriveAccessToken();
+  if (!accessToken) throw new DriveAuthExpiredError();
+
+  const isGoogleDoc = params.mimeType === 'application/vnd.google-apps.document';
+  const url = isGoogleDoc
+    ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        params.fileId,
+      )}/export?mimeType=${encodeURIComponent(DOCX_MIME)}`
+    : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        params.fileId,
+      )}?alt=media&supportsAllDrives=true`;
+
+  const resp = await fetch(url, {
+    headers: {Authorization: `Bearer ${accessToken}`},
+  });
+  if (resp.status === 401) {
+    clearDriveAccessToken();
+    throw new DriveAuthExpiredError();
+  }
+  if (!resp.ok) {
+    throw new Error(`تعذر تحميل الملف «${params.fileName}» من Google Drive (${resp.status}).`);
+  }
+  const blob = await resp.blob();
+  const safeName = params.fileName.toLowerCase().endsWith('.docx')
+    ? params.fileName
+    : `${params.fileName}.docx`;
+  return new File([blob], safeName, {type: DOCX_MIME});
+}
+
+/**
  * Moves a file to Trash in Google Drive (MUST only be called after explicit user confirmation!).
  */
 export async function trashDriveFile(fileId: string, accessToken?: string | null): Promise<void> {
@@ -511,3 +646,4 @@ export async function trashDriveFile(fileId: string, accessToken?: string | null
     },
   );
 }
+

@@ -1,6 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {Bookmark, BookOpen, ClipboardCheck, LogOut, Save, ShieldCheck, Upload} from 'lucide-react';
+import {Bookmark, BookOpen, ClipboardCheck, LogOut, Pencil, Save, ShieldCheck, Upload} from 'lucide-react';
 import {collection, doc, getDoc, serverTimestamp, setDoc, updateDoc} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
@@ -8,9 +8,25 @@ import {getCategoryLabel, getGradeName, GRADES, isSupportedGrade, type LibraryCa
 import {isValidEgyptianPhone, normalizeDigits} from '../utils/arabic';
 import {getBookmarks} from '../utils/storage';
 import {useSEO} from '../utils/seo';
+import {UserAvatar} from '../components/UserAvatar';
+import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
+import {triggerPushToAdmin} from '../utils/browserNotifications';
 
 export const ProfilePage: React.FC = () => {
-  const {user, authReady, profile, isAdmin, isFullAdmin, refreshProfile, loginWithGoogle, logout, showToast} = useApp();
+  const {
+    user,
+    authReady,
+    profile,
+    isAdmin,
+    isFullAdmin,
+    adminDisplayName,
+    adminPhotoURL,
+    updateAdminDisplayName,
+    refreshProfile,
+    loginWithGoogle,
+    logout,
+    showToast,
+  } = useApp();
   const [displayName, setDisplayName] = useState('');
   const [phone, setPhone] = useState('');
   const [school, setSchool] = useState('');
@@ -19,6 +35,8 @@ export const ProfilePage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [supportNote, setSupportNote] = useState('');
   const [sendingSupport, setSendingSupport] = useState(false);
+  const [adminNameDraft, setAdminNameDraft] = useState('');
+  const [savingAdminName, setSavingAdminName] = useState(false);
   const allBookmarks = getBookmarks();
   const bookmarks =
     !isAdmin && profile && isSupportedGrade(profile.gradeId)
@@ -40,6 +58,12 @@ export const ProfilePage: React.FC = () => {
       setHideInLeaderboard(Boolean(profile.hideInLeaderboard));
     }
   }, [profile]);
+
+  useEffect(() => {
+    if (isAdmin) {
+      setAdminNameDraft(adminDisplayName || user?.displayName || '');
+    }
+  }, [isAdmin, adminDisplayName, user?.displayName]);
 
   if (!authReady) {
     return (
@@ -63,21 +87,37 @@ export const ProfilePage: React.FC = () => {
   }
 
   if (isAdmin) {
+    const handleSaveAdminName = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (savingAdminName) return;
+      setSavingAdminName(true);
+      try {
+        await updateAdminDisplayName(adminNameDraft);
+      } finally {
+        setSavingAdminName(false);
+      }
+    };
+
+    const currentAdminName = adminDisplayName || user.displayName || 'إدارة منصة المذاكرة';
+
     return (
       <main className="mx-auto max-w-3xl px-4 sm:px-6 py-8 sm:py-12 space-y-6">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
           <div className="flex items-start justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-400">
-                <ShieldCheck className="w-4 h-4" />
-                {isFullAdmin ? 'مدير المنصة (صلاحيات كاملة)' : 'مشرف (صلاحية عرض ومتابعة)'}
+            <div className="flex items-center gap-4 min-w-0">
+              <UserAvatar name={currentAdminName} photoURL={adminPhotoURL || user.photoURL} size="xl" />
+              <div className="space-y-1 min-w-0">
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-400">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  {isFullAdmin ? 'مدير المنصة (صلاحيات كاملة)' : 'مشرف (صلاحية عرض ومتابعة)'}
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white truncate">
+                  {currentAdminName}
+                </h1>
+                <p className="text-sm text-slate-600 dark:text-slate-400 truncate" dir="ltr">
+                  {user.email}
+                </p>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
-                {user.displayName || 'إدارة منصة المذاكرة'}
-              </h1>
-              <p className="text-sm text-slate-600 dark:text-slate-400" dir="ltr">
-                {user.email}
-              </p>
             </div>
             <button
               type="button"
@@ -88,6 +128,50 @@ export const ProfilePage: React.FC = () => {
               خروج
             </button>
           </div>
+
+          {isFullAdmin && (
+            <form
+              onSubmit={(e) => void handleSaveAdminName(e)}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3"
+            >
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <Pencil className="w-4 h-4 text-[#0B57D0]" />
+                تعديل اسم حساب الإدارة
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                عند حفظ الاسم الجديد، يُعدَّل فورًا في حسابك وفي المحادثات والتعليقات والتفاعلات والحصص المباشرة عند جميع الطلاب.
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={adminNameDraft}
+                  onChange={(e) => setAdminNameDraft(e.target.value)}
+                  maxLength={100}
+                  placeholder="مثال: أ. محمد أحمد"
+                  className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:border-[#0B57D0] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={savingAdminName || adminNameDraft.trim().length < 2}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-60 px-5 py-2 text-sm font-semibold text-white cursor-pointer shrink-0"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingAdminName ? 'جاري التحديث...' : 'حفظ وتحديث للجميع'}
+                </button>
+              </div>
+              {user.displayName && user.displayName.trim() !== currentAdminName.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setAdminNameDraft(user.displayName || '')}
+                  className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  استخدام اسم حساب Google الحالي: {user.displayName}
+                </button>
+              )}
+            </form>
+          )}
+
+          <PushNotificationsPanel compact />
 
           <div className="rounded-xl border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-4 text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
             حساب الإدارة غير مرتبط بفصل دراسي ولا بمدرسة، ولا يُدرَج ضمن قائمة الطلاب أو لوحة الشرف. يمكنك تصفح ورفع ملفات وامتحانات جميع الصفوف (من الرابع الابتدائي حتى الثالث الإعدادي) وجميع الأقسام.
@@ -202,15 +286,23 @@ export const ProfilePage: React.FC = () => {
     }
     setSendingSupport(true);
     try {
-      await setDoc(doc(collection(db, 'supportRequests')), {
+      const reqRef = doc(collection(db, 'supportRequests'));
+      const studentLabel = (profile?.displayName || displayName || 'طالب').slice(0, 100);
+      await setDoc(reqRef, {
         uid: user.uid,
-        studentName: (profile?.displayName || displayName || 'طالب').slice(0, 100),
+        studentName: studentLabel,
         phone: normalizeDigits(phone.trim()).slice(0, 20),
         gradeId,
         note: supportNote.trim().slice(0, 400),
         status: 'pending',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      triggerPushToAdmin({
+        title: `طلب دعم جديد من ${studentLabel}`,
+        body: supportNote.trim().slice(0, 180),
+        url: '/admin?tab=support',
+        tag: `support-${reqRef.id}`,
       });
       setSupportNote('');
       showToast('تم إرسال طلبك للإدارة بنجاح', 'success');
@@ -223,9 +315,16 @@ export const ProfilePage: React.FC = () => {
 
   return (
     <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-8">
-      <div>
-        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">الملف الشخصي</h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">{user.email}</p>
+      <div className="flex items-center gap-4">
+        <UserAvatar
+          name={profile?.displayName || displayName || user.email || 'طالب'}
+          photoURL={profile?.photoURL || user.photoURL}
+          size="xl"
+        />
+        <div className="min-w-0">
+          <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">الملف الشخصي</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 truncate" dir="ltr">{user.email}</p>
+        </div>
       </div>
 
       <form onSubmit={(e) => void handleSave(e)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
@@ -337,6 +436,8 @@ export const ProfilePage: React.FC = () => {
           </div>
         )}
       </section>
+
+      <PushNotificationsPanel />
 
       {/* Support / Account Help Request */}
       <form onSubmit={(e) => void handleSupportRequest(e)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">

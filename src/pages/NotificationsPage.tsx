@@ -20,6 +20,7 @@ import {formatArabicDate} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {subscribeToUserNotifications} from '../utils/notificationQueries';
 import {NotificationEngagement} from '../components/NotificationEngagement';
+import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 
 export const NotificationsPage: React.FC = () => {
   const {
@@ -29,6 +30,8 @@ export const NotificationsPage: React.FC = () => {
     profile,
     isAdmin,
     isFullAdmin,
+    adminDisplayName,
+    adminPhotoURL,
     unreadCount,
     refreshUnreadCount,
     loginWithGoogle,
@@ -391,6 +394,8 @@ export const NotificationsPage: React.FC = () => {
         )}
       </div>
 
+      <PushNotificationsPanel compact />
+
       {loading ? (
         <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
       ) : visibleItems.length === 0 ? (
@@ -510,8 +515,13 @@ export const NotificationsPage: React.FC = () => {
                   isFullAdmin={isFullAdmin}
                   displayName={
                     isAdmin
-                      ? user.displayName || 'إدارة المنصة'
+                      ? adminDisplayName || user.displayName || 'إدارة المنصة'
                       : profile?.displayName || user.displayName || 'طالب'
+                  }
+                  photoURL={
+                    isAdmin
+                      ? adminPhotoURL || user.photoURL || ''
+                      : profile?.photoURL || user.photoURL || ''
                   }
                   studentGradeId={!isAdmin ? profile?.gradeId : null}
                   gradeClassmates={gradeClassmates}

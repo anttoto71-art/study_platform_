@@ -25,6 +25,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Users,
@@ -75,6 +76,8 @@ import {
   type NotificationTemplate,
   type PlatformSettings,
   type PresenceDoc,
+  type PwaDeviceDoc,
+  type PwaInstallStatus,
   type QuestionReport,
   type StudentProfile,
   type SupportRequest,
@@ -100,6 +103,8 @@ import {AdminContentTab} from './admin/AdminContentTab';
 import {AdminSubjectsTab} from './admin/AdminSubjectsTab';
 import {AdminMonitorTab} from './admin/AdminMonitorTab';
 import {AdminLiveTab} from './admin/AdminLiveTab';
+import {UserAvatar} from '../components/UserAvatar';
+import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 
 const STARTER_NOTIF_TEMPLATES: Array<{id: string; label: string; title: string; body: string; link: string}> = [
   {
@@ -166,7 +171,21 @@ const VALID_TABS: AdminTab[] = [
 ];
 
 export const AdminPage: React.FC = () => {
-  const {user, authReady, isAdmin, isFullAdmin, adminRole, settings, refreshSettings, loginWithGoogle, showToast, activeSubjectNames} = useApp();
+  const {
+    user,
+    authReady,
+    isAdmin,
+    isFullAdmin,
+    adminRole,
+    adminDisplayName,
+    adminPhotoURL,
+    updateAdminDisplayName,
+    settings,
+    refreshSettings,
+    loginWithGoogle,
+    showToast,
+    activeSubjectNames,
+  } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab') as AdminTab | null;
 
@@ -203,6 +222,12 @@ export const AdminPage: React.FC = () => {
   const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
   const [adminMembers, setAdminMembers] = useState<AdminMember[]>([]);
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceDoc>>({});
+  const [pwaDevices, setPwaDevices] = useState<PwaDeviceDoc[]>([]);
+  const [pwaFilter, setPwaFilter] = useState<'all' | PwaInstallStatus>('all');
+  const [showPwaTable, setShowPwaTable] = useState(false);
+  const [editingSelfName, setEditingSelfName] = useState(false);
+  const [selfNameDraft, setSelfNameDraft] = useState('');
+  const [savingSelfName, setSavingSelfName] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   // Students filters & edit modal
@@ -442,6 +467,13 @@ export const AdminPage: React.FC = () => {
           setPresenceMap(next);
         },
         (err) => console.error('Admin live presence error:', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'pwaDevices'), orderBy('lastSeenAt', 'desc'), limit(500)),
+        (snap) => {
+          setPwaDevices(snap.docs.map((d) => d.data() as PwaDeviceDoc));
+        },
+        (err) => console.error('Admin live pwaDevices error:', err),
       ),
     ];
 
@@ -1119,10 +1151,27 @@ export const AdminPage: React.FC = () => {
     {id: 'admins', label: 'المشرفون والسجل', icon: <Shield className="w-4 h-4" />},
   ];
 
+  const pwaStats = useMemo(() => {
+    let installed = 0;
+    let uninstalled = 0;
+    let notInstalled = 0;
+    for (const d of pwaDevices) {
+      if (d.status === 'installed') installed++;
+      else if (d.status === 'uninstalled') uninstalled++;
+      else notInstalled++;
+    }
+    return {installed, uninstalled, notInstalled, total: pwaDevices.length};
+  }, [pwaDevices]);
+
+  const filteredPwaDevices = useMemo(
+    () => (pwaFilter === 'all' ? pwaDevices : pwaDevices.filter((d) => d.status === pwaFilter)),
+    [pwaDevices, pwaFilter],
+  );
+
   return (
-    <div className="mx-auto max-w-7xl px-4 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
+    <div className="mx-auto max-w-7xl w-full min-w-0 px-3 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
       {/* Sidebar */}
-      <aside className="lg:w-60 shrink-0 space-y-4">
+      <aside className="lg:w-60 max-w-full min-w-0 shrink-0 space-y-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1">
           <div className="px-3 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
             <div className="text-sm font-bold text-slate-900 dark:text-white">لوحة الإدارة</div>
@@ -1245,6 +1294,163 @@ export const AdminPage: React.FC = () => {
               ))}
             </div>
 
+            {/* PWA Install Analytics Card */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Smartphone className="w-5 h-5 text-[#0B57D0]" />
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">حالة تثبيت التطبيق (PWA)</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      إحصائية الأجهزة المسجّلة ({pwaStats.total} جهاز)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPwaTable((prev) => !prev)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {showPwaTable ? 'إخفاء تفاصيل الأجهزة' : 'عرض تفاصيل الأجهزة'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPwaFilter('installed');
+                    setShowPwaTable(true);
+                  }}
+                  className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-4 text-right hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer"
+                >
+                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">مثبّت الآن</div>
+                  <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-emerald-800 dark:text-emerald-300">
+                    {pwaStats.installed}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPwaFilter('uninstalled');
+                    setShowPwaTable(true);
+                  }}
+                  className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-4 text-right hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                >
+                  <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">ثبّته وحذفه</div>
+                  <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-amber-800 dark:text-amber-300">
+                    {pwaStats.uninstalled}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPwaFilter('not_installed');
+                    setShowPwaTable(true);
+                  }}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-4 text-right hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                >
+                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">لم يثبّته بعد</div>
+                  <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {pwaStats.notInstalled}
+                  </div>
+                </button>
+              </div>
+
+              {showPwaTable && (
+                <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        {id: 'all', label: `الكل (${pwaStats.total})`},
+                        {id: 'installed', label: `مثبّت (${pwaStats.installed})`},
+                        {id: 'uninstalled', label: `ثبّته وحذفه (${pwaStats.uninstalled})`},
+                        {id: 'not_installed', label: `لم يثبّته (${pwaStats.notInstalled})`},
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setPwaFilter(f.id)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                          pwaFilter === f.id
+                            ? 'bg-[#0B57D0] text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {filteredPwaDevices.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-4 text-center">لا توجد أجهزة في هذا التصنيف حاليًا.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-right text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                            <th className="py-2 px-3 font-semibold">المستخدم</th>
+                            <th className="py-2 px-3 font-semibold">المنصة</th>
+                            <th className="py-2 px-3 font-semibold">الحالة</th>
+                            <th className="py-2 px-3 font-semibold">الزيارات</th>
+                            <th className="py-2 px-3 font-semibold">آخر ظهور</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {filteredPwaDevices.slice(0, 100).map((d) => {
+                            const statusLabel =
+                              d.status === 'installed'
+                                ? 'مثبّت الآن'
+                                : d.status === 'uninstalled'
+                                  ? 'ثبّته وحذفه'
+                                  : 'لم يثبّته';
+                            const statusCls =
+                              d.status === 'installed'
+                                ? 'text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/50'
+                                : d.status === 'uninstalled'
+                                  ? 'text-amber-700 bg-amber-50 dark:text-amber-300 dark:bg-amber-950/50'
+                                  : 'text-slate-600 bg-slate-100 dark:text-slate-300 dark:bg-slate-800';
+                            const platLabel =
+                              d.platform === 'android'
+                                ? 'أندرويد'
+                                : d.platform === 'ios'
+                                  ? 'آيفون / iOS'
+                                  : d.platform === 'desktop'
+                                    ? 'كمبيوتر'
+                                    : 'أخرى';
+                            return (
+                              <tr key={d.deviceId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                                  <span className="inline-flex items-center gap-2">
+                                    <UserAvatar name={d.displayName} photoURL={presenceMap[d.uid]?.photoURL} size="xs" />
+                                    <span>{d.displayName}</span>
+                                    {d.gradeId ? (
+                                      <span className="text-[10px] font-normal text-slate-500">({getGradeShort(d.gradeId)})</span>
+                                    ) : null}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">{platLabel}</td>
+                                <td className="py-2 px-3 whitespace-nowrap">
+                                  <span className={`inline-block rounded px-2 py-0.5 font-semibold ${statusCls}`}>
+                                    {statusLabel}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 font-mono tabular-nums">{d.visitCount}</td>
+                                <td className="py-2 px-3 text-slate-500 whitespace-nowrap">
+                                  {formatLastSeenArabic(d.lastSeenAt, nowTick)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Grade Distribution Chart */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
               <div className="flex items-center justify-between">
@@ -1280,7 +1486,10 @@ export const AdminPage: React.FC = () => {
                     {onlineStudents.slice(0, 8).map((s) => (
                       <div key={s.uid} className="py-2.5 flex items-center justify-between text-xs">
                         <span className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
-                          <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                          <span className="relative shrink-0">
+                            <UserAvatar name={s.displayName} photoURL={s.photoURL || presenceMap[s.uid]?.photoURL} size="sm" />
+                            <span className="absolute -bottom-0.5 -left-0.5 h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 bg-emerald-500" />
+                          </span>
                           {s.displayName}
                         </span>
                         <span className="text-slate-500">{getGradeName(s.gradeId)}</span>
@@ -1374,8 +1583,13 @@ export const AdminPage: React.FC = () => {
                       return (
                         <tr key={s.uid} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                           <td className="py-3 px-4">
-                            <div className="font-semibold text-slate-900 dark:text-white">{s.displayName}</div>
-                            <div className="text-xs text-slate-500">{s.email}</div>
+                            <div className="flex items-center gap-2.5">
+                              <UserAvatar name={s.displayName} photoURL={s.photoURL || presenceMap[s.uid]?.photoURL} size="sm" />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-white truncate">{s.displayName}</div>
+                                <div className="text-xs text-slate-500 truncate">{s.email}</div>
+                              </div>
+                            </div>
                           </td>
                           <td className="py-3 px-4 text-xs whitespace-nowrap">{getGradeName(s.gradeId)}</td>
                           <td className="py-3 px-4 text-xs font-mono whitespace-nowrap">{s.phone || '—'}</td>
@@ -1541,6 +1755,8 @@ export const AdminPage: React.FC = () => {
               <h2 className="text-xl font-bold text-slate-900 dark:text-white">إرسال إشعارات وتنويهات للطلاب</h2>
               <p className="text-xs text-slate-500">أرسل إشعارًا فوريًا لجميع الطلاب، أو لصف دراسي معين، أو لطالب محدد.</p>
             </div>
+
+            <PushNotificationsPanel />
 
             {isFullAdmin && (
               <form
@@ -2626,23 +2842,106 @@ export const AdminPage: React.FC = () => {
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">المشرفون المسجّلون</h3>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                <div className="py-2.5 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-slate-900 dark:text-white">مالك المنصة الأساسي</div>
-                    <div className="text-xs text-slate-500">anttoto71@gmail.com</div>
+                <div className="py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <UserAvatar
+                      name={adminDisplayName || 'مالك المنصة الأساسي'}
+                      photoURL={user.email === BOOTSTRAP_ADMIN_EMAIL ? adminPhotoURL || user.photoURL : undefined}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-white truncate">
+                        {user.email === BOOTSTRAP_ADMIN_EMAIL
+                          ? adminDisplayName || 'مالك المنصة الأساسي'
+                          : 'مالك المنصة الأساسي'}
+                      </div>
+                      <div className="text-xs text-slate-500 truncate">anttoto71@gmail.com</div>
+                    </div>
                   </div>
-                  <span className="text-xs font-semibold text-[#0B57D0]">مدير رئيسي</span>
+                  <div className="flex items-center gap-2">
+                    {isFullAdmin && user.email === BOOTSTRAP_ADMIN_EMAIL && !editingSelfName && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelfNameDraft(adminDisplayName || user.displayName || '');
+                          setEditingSelfName(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        تعديل الاسم
+                      </button>
+                    )}
+                    <span className="text-xs font-semibold text-[#0B57D0]">مدير رئيسي</span>
+                  </div>
                 </div>
-                {adminMembers.map((m) => {
+                {isFullAdmin && editingSelfName && (
+                  <div className="py-3 flex flex-wrap items-center gap-2 bg-slate-50 dark:bg-slate-950/50 px-3 rounded-lg">
+                    <input
+                      type="text"
+                      value={selfNameDraft}
+                      onChange={(e) => setSelfNameDraft(e.target.value)}
+                      maxLength={100}
+                      placeholder="اكتب الاسم الجديد..."
+                      className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingSelfName || selfNameDraft.trim().length < 2}
+                      onClick={() => {
+                        setSavingSelfName(true);
+                        void updateAdminDisplayName(selfNameDraft).finally(() => {
+                          setSavingSelfName(false);
+                          setEditingSelfName(false);
+                        });
+                      }}
+                      className="rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                    >
+                      {savingSelfName ? 'جاري التحديث...' : 'حفظ وتحديث للجميع'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingSelfName(false)}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs cursor-pointer"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                )}
+                {adminMembers
+                  .filter((m) => m.email !== BOOTSTRAP_ADMIN_EMAIL)
+                  .map((m) => {
                   const isSelf = m.uid === user.uid;
                   const confirming = confirmDeleteAdminId === m.uid;
                   return (
                     <div key={m.uid} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="font-semibold text-slate-900 dark:text-white">{m.displayName}</div>
-                        <div className="text-xs text-slate-500">{m.email}</div>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <UserAvatar
+                          name={isSelf ? adminDisplayName || m.displayName : m.displayName}
+                          photoURL={isSelf ? adminPhotoURL || m.photoURL : m.photoURL}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-white truncate">
+                            {isSelf ? adminDisplayName || m.displayName : m.displayName}
+                          </div>
+                          <div className="text-xs text-slate-500 truncate">{m.email}</div>
+                        </div>
                       </div>
                       <div className="flex items-center gap-2">
+                        {isFullAdmin && isSelf && !editingSelfName && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelfNameDraft(adminDisplayName || m.displayName || '');
+                              setEditingSelfName(true);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            تعديل الاسم
+                          </button>
+                        )}
                         {isFullAdmin && !isSelf ? (
                           <>
                             <button

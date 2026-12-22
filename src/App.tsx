@@ -3,7 +3,7 @@ import {AppProvider} from './contexts/AppContext';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {Header} from './components/Header';
 import {Footer} from './components/Footer';
-import {OfflineIndicator} from './components/PWAInstallButton';
+import {OfflineIndicator, PWAInstallModal} from './components/PWAInstallButton';
 import {AppUpdateBanner} from './components/AppUpdateBanner';
 import {FloatingSupportChat} from './components/FloatingSupportChat';
 import {TimedExamBanner} from './components/TimedExamBanner';
@@ -26,10 +26,10 @@ export default function App() {
     <ErrorBoundary>
       <AppProvider>
         <BrowserRouter>
-          <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+          <div className="min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
             <Header />
             <TimedExamBanner />
-            <div className="flex-1">
+            <div className="flex-1 min-w-0">
               <Routes>
                 <Route path="/" element={<HomePage />} />
                 <Route path="/library" element={<LibraryPage />} />
@@ -50,6 +50,7 @@ export default function App() {
             </div>
             <Footer />
             <OfflineIndicator />
+            <PWAInstallModal />
             <AppUpdateBanner />
             <FloatingSupportChat />
           </div>

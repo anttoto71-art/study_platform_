@@ -15,7 +15,9 @@ import {
   Pencil,
   Plus,
   Radio,
+  RefreshCw,
   Search,
+  SkipForward,
   Trash2,
 } from 'lucide-react';
 import {collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc} from 'firebase/firestore';
@@ -34,11 +36,16 @@ import {
 } from '../../types';
 import {parseDocxExam} from '../../utils/docxParser';
 import {matchKnownSubject} from '../../components/SubjectBar';
+import {triggerPushToStudents} from '../../utils/browserNotifications';
 import {
+  downloadDriveFileAsFile,
   DRIVE_ROOT_FOLDER_ID,
   DriveAuthExpiredError,
+  extractGoogleDriveFileId,
   getExamDrivePath,
+  scanExamFilesInDrive,
   uploadFileToDrive,
+  type DriveListedExamFile,
 } from '../../utils/googleDrive';
 
 interface Props {
@@ -102,6 +109,17 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [driveArchiving, setDriveArchiving] = useState(false);
   const [driveConnecting, setDriveConnecting] = useState(false);
   const [lastDrivePath, setLastDrivePath] = useState<string | null>(null);
+
+  // Sequential Google Drive exam sync & review queue
+  const [driveScanning, setDriveScanning] = useState(false);
+  const [driveScanStatus, setDriveScanStatus] = useState('');
+  const [driveSyncQueue, setDriveSyncQueue] = useState<DriveListedExamFile[]>([]);
+  const [driveSyncIndex, setDriveSyncIndex] = useState(0);
+  const [driveSyncLoadingItem, setDriveSyncLoadingItem] = useState(false);
+  const [driveSyncApproved, setDriveSyncApproved] = useState(0);
+  const [driveSyncSkipped, setDriveSyncSkipped] = useState(0);
+  const [driveSyncError, setDriveSyncError] = useState<string | null>(null);
+  const activeDriveSyncFile = driveSyncQueue.length > 0 ? driveSyncQueue[driveSyncIndex] ?? null : null;
 
   // Inline add-subject state
   const [addingSubject, setAddingSubject] = useState(false);
@@ -247,6 +265,148 @@ export const AdminExamsTab: React.FC<Props> = ({
     } finally {
       setDriveConnecting(false);
     }
+  };
+
+  const stopDriveExamSync = (summary?: {approved: number; skipped: number}) => {
+    setDriveSyncQueue([]);
+    setDriveSyncIndex(0);
+    setDriveSyncLoadingItem(false);
+    setDriveSyncError(null);
+    setDriveSyncApproved(0);
+    setDriveSyncSkipped(0);
+    if (summary) {
+      showToast(
+        `اكتملت مراجعة امتحانات Drive: تمت الموافقة على ${summary.approved} امتحان وتخطي ${summary.skipped}.`,
+        summary.approved > 0 ? 'success' : 'info',
+      );
+    }
+  };
+
+  const loadDriveQueueItem = async (
+    queue: DriveListedExamFile[],
+    index: number,
+    tokenOverride?: string | null,
+  ) => {
+    const item = queue[index];
+    if (!item) return;
+    setEditingExamId(null);
+    setPendingDocxFile(null);
+    setDriveSyncError(null);
+    setDriveSyncLoadingItem(true);
+    setDriveSyncIndex(index);
+    setShowCreator(true);
+    setSourceFileName(item.name);
+    setSourceFileUrl(item.viewUrl);
+    setGradeId(item.gradeId);
+    setExamType(item.examType);
+    const matchedSubj = matchKnownSubject(item.subject, activeSubjectNames);
+    setSubject(matchedSubj || item.subject || activeSubjectNames[0] || 'عربي');
+    setTitle(item.name.replace(/\.docx$/i, '').replace(/[_-]+/g, ' ').trim());
+    setDurationMinutes(item.examType === 'models' || item.examType === 'comprehensive' ? 60 : 30);
+    setIsPublished(true);
+    setQuestions([emptyQuestion('q_1')]);
+    setWarnings([]);
+    setParsedBy(null);
+
+    try {
+      const file = await downloadDriveFileAsFile({
+        fileId: item.id,
+        fileName: item.name,
+        mimeType: item.mimeType,
+        accessToken: tokenOverride,
+      });
+      const parsed = await parseDocxExam(file);
+      if (parsed.title) setTitle(parsed.title);
+      if (parsed.questions.length > 0) setQuestions(parsed.questions);
+      setWarnings(parsed.warnings || []);
+      setParsedBy(parsed.parsedBy || 'local');
+      if (parsed.durationMinutes > 0) setDurationMinutes(parsed.durationMinutes);
+      if (!matchedSubj && parsed.subject) {
+        const detectedMatch = matchKnownSubject(parsed.subject, activeSubjectNames);
+        if (detectedMatch) setSubject(detectedMatch);
+      }
+      if (parsed.warnings?.length) {
+        showToast(`تم قراءة «${item.name}» مع ${parsed.warnings.length} تنبيهات — راجع قبل الموافقة`, 'info');
+      }
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        disconnectGoogleDrive();
+        setDriveSyncError(err.message);
+        showToast(err.message, 'error');
+      } else {
+        const msg = err instanceof Error ? err.message : 'تعذر قراءة ملف الامتحان من Drive.';
+        setDriveSyncError(msg);
+        showToast(msg, 'error');
+      }
+    } finally {
+      setDriveSyncLoadingItem(false);
+      window.setTimeout(() => formRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'}), 80);
+    }
+  };
+
+  const handleSyncExamsFromDrive = async () => {
+    if (!isFullAdmin || driveScanning) return;
+    let token: string | null = null;
+    if (!driveConnected) {
+      token = await connectGoogleDrive();
+      if (!token) return;
+    }
+
+    setDriveScanning(true);
+    setDriveScanStatus('جاري فحص مجلدات الامتحانات في Google Drive...');
+    try {
+      const discovered = await scanExamFilesInDrive({
+        accessToken: token,
+        onStatus: setDriveScanStatus,
+      });
+
+      const existingIds = new Set<string>();
+      for (const ex of exams) {
+        if (!ex.sourceFileUrl) continue;
+        const fid = extractGoogleDriveFileId(ex.sourceFileUrl);
+        if (fid) existingIds.add(fid);
+      }
+
+      const fresh = discovered.filter((f) => !existingIds.has(f.id));
+      if (fresh.length === 0) {
+        showToast(
+          discovered.length === 0
+            ? 'لا توجد ملفات امتحانات Word (.docx) في مجلدات الامتحانات على Drive.'
+            : `كل الامتحانات على Drive (${discovered.length}) متزامنة بالفعل ولا توجد امتحانات جديدة.`,
+          'info',
+        );
+        return;
+      }
+
+      // Add any missing subjects discovered on Drive silently? Keep admin in control via review form.
+      setDriveSyncQueue(fresh);
+      setDriveSyncApproved(0);
+      setDriveSyncSkipped(0);
+      showToast(`تم العثور على ${fresh.length} امتحان جديد — سيتم عرضهم للمراجعة والموافقة بالترتيب.`, 'success');
+      await loadDriveQueueItem(fresh, 0, token);
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        disconnectGoogleDrive();
+      }
+      showToast(err instanceof Error ? err.message : 'تعذرت مزامنة الامتحانات من Google Drive.', 'error');
+    } finally {
+      setDriveScanning(false);
+      setDriveScanStatus('');
+    }
+  };
+
+  const handleSkipDriveQueueItem = async () => {
+    if (!activeDriveSyncFile) return;
+    const nextSkipped = driveSyncSkipped + 1;
+    setDriveSyncSkipped(nextSkipped);
+    const nextIndex = driveSyncIndex + 1;
+    if (nextIndex >= driveSyncQueue.length) {
+      setShowCreator(false);
+      resetForm();
+      stopDriveExamSync({approved: driveSyncApproved, skipped: nextSkipped});
+      return;
+    }
+    await loadDriveQueueItem(driveSyncQueue, nextIndex);
   };
 
   const handleDocxUpload = async (file: File | undefined) => {
@@ -491,12 +651,14 @@ export const AdminExamsTab: React.FC<Props> = ({
 
         // Automatically notify target grade only if published on creation
         if (isPublished) {
+          const examNotifTitle = `امتحان جديد: ${String(payload.title).slice(0, 100)}`;
+          const examNotifBody = `تم إضافة ${getExamTypeLabel(examType)} في مادة ${finalSubject} لطلاب ${getGradeName(gradeId)}.`;
           try {
             await setDoc(doc(collection(db, 'notifications')), {
               target: `grade_${gradeId}`,
               gradeId,
-              title: `امتحان جديد: ${String(payload.title).slice(0, 100)}`,
-              body: `تم إضافة ${getExamTypeLabel(examType)} في مادة ${finalSubject} لطلاب ${getGradeName(gradeId)}.`,
+              title: examNotifTitle,
+              body: examNotifBody,
               type: 'new_exam',
               link: `/exams/${ref.id}`,
               createdBy: adminUid,
@@ -505,6 +667,14 @@ export const AdminExamsTab: React.FC<Props> = ({
           } catch (notifErr) {
             console.warn('Exam notification write skipped:', notifErr);
           }
+          triggerPushToStudents({
+            target: 'grade',
+            gradeId,
+            title: examNotifTitle,
+            body: examNotifBody,
+            url: `/exams/${ref.id}`,
+            tag: `exam-${ref.id}`,
+          });
         }
 
         await onAudit(
@@ -517,6 +687,21 @@ export const AdminExamsTab: React.FC<Props> = ({
           isPublished ? 'تم نشر الامتحان بنجاح وإرساله لطلاب الصف' : 'تم حفظ الامتحان كمسودة بنجاح',
           'success',
         );
+      }
+
+      if (activeDriveSyncFile) {
+        const nextApproved = driveSyncApproved + 1;
+        setDriveSyncApproved(nextApproved);
+        const nextIndex = driveSyncIndex + 1;
+        await onRefresh();
+        if (nextIndex >= driveSyncQueue.length) {
+          setShowCreator(false);
+          resetForm();
+          stopDriveExamSync({approved: nextApproved, skipped: driveSyncSkipped});
+        } else {
+          await loadDriveQueueItem(driveSyncQueue, nextIndex);
+        }
+        return;
       }
 
       setShowCreator(false);
@@ -704,22 +889,40 @@ export const AdminExamsTab: React.FC<Props> = ({
               </a>
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              مسار الحفظ عند رفع Word: <span className="font-mono text-slate-700 dark:text-slate-200">{targetDrivePathLabel}</span>
-              {driveArchiving && (
-                <span className="inline-flex items-center gap-1 mr-2 text-[#0B57D0] dark:text-blue-400 font-semibold">
+              {driveScanning && driveScanStatus ? (
+                <span className="inline-flex items-center gap-1 text-[#0B57D0] dark:text-blue-400 font-semibold">
                   <Loader2 className="w-3 h-3 animate-spin" />
-                  جاري حفظ نسخة Word...
+                  {driveScanStatus}
                 </span>
-              )}
-              {!driveArchiving && lastDrivePath && (
-                <span className="mr-2 text-emerald-700 dark:text-emerald-400 font-semibold">
-                  · تم الحفظ في {lastDrivePath}
-                </span>
+              ) : (
+                <>
+                  مسار الحفظ عند رفع Word: <span className="font-mono text-slate-700 dark:text-slate-200">{targetDrivePathLabel}</span>
+                  {driveArchiving && (
+                    <span className="inline-flex items-center gap-1 mr-2 text-[#0B57D0] dark:text-blue-400 font-semibold">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      جاري حفظ نسخة Word...
+                    </span>
+                  )}
+                  {!driveArchiving && lastDrivePath && (
+                    <span className="mr-2 text-emerald-700 dark:text-emerald-400 font-semibold">
+                      · تم الحفظ في {lastDrivePath}
+                    </span>
+                  )}
+                </>
               )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={driveScanning || driveSyncQueue.length > 0}
+              onClick={() => void handleSyncExamsFromDrive()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-60 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${driveScanning ? 'animate-spin' : ''}`} />
+              {driveScanning ? 'جاري الفحص...' : 'مزامنة من Drive'}
+            </button>
             {driveConnected ? (
               <>
                 <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
@@ -837,6 +1040,43 @@ export const AdminExamsTab: React.FC<Props> = ({
           onSubmit={(e) => void handleSaveExam(e)}
           className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5"
         >
+          {activeDriveSyncFile && (
+            <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40 p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="text-xs font-extrabold text-[#0B57D0] dark:text-blue-300">
+                    مراجعة وموافقة امتحانات Google Drive: امتحان {driveSyncIndex + 1} من {driveSyncQueue.length}
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                    {activeDriveSyncFile.name} · {activeDriveSyncFile.subject} · {getGradeName(activeDriveSyncFile.gradeId)} · {getExamTypeLabel(activeDriveSyncFile.examType)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 text-[11px] font-semibold">
+                  <span className="text-emerald-700 dark:text-emerald-400">موافق عليه: {driveSyncApproved}</span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-amber-700 dark:text-amber-400">تم تخطيه: {driveSyncSkipped}</span>
+                </div>
+              </div>
+              <div className="w-full h-2 rounded-full bg-blue-100 dark:bg-blue-900/60 overflow-hidden">
+                <div
+                  className="h-full bg-[#0B57D0] transition-all"
+                  style={{width: `${Math.round(((driveSyncIndex + 1) / Math.max(1, driveSyncQueue.length)) * 100)}%`}}
+                />
+              </div>
+              {driveSyncLoadingItem && (
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-300">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  جاري تحميل وتحليل ملف الامتحان الحالي من Google Drive...
+                </div>
+              )}
+              {driveSyncError && (
+                <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                  {driveSyncError} — يمكنك تعديل الأسئلة يدويًا أو الضغط على «تخطي للتالي».
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -857,10 +1097,13 @@ export const AdminExamsTab: React.FC<Props> = ({
               onClick={() => {
                 setShowCreator(false);
                 resetForm();
+                if (activeDriveSyncFile) {
+                  stopDriveExamSync({approved: driveSyncApproved, skipped: driveSyncSkipped});
+                }
               }}
               className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
             >
-              إلغاء
+              {activeDriveSyncFile ? 'إيقاف المزامنة' : 'إلغاء'}
             </button>
           </div>
 
@@ -1219,26 +1462,45 @@ export const AdminExamsTab: React.FC<Props> = ({
           <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <button
               type="submit"
-              disabled={saving}
-              className="rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+              disabled={saving || driveSyncLoadingItem}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
             >
+              <CheckCircle2 className="w-4 h-4" />
               {saving
                 ? 'جاري الحفظ...'
-                : editingExamId
-                  ? 'حفظ تعديلات الامتحان'
-                  : isPublished
-                    ? 'نشر الامتحان وإرسال إشعار للصف'
-                    : 'حفظ كمسودة'}
+                : activeDriveSyncFile
+                  ? driveSyncIndex + 1 < driveSyncQueue.length
+                    ? 'موافقة وحفظ والانتقال للتالي'
+                    : 'موافقة وحفظ وإنهاء المزامنة'
+                  : editingExamId
+                    ? 'حفظ تعديلات الامتحان'
+                    : isPublished
+                      ? 'نشر الامتحان وإرسال إشعار للصف'
+                      : 'حفظ كمسودة'}
             </button>
+            {activeDriveSyncFile && (
+              <button
+                type="button"
+                disabled={saving || driveSyncLoadingItem}
+                onClick={() => void handleSkipDriveQueueItem()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/50 cursor-pointer"
+              >
+                <SkipForward className="w-4 h-4" />
+                تخطي للتالي
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
                 setShowCreator(false);
                 resetForm();
+                if (activeDriveSyncFile) {
+                  stopDriveExamSync({approved: driveSyncApproved, skipped: driveSyncSkipped});
+                }
               }}
               className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
             >
-              إلغاء
+              {activeDriveSyncFile ? 'إيقاف المزامنة' : 'إلغاء'}
             </button>
           </div>
         </form>

@@ -556,6 +556,106 @@ function parseAdminEnvSubscriptions(): Array<{endpoint: string; keys: {p256dh: s
   }
 }
 
+interface PushSubInput {
+  endpoint: string;
+  keys: {p256dh: string; auth: string};
+}
+
+function validatePushSubscriptionInput(raw: unknown): PushSubInput | null {
+  const sub = raw as {endpoint?: unknown; keys?: {p256dh?: unknown; auth?: unknown}};
+  if (
+    typeof sub?.endpoint !== 'string' ||
+    !sub.endpoint.startsWith('https://') ||
+    sub.endpoint.length > 1000 ||
+    typeof sub?.keys?.p256dh !== 'string' ||
+    sub.keys.p256dh.length < 10 ||
+    sub.keys.p256dh.length > 300 ||
+    typeof sub?.keys?.auth !== 'string' ||
+    sub.keys.auth.length < 6 ||
+    sub.keys.auth.length > 200
+  ) {
+    return null;
+  }
+  return {
+    endpoint: sub.endpoint,
+    keys: {p256dh: sub.keys.p256dh, auth: sub.keys.auth},
+  };
+}
+
+let cachedServiceToken: {token: string; expiresAt: number} | null = null;
+
+async function getServiceAccountAccessToken(): Promise<string | null> {
+  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (!raw) return null;
+  if (cachedServiceToken && Date.now() < cachedServiceToken.expiresAt - 60_000) {
+    return cachedServiceToken.token;
+  }
+  try {
+    const sa = JSON.parse(raw) as {client_email?: string; private_key?: string; token_uri?: string};
+    if (!sa.client_email || !sa.private_key) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(JSON.stringify({alg: 'RS256', typ: 'JWT'})).toString('base64url');
+    const claim = Buffer.from(
+      JSON.stringify({
+        iss: sa.client_email,
+        scope: 'https://www.googleapis.com/auth/datastore',
+        aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+        exp: nowSec + 3600,
+        iat: nowSec,
+      }),
+    ).toString('base64url');
+    const signingInput = `${header}.${claim}`;
+    const privateKey = sa.private_key.replace(/\\n/g, '\n');
+    const sig = crypto.createSign('RSA-SHA256').update(signingInput).sign(privateKey, 'base64url');
+    const jwt = `${signingInput}.${sig}`;
+
+    const tokenRes = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: jwt,
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!tokenRes.ok) return null;
+    const tokenJson = (await tokenRes.json()) as {access_token?: string; expires_in?: number};
+    if (!tokenJson.access_token) return null;
+    cachedServiceToken = {
+      token: tokenJson.access_token,
+      expiresAt: Date.now() + Math.max(300, Number(tokenJson.expires_in || 3600)) * 1000,
+    };
+    return tokenJson.access_token;
+  } catch {
+    console.error('Failed to mint Firebase service account token');
+    return null;
+  }
+}
+
+async function resolveAdminPushSubscriptions(): Promise<{
+  subs: Array<{endpoint: string; keys: {p256dh: string; auth: string}; docName?: string}>;
+  authToken: string | null;
+}> {
+  const byEndpoint = new Map<string, {endpoint: string; keys: {p256dh: string; auth: string}; docName?: string}>();
+  for (const s of parseAdminEnvSubscriptions()) {
+    byEndpoint.set(s.endpoint, s);
+  }
+  const saToken = await getServiceAccountAccessToken();
+  if (saToken) {
+    const dbSubs = await listPushSubscriptionsViaRest(saToken);
+    for (const s of dbSubs) {
+      if (s.role === 'admin' || s.role === 'viewer') {
+        byEndpoint.set(s.endpoint, {
+          endpoint: s.endpoint,
+          keys: {p256dh: s.p256dh, auth: s.auth},
+          docName: s.docName,
+        });
+      }
+    }
+  }
+  return {subs: Array.from(byEndpoint.values()), authToken: saToken};
+}
+
 export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
@@ -575,22 +675,145 @@ export function createApiApp(): express.Express {
 
   // Public health check
   app.get('/api/health', (_req, res) => {
+    const hasAdminEnvSub = parseAdminEnvSubscriptions().length > 0;
+    const hasServiceAccount = Boolean((process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim());
     res.json({
       status: 'ok',
       service: 'study-platform',
       aiConfigured: Boolean(getAiConfig()),
       aiModel: getActiveAiModel(),
       pushConfigured: Boolean(getVapidConfig()),
+      adminPushConfigured: hasAdminEnvSub || hasServiceAccount,
     });
   });
 
-  // Public Web Push configuration (returns ONLY the public VAPID key)
+  // Public Web Push configuration (returns ONLY the public VAPID key and non-secret booleans)
   app.get('/api/push/config', (_req, res) => {
     const vapid = getVapidConfig();
+    const hasAdminEnvSub = parseAdminEnvSubscriptions().length > 0;
+    const hasServiceAccount = Boolean((process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim());
     res.json({
       configured: Boolean(vapid),
       publicKey: vapid ? vapid.publicKey : '',
+      adminPushConfigured: hasAdminEnvSub || hasServiceAccount,
+      serviceAccountConfigured: hasServiceAccount,
     });
+  });
+
+  // Real background Web Push test — verifies server -> FCM/APNs -> SW -> locked screen delivery
+  app.post('/api/push/test', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    if (!consumeRateLimit(`push_test_${uid}`, 10, 60 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم تجاوز حد الاختبار حاليًا. حاول بعد قليل.'});
+      return;
+    }
+
+    const vapid = getVapidConfig();
+    if (!vapid) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'مفاتيح VAPID_PUBLIC_KEY و VAPID_PRIVATE_KEY غير مضبوطة على الخادم بعد.',
+      });
+      return;
+    }
+
+    const sub = validatePushSubscriptionInput((req.body as {subscription?: unknown})?.subscription);
+    if (!sub) {
+      res.status(400).json({ok: false, error: 'لا يوجد اشتراك إشعارات صالح على هذا الجهاز.'});
+      return;
+    }
+
+    try {
+      setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+      const payloadStr = JSON.stringify({
+        title: 'اختبار إشعارات منصة المذاكرة',
+        body: 'ممتاز! إشعارات الخلفية تعمل بنجاح وتصل حتى والتطبيق مغلق.',
+        url: '/notifications',
+        tag: `push-test-${Date.now()}`,
+      });
+      await sendNotification(sub, payloadStr, {TTL: 60 * 5, urgency: 'high'});
+      res.json({ok: true, sent: 1});
+    } catch (err) {
+      const statusCode = (err as {statusCode?: number})?.statusCode;
+      console.error('Push test error:', statusCode || 'unknown', err instanceof Error ? err.message : '');
+      res.status(502).json({
+        ok: false,
+        expired: statusCode === 404 || statusCode === 410,
+        error:
+          statusCode === 404 || statusCode === 410
+            ? 'انتهت صلاحية اشتراك الإشعارات لهذا الجهاز. اضغط تفعيل الإشعارات مجددًا.'
+            : 'تعذر إرسال الإشعار التجريبي عبر خادم الإشعارات.',
+      });
+    }
+  });
+
+  // Notify caller's own device in background (e.g. after AI essay grading completes)
+  app.post('/api/push/notify-self', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    if (!consumeRateLimit(`push_self_${uid}`, 20, 60 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم تجاوز حد التنبيهات حاليًا.'});
+      return;
+    }
+
+    const vapid = getVapidConfig();
+    if (!vapid) {
+      res.json({ok: true, configured: false, sent: 0, skipped: 'vapid_not_configured'});
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      title?: unknown;
+      body?: unknown;
+      url?: unknown;
+      tag?: unknown;
+      subscription?: unknown;
+    };
+    const sub = validatePushSubscriptionInput(body.subscription);
+    const title = String(body.title || 'منصة المذاكرة').trim().slice(0, 120);
+    const msgBody = String(body.body || '').trim().slice(0, 280);
+    const url = sanitizePushUrl(body.url);
+    const tag = String(body.tag || `self-${Date.now()}`).trim().slice(0, 80);
+
+    if (!msgBody) {
+      res.status(400).json({ok: false, error: 'نص الإشعار مطلوب.'});
+      return;
+    }
+
+    try {
+      const targets: PushSubInput[] = [];
+      if (sub) {
+        targets.push(sub);
+      } else {
+        const saToken = await getServiceAccountAccessToken();
+        if (saToken) {
+          const allSubs = await listPushSubscriptionsViaRest(saToken);
+          for (const s of allSubs) {
+            if (s.uid === uid) {
+              targets.push({endpoint: s.endpoint, keys: {p256dh: s.p256dh, auth: s.auth}});
+            }
+          }
+        }
+      }
+
+      if (targets.length === 0) {
+        res.json({ok: true, configured: true, sent: 0});
+        return;
+      }
+
+      setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+      const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
+      let sent = 0;
+      await Promise.allSettled(
+        targets.map(async (t) => {
+          await sendNotification(t, payloadStr, {TTL: 60 * 60 * 24, urgency: 'high'});
+          sent += 1;
+        }),
+      );
+      res.json({ok: true, configured: true, sent});
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر إرسال الإشعار حاليًا.'});
+    }
   });
 
   // Send Web Push notifications to students (Admin only)
@@ -598,7 +821,7 @@ export function createApiApp(): express.Express {
     const uid = req.decodedToken!.uid;
     const rawToken = req.rawIdToken!;
 
-    if (!consumeRateLimit(`push_send_${uid}`, 60, 60 * 60 * 1000)) {
+    if (!consumeRateLimit(`push_send_${uid}`, 120, 60 * 60 * 1000)) {
       res.status(429).json({ok: false, error: 'تم تجاوز الحد المسموح لإرسال الإشعارات حاليًا.'});
       return;
     }
@@ -622,7 +845,7 @@ export function createApiApp(): express.Express {
     const title = String(body.title || 'منصة المذاكرة').trim().slice(0, 120);
     const msgBody = String(body.body || '').trim().slice(0, 280);
     const url = sanitizePushUrl(body.url);
-    const tag = String(body.tag || 'study-platform').trim().slice(0, 80);
+    const tag = String(body.tag || `study-platform-${Date.now()}`).trim().slice(0, 80);
     const target = body.target === 'grade' || body.target === 'student' ? body.target : 'all';
     const gradeId = Number(body.gradeId);
     const targetUid = String(body.targetUid || '').trim().slice(0, 128);
@@ -658,7 +881,7 @@ export function createApiApp(): express.Express {
             await sendNotification(
               {endpoint: sub.endpoint, keys: {p256dh: sub.p256dh, auth: sub.auth}},
               payloadStr,
-              {TTL: 60 * 60 * 24},
+              {TTL: 60 * 60 * 24, urgency: 'high'},
             );
             sent += 1;
           } catch (err) {
@@ -682,10 +905,10 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Notify admin device(s) in background when a student sends a chat message or handoff request
+  // Notify admin device(s) in background when any student event occurs
   app.post('/api/push/notify-admin', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
     const uid = req.decodedToken!.uid;
-    if (!consumeRateLimit(`push_admin_${uid}`, 30, 60 * 60 * 1000)) {
+    if (!consumeRateLimit(`push_admin_${uid}`, 60, 60 * 60 * 1000)) {
       res.status(429).json({ok: false, error: 'تم تجاوز حد التنبيهات حاليًا.'});
       return;
     }
@@ -696,7 +919,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const adminSubs = parseAdminEnvSubscriptions();
+    const {subs: adminSubs, authToken} = await resolveAdminPushSubscriptions();
     if (adminSubs.length === 0) {
       res.json({ok: true, configured: true, sent: 0, skipped: 'no_admin_subscription'});
       return;
@@ -710,25 +933,37 @@ export function createApiApp(): express.Express {
     };
 
     const title = String(body.title || 'رسالة جديدة في منصة المذاكرة').trim().slice(0, 120);
-    const msgBody = String(body.body || 'اضغط لفتح محادثات الطلاب').trim().slice(0, 280);
+    const msgBody = String(body.body || 'اضغط لفتح لوحة الإدارة').trim().slice(0, 280);
     const url = sanitizePushUrl(body.url || '/admin');
-    const tag = String(body.tag || 'admin-chat').trim().slice(0, 80);
+    const tag = String(body.tag || `admin-event-${Date.now()}`).trim().slice(0, 80);
 
     try {
       setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
       const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
       let sent = 0;
       let failed = 0;
+      const expiredDocs: string[] = [];
       await Promise.allSettled(
         adminSubs.map(async (sub) => {
           try {
-            await sendNotification(sub, payloadStr, {TTL: 60 * 60 * 12});
+            await sendNotification(
+              {endpoint: sub.endpoint, keys: sub.keys},
+              payloadStr,
+              {TTL: 60 * 60 * 12, urgency: 'high'},
+            );
             sent += 1;
-          } catch {
+          } catch (err) {
             failed += 1;
+            const statusCode = (err as {statusCode?: number})?.statusCode;
+            if ((statusCode === 404 || statusCode === 410) && sub.docName && authToken) {
+              expiredDocs.push(sub.docName);
+            }
           }
         }),
       );
+      if (expiredDocs.length > 0 && authToken) {
+        await Promise.allSettled(expiredDocs.map((docName) => deleteFirestoreDocViaRest(docName, authToken)));
+      }
       res.json({ok: true, configured: true, sent, failed});
     } catch (error) {
       console.error('Admin push error:', error instanceof Error ? error.message : 'unknown');
@@ -1296,12 +1531,9 @@ export function createApiApp(): express.Express {
   });
 
   // ------------------------------------------------------------------
-  // Live Classroom Dual-Provider API (Daily.co + LiveKit Cloud)
-  // Automatic quota failover + server-side host authorization
+  // Live Classroom API (LiveKit Cloud + Jitsi Meet fallback)
+  // Server-side token signing + host authorization
   // ------------------------------------------------------------------
-  type LiveProviderId = 'daily' | 'livekit';
-
-  const getDailyApiKey = () => (process.env.DAILY_API_KEY || '').trim();
   const getLiveKitConfig = () => {
     const url = (process.env.LIVEKIT_URL || '').trim().replace(/\/+$/, '');
     const apiKey = (process.env.LIVEKIT_API_KEY || '').trim();
@@ -1375,162 +1607,15 @@ export function createApiApp(): express.Express {
     return json.fields || null;
   };
 
-  const numField = (
-    fields: Record<string, {integerValue?: string; doubleValue?: number}> | null,
-    key: string,
-    fallback: number,
-  ) => {
-    const raw = fields?.[key]?.integerValue ?? fields?.[key]?.doubleValue;
-    const parsed = raw !== undefined ? Number(raw) : fallback;
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
-  };
-
-  const createDailyRoomAndToken = async (opts: {
-    apiKey: string;
-    roomName: string;
-    uid: string;
-    displayName: string;
-    isHost: boolean;
-    allowMic: boolean;
-    allowCam: boolean;
-    allowScreen: boolean;
-  }): Promise<{ok: true; url: string; token: string} | {ok: false; quotaError: boolean; message: string}> => {
-    const safeRoom = opts.roomName.toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 80);
-    const expSec = Math.floor(Date.now() / 1000) + 6 * 60 * 60;
-    const headers = {
-      Authorization: `Bearer ${opts.apiKey}`,
-      'Content-Type': 'application/json',
-    };
-
-    let roomUrl = '';
-    const nowSec = Math.floor(Date.now() / 1000);
-    const getResp = await fetch(`https://api.daily.co/v1/rooms/${encodeURIComponent(safeRoom)}`, {
-      headers,
-    });
-    let needCreate = false;
-    if (getResp.ok) {
-      const existing = (await getResp.json()) as {
-        url?: string;
-        config?: {exp?: number; lang?: string; enable_prejoin_ui?: boolean};
-      };
-      const existingExp = typeof existing.config?.exp === 'number' ? existing.config.exp : 0;
-      if (existingExp > 0 && existingExp < nowSec + 120) {
-        // Room expired or about to expire — recreate it cleanly
-        await fetch(`https://api.daily.co/v1/rooms/${encodeURIComponent(safeRoom)}`, {
-          method: 'DELETE',
-          headers,
-        }).catch(() => {});
-        needCreate = true;
-      } else {
-        roomUrl = existing.url || '';
-        if (existing.config?.lang === 'ar' || existing.config?.enable_prejoin_ui !== false) {
-          await fetch(`https://api.daily.co/v1/rooms/${encodeURIComponent(safeRoom)}`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              properties: {
-                exp: expSec,
-                enable_prejoin_ui: false,
-                start_audio_off: true,
-                start_video_off: true,
-                lang: 'en',
-              },
-            }),
-          }).catch(() => {});
-        }
-      }
-    } else if (getResp.status === 404) {
-      needCreate = true;
-    } else {
-      const errText = await getResp.text().catch(() => '');
-      const quotaError =
-        getResp.status === 402 ||
-        getResp.status === 429 ||
-        /quota|limit|exceed|billing|minutes/i.test(errText);
-      return {ok: false, quotaError, message: `Daily lookup error (${getResp.status})`};
-    }
-
-    if (needCreate) {
-      const createResp = await fetch('https://api.daily.co/v1/rooms', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          name: safeRoom,
-          privacy: 'private',
-          properties: {
-            exp: expSec,
-            enable_chat: true,
-            enable_hand_raising: true,
-            enable_screenshare: true,
-            enable_knocking: false,
-            enable_prejoin_ui: false,
-            start_audio_off: true,
-            start_video_off: true,
-          },
-        }),
-      });
-      if (!createResp.ok) {
-        const errText = await createResp.text().catch(() => '');
-        const quotaError =
-          createResp.status === 402 ||
-          createResp.status === 429 ||
-          /quota|limit|exceed|billing|minutes/i.test(errText);
-        return {ok: false, quotaError, message: `Daily room error (${createResp.status})`};
-      }
-      const created = (await createResp.json()) as {url?: string};
-      roomUrl = created.url || '';
-    }
-
-    if (!roomUrl) {
-      return {ok: false, quotaError: false, message: 'Daily room URL missing'};
-    }
-
-    const tokenResp = await fetch('https://api.daily.co/v1/meeting-tokens', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        properties: {
-          room_name: safeRoom,
-          user_id: opts.uid,
-          user_name: opts.displayName.slice(0, 80),
-          is_owner: opts.isHost,
-          start_audio_off: true,
-          start_video_off: true,
-          enable_screenshare: opts.isHost || opts.allowScreen,
-          exp: nowSec + 4 * 60 * 60,
-        },
-      }),
-    });
-
-    if (!tokenResp.ok) {
-      const errText = await tokenResp.text().catch(() => '');
-      const quotaError =
-        tokenResp.status === 402 ||
-        tokenResp.status === 429 ||
-        /quota|limit|exceed|billing|minutes/i.test(errText);
-      return {ok: false, quotaError, message: `Daily token error (${tokenResp.status})`};
-    }
-
-    const tokenJson = (await tokenResp.json()) as {token?: string};
-    if (!tokenJson.token) {
-      return {ok: false, quotaError: false, message: 'Daily token missing'};
-    }
-    return {ok: true, url: roomUrl, token: tokenJson.token};
-  };
-
   const DEFAULT_LIVE_LIMITS = {
-    dailyMonthlyLimit: 10000,
     livekitMonthlyLimit: 5000,
-    dailyDailyLimit: 350,
     livekitDailyLimit: 170,
   };
 
   app.get('/api/live/status', requireVerifiedUser, (_req: AuthedRequest, res) => {
-    const dailyConfigured = Boolean(getDailyApiKey());
     const livekitConfigured = Boolean(getLiveKitConfig());
     res.json({
       ok: true,
-      dailyConfigured,
       livekitConfigured,
       defaults: DEFAULT_LIVE_LIMITS,
     });
@@ -1568,7 +1653,6 @@ export function createApiApp(): express.Express {
     const allowCam = sessionFields.allowStudentCamera?.booleanValue ?? true;
     const allowScreen = sessionFields.allowStudentScreenShare?.booleanValue ?? false;
     const pinnedProvider = sessionFields.provider?.stringValue || 'auto';
-    const activeRoomProvider = sessionFields.activeProvider?.stringValue || '';
 
     if (status === 'ended') {
       res.status(403).json({ok: false, error: 'هذه الحصة انتهت بالفعل.'});
@@ -1598,51 +1682,10 @@ export function createApiApp(): express.Express {
       .trim()
       .slice(0, 80);
 
-    const dailyKey = getDailyApiKey();
     const livekitCfg = getLiveKitConfig();
+    const livekitConfigured = Boolean(livekitCfg);
 
-    const now = new Date();
-    const monthKey = `month_${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-    const dayKey = `day_${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(
-      now.getUTCDate(),
-    ).padStart(2, '0')}`;
-
-    const [cfgFields, monthFields, dayFields] = await Promise.all([
-      readFirestoreDocRest('settings/liveProviders', idToken),
-      readFirestoreDocRest(`liveProviderUsage/${monthKey}`, idToken),
-      readFirestoreDocRest(`liveProviderUsage/${dayKey}`, idToken),
-    ]);
-
-    const preferredPrimary: LiveProviderId =
-      cfgFields?.primaryProvider?.stringValue === 'livekit' ? 'livekit' : 'daily';
-    const autoFailover = cfgFields?.autoFailover?.booleanValue ?? true;
-    const dailyMonthlyLimit = numField(cfgFields, 'dailyMonthlyLimit', DEFAULT_LIVE_LIMITS.dailyMonthlyLimit);
-    const livekitMonthlyLimit = numField(cfgFields, 'livekitMonthlyLimit', DEFAULT_LIVE_LIMITS.livekitMonthlyLimit);
-    const dailyDailyLimit = numField(cfgFields, 'dailyDailyLimit', DEFAULT_LIVE_LIMITS.dailyDailyLimit);
-    const livekitDailyLimit = numField(cfgFields, 'livekitDailyLimit', DEFAULT_LIVE_LIMITS.livekitDailyLimit);
-
-    const dailyMonthUsed = numField(monthFields, 'dailyMinutes', 0);
-    const livekitMonthUsed = numField(monthFields, 'livekitMinutes', 0);
-    const dailyDayUsed = numField(dayFields, 'dailyMinutes', 0);
-    const livekitDayUsed = numField(dayFields, 'livekitMinutes', 0);
-
-    const isDailyOverLimit =
-      (dailyMonthlyLimit > 0 && dailyMonthUsed >= dailyMonthlyLimit * 0.95) ||
-      (dailyDailyLimit > 0 && dailyDayUsed >= dailyDailyLimit * 0.95);
-    const isLivekitOverLimit =
-      (livekitMonthlyLimit > 0 && livekitMonthUsed >= livekitMonthlyLimit * 0.95) ||
-      (livekitDailyLimit > 0 && livekitDayUsed >= livekitDailyLimit * 0.95);
-
-    const configuredMap: Record<LiveProviderId, boolean> = {
-      daily: Boolean(dailyKey),
-      livekit: Boolean(livekitCfg),
-    };
-    const overLimitMap: Record<LiveProviderId, boolean> = {
-      daily: isDailyOverLimit,
-      livekit: isLivekitOverLimit,
-    };
-
-    if (pinnedProvider === 'jitsi') {
+    if (pinnedProvider === 'jitsi' || !livekitCfg) {
       res.json({
         ok: true,
         provider: 'jitsi',
@@ -1651,131 +1694,32 @@ export function createApiApp(): express.Express {
         allowStudentMic: allowMic,
         allowStudentCamera: allowCam,
         allowStudentScreenShare: allowScreen,
-        failovered: false,
-        dailyConfigured: configuredMap.daily,
-        livekitConfigured: configuredMap.livekit,
+        livekitConfigured,
       });
       return;
     }
 
-    const otherProvider = (p: LiveProviderId): LiveProviderId => (p === 'daily' ? 'livekit' : 'daily');
+    const sources: string[] = [];
+    if (isHost || allowMic) sources.push('microphone');
+    if (isHost || allowCam) sources.push('camera');
+    if (isHost || allowScreen) sources.push('screen_share', 'screen_share_audio');
+    const token = signLiveKitJwt(livekitCfg.apiKey, livekitCfg.apiSecret, uid, displayName, roomName, {
+      roomAdmin: isHost,
+      canPublish: sources.length > 0,
+      canPublishSources: sources,
+    });
 
-    let candidates: LiveProviderId[] = [];
-    let failovered = false;
-    let failoverReason = '';
-
-    if ((activeRoomProvider === 'daily' || activeRoomProvider === 'livekit') && configuredMap[activeRoomProvider]) {
-      // Keep everyone already inside the same live class on the exact same provider
-      candidates = [activeRoomProvider];
-      if (autoFailover) {
-        const alt = otherProvider(activeRoomProvider);
-        if (configuredMap[alt] && !overLimitMap[alt]) candidates.push(alt);
-      }
-    } else if (pinnedProvider === 'daily' || pinnedProvider === 'livekit') {
-      candidates = [pinnedProvider];
-      if (autoFailover && (!configuredMap[pinnedProvider] || overLimitMap[pinnedProvider])) {
-        const alt = otherProvider(pinnedProvider);
-        if (configuredMap[alt]) {
-          candidates.push(alt);
-          failovered = true;
-          failoverReason = !configuredMap[pinnedProvider] ? 'not_configured' : 'quota_limit';
-        }
-      }
-    } else {
-      const first = preferredPrimary;
-      const second = otherProvider(first);
-      if (configuredMap[first] && !overLimitMap[first]) {
-        candidates.push(first);
-        if (autoFailover && configuredMap[second]) candidates.push(second);
-      } else if (autoFailover && configuredMap[second] && !overLimitMap[second]) {
-        candidates.push(second);
-        failovered = true;
-        failoverReason = !configuredMap[first] ? 'not_configured' : 'quota_limit';
-      } else if (configuredMap[first]) {
-        candidates.push(first);
-      } else if (configuredMap[second]) {
-        candidates.push(second);
-        failovered = true;
-        failoverReason = 'not_configured';
-      }
-    }
-
-    for (const candidate of candidates) {
-      if (candidate === 'daily' && dailyKey) {
-        const dailyRes = await createDailyRoomAndToken({
-          apiKey: dailyKey,
-          roomName,
-          uid,
-          displayName,
-          isHost,
-          allowMic,
-          allowCam,
-          allowScreen,
-        });
-        if (dailyRes.ok) {
-          res.json({
-            ok: true,
-            provider: 'daily',
-            url: dailyRes.url,
-            token: dailyRes.token,
-            roomName,
-            isHost,
-            allowStudentMic: allowMic,
-            allowStudentCamera: allowCam,
-            allowStudentScreenShare: allowScreen,
-            failovered,
-            failoverReason,
-            dailyConfigured: configuredMap.daily,
-            livekitConfigured: configuredMap.livekit,
-          });
-          return;
-        }
-        if (dailyRes.quotaError) {
-          failovered = true;
-          failoverReason = 'api_quota_exceeded';
-        }
-      } else if (candidate === 'livekit' && livekitCfg) {
-        const sources: string[] = [];
-        if (isHost || allowMic) sources.push('microphone');
-        if (isHost || allowCam) sources.push('camera');
-        if (isHost || allowScreen) sources.push('screen_share', 'screen_share_audio');
-        const token = signLiveKitJwt(livekitCfg.apiKey, livekitCfg.apiSecret, uid, displayName, roomName, {
-          roomAdmin: isHost,
-          canPublish: sources.length > 0,
-          canPublishSources: sources,
-        });
-        res.json({
-          ok: true,
-          provider: 'livekit',
-          url: livekitCfg.wsUrl,
-          token,
-          roomName,
-          isHost,
-          allowStudentMic: allowMic,
-          allowStudentCamera: allowCam,
-          allowStudentScreenShare: allowScreen,
-          failovered,
-          failoverReason,
-          dailyConfigured: configuredMap.daily,
-          livekitConfigured: configuredMap.livekit,
-        });
-        return;
-      }
-    }
-
-    // Fallback to Jitsi when neither Daily nor LiveKit is configured or usable
     res.json({
       ok: true,
-      provider: 'jitsi',
+      provider: 'livekit',
+      url: livekitCfg.wsUrl,
+      token,
       roomName,
       isHost,
       allowStudentMic: allowMic,
       allowStudentCamera: allowCam,
       allowStudentScreenShare: allowScreen,
-      failovered: candidates.length > 0,
-      failoverReason: configuredMap.daily || configuredMap.livekit ? 'providers_unavailable' : 'not_configured',
-      dailyConfigured: configuredMap.daily,
-      livekitConfigured: configuredMap.livekit,
+      livekitConfigured: true,
     });
   });
 
