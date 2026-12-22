@@ -1409,7 +1409,10 @@ export function createApiApp(): express.Express {
     });
     let needCreate = false;
     if (getResp.ok) {
-      const existing = (await getResp.json()) as {url?: string; config?: {exp?: number}};
+      const existing = (await getResp.json()) as {
+        url?: string;
+        config?: {exp?: number; lang?: string; enable_prejoin_ui?: boolean};
+      };
       const existingExp = typeof existing.config?.exp === 'number' ? existing.config.exp : 0;
       if (existingExp > 0 && existingExp < nowSec + 120) {
         // Room expired or about to expire — recreate it cleanly
@@ -1420,6 +1423,21 @@ export function createApiApp(): express.Express {
         needCreate = true;
       } else {
         roomUrl = existing.url || '';
+        if (existing.config?.lang === 'ar' || existing.config?.enable_prejoin_ui !== false) {
+          await fetch(`https://api.daily.co/v1/rooms/${encodeURIComponent(safeRoom)}`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              properties: {
+                exp: expSec,
+                enable_prejoin_ui: false,
+                start_audio_off: true,
+                start_video_off: true,
+                lang: 'en',
+              },
+            }),
+          }).catch(() => {});
+        }
       }
     } else if (getResp.status === 404) {
       needCreate = true;

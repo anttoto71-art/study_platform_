@@ -55,6 +55,31 @@ function destroyExistingDailyInstance(): Promise<void> {
   return dailyCleanupChain;
 }
 
+function extractDailyError(err: unknown): string {
+  if (!err) return 'حدث خطأ غير معروف أثناء الاتصال بـ Daily.co.';
+  if (typeof err === 'string') return err.slice(0, 260);
+  if (err instanceof Error && err.message) return err.message.slice(0, 260);
+  if (typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.errorMsg === 'string' && obj.errorMsg.trim()) return obj.errorMsg.trim().slice(0, 260);
+    if (obj.error && typeof obj.error === 'object') {
+      const inner = obj.error as Record<string, unknown>;
+      if (typeof inner.msg === 'string' && inner.msg.trim()) {
+        return `${typeof inner.type === 'string' ? `[${inner.type}] ` : ''}${inner.msg}`.slice(0, 260);
+      }
+      if (typeof inner.type === 'string' && inner.type.trim()) return inner.type.trim().slice(0, 260);
+    }
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim().slice(0, 260);
+    try {
+      const raw = JSON.stringify(obj);
+      if (raw && raw !== '{}') return raw.slice(0, 260);
+    } catch {
+      // ignore
+    }
+  }
+  return 'تعذر الانضمام إلى غرفة Daily.co.';
+}
+
 function isTrackPlayable(track?: {state?: string; persistentTrack?: MediaStreamTrack}): MediaStreamTrack | null {
   if (!track?.persistentTrack) return null;
   if (track.state && track.state !== 'playable' && track.state !== 'loading') return null;
@@ -212,6 +237,7 @@ export const DailyRoomView: React.FC<DailyRoomViewProps> = ({
 
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [retrySeq, setRetrySeq] = useState(0);
   const [tiles, setTiles] = useState<DailyTileData[]>([]);
   const [participantCount, setParticipantCount] = useState(1);
 
@@ -266,14 +292,11 @@ export const DailyRoomView: React.FC<DailyRoomViewProps> = ({
 
       let call: DailyCall;
       try {
-        call = DailyIframe.createCallObject({
-          dailyConfig: {
-            alwaysIncludeMicInPermissionPrompt: false,
-          },
-        });
+        call = DailyIframe.createCallObject();
       } catch (err) {
         if (disposed) return;
-        const msg = err instanceof Error ? err.message : 'تعذر تهيئة مكالمة Daily.co.';
+        console.error('[DailyRoomView] createCallObject error:', err);
+        const msg = extractDailyError(err);
         hasErrorRef.current = true;
         setConnState('error');
         setErrorText(msg);
@@ -307,12 +330,25 @@ export const DailyRoomView: React.FC<DailyRoomViewProps> = ({
           activeSpeakerRef.current = ev?.activeSpeaker?.peerId ?? null;
           refreshView();
         })
+        .on('camera-error', (ev) => {
+          if (disposed) return;
+          console.warn('[DailyRoomView] camera-error:', ev);
+          setPermNotice('تعذر الوصول للمايك أو الكاميرا — تأكد من السماح للمتصفح بالوصول إليهما.');
+        })
+        .on('load-attempt-failed', (ev) => {
+          if (disposed) return;
+          console.error('[DailyRoomView] load-attempt-failed:', ev);
+          const msg = extractDailyError(ev);
+          hasErrorRef.current = true;
+          setConnState('error');
+          setErrorText(msg);
+          onErrorRef.current?.(msg);
+        })
         .on('left-meeting', () => {
           if (disposed || hasErrorRef.current) return;
           if (manualLeaveRef.current) {
             onLeaveRef.current();
           } else {
-            // Unexpected disconnect before user pressed leave — show clear notice instead of vanishing silently
             hasErrorRef.current = true;
             const msg = 'انقطع الاتصال بغرفة Daily.co أو انتهت صلاحية الجلسة. يمكنك إعادة المحاولة أو التبديل إلى LiveKit Cloud.';
             setConnState('error');
@@ -321,10 +357,8 @@ export const DailyRoomView: React.FC<DailyRoomViewProps> = ({
         })
         .on('error', (ev) => {
           if (disposed) return;
-          const msg =
-            ev && typeof ev === 'object' && 'errorMsg' in ev && typeof ev.errorMsg === 'string'
-              ? ev.errorMsg
-              : 'حدث خطأ أثناء الاتصال بغرفة Daily.co.';
+          console.error('[DailyRoomView] error event:', ev);
+          const msg = extractDailyError(ev);
           hasErrorRef.current = true;
           setConnState('error');
           setErrorText(msg);
@@ -332,16 +366,12 @@ export const DailyRoomView: React.FC<DailyRoomViewProps> = ({
         });
 
       try {
-        await call.join({
-          url,
-          token,
-          userName: displayNameRef.current,
-          startAudioOff: true,
-          startVideoOff: true,
-        });
+        // Meeting token already encodes user_name, start_audio_off, and start_video_off — omit duplicates to avoid token conflicts
+        await call.join({url, token});
       } catch (err) {
         if (disposed) return;
-        const msg = err instanceof Error ? err.message : 'تعذر الانضمام إلى غرفة Daily.co.';
+        console.error('[DailyRoomView] join error:', err);
+        const msg = extractDailyError(err);
         hasErrorRef.current = true;
         setConnState('error');
         setErrorText(msg);
@@ -363,7 +393,7 @@ export const DailyRoomView: React.FC<DailyRoomViewProps> = ({
         });
       }
     };
-  }, [url, token, refreshView]);
+  }, [url, token, retrySeq, refreshView]);
 
   // Enforce real-time host permission toggles for non-hosts
   useEffect(() => {
@@ -541,14 +571,27 @@ export const DailyRoomView: React.FC<DailyRoomViewProps> = ({
         ) : connState === 'error' ? (
           <div className="h-[360px] flex flex-col items-center justify-center gap-3 text-center px-4">
             <p className="text-sm font-bold text-red-400">تعذر الدخول إلى غرفة Daily.co</p>
-            {errorText && <p className="text-xs text-slate-300 max-w-md">{errorText}</p>}
-            <button
-              type="button"
-              onClick={handleLeave}
-              className="rounded-lg bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-            >
-              إغلاق
-            </button>
+            {errorText && (
+              <p className="text-xs text-slate-300 max-w-lg font-mono break-words bg-slate-900/80 border border-slate-800 rounded-lg px-3 py-2" dir="ltr">
+                {errorText}
+              </p>
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRetrySeq((n) => n + 1)}
+                className="rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+              >
+                إعادة المحاولة
+              </button>
+              <button
+                type="button"
+                onClick={handleLeave}
+                className="rounded-lg bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-3">
