@@ -1403,13 +1403,36 @@ export function createApiApp(): express.Express {
     };
 
     let roomUrl = '';
+    const nowSec = Math.floor(Date.now() / 1000);
     const getResp = await fetch(`https://api.daily.co/v1/rooms/${encodeURIComponent(safeRoom)}`, {
       headers,
     });
+    let needCreate = false;
     if (getResp.ok) {
-      const existing = (await getResp.json()) as {url?: string};
-      roomUrl = existing.url || '';
+      const existing = (await getResp.json()) as {url?: string; config?: {exp?: number}};
+      const existingExp = typeof existing.config?.exp === 'number' ? existing.config.exp : 0;
+      if (existingExp > 0 && existingExp < nowSec + 120) {
+        // Room expired or about to expire — recreate it cleanly
+        await fetch(`https://api.daily.co/v1/rooms/${encodeURIComponent(safeRoom)}`, {
+          method: 'DELETE',
+          headers,
+        }).catch(() => {});
+        needCreate = true;
+      } else {
+        roomUrl = existing.url || '';
+      }
     } else if (getResp.status === 404) {
+      needCreate = true;
+    } else {
+      const errText = await getResp.text().catch(() => '');
+      const quotaError =
+        getResp.status === 402 ||
+        getResp.status === 429 ||
+        /quota|limit|exceed|billing|minutes/i.test(errText);
+      return {ok: false, quotaError, message: `Daily lookup error (${getResp.status})`};
+    }
+
+    if (needCreate) {
       const createResp = await fetch('https://api.daily.co/v1/rooms', {
         method: 'POST',
         headers,
@@ -1422,7 +1445,9 @@ export function createApiApp(): express.Express {
             enable_hand_raising: true,
             enable_screenshare: true,
             enable_knocking: false,
-            lang: 'ar',
+            enable_prejoin_ui: false,
+            start_audio_off: true,
+            start_video_off: true,
           },
         }),
       });
@@ -1436,13 +1461,6 @@ export function createApiApp(): express.Express {
       }
       const created = (await createResp.json()) as {url?: string};
       roomUrl = created.url || '';
-    } else {
-      const errText = await getResp.text().catch(() => '');
-      const quotaError =
-        getResp.status === 402 ||
-        getResp.status === 429 ||
-        /quota|limit|exceed|billing|minutes/i.test(errText);
-      return {ok: false, quotaError, message: `Daily lookup error (${getResp.status})`};
     }
 
     if (!roomUrl) {
@@ -1458,10 +1476,10 @@ export function createApiApp(): express.Express {
           user_id: opts.uid,
           user_name: opts.displayName.slice(0, 80),
           is_owner: opts.isHost,
-          start_audio_off: !opts.isHost || !opts.allowMic,
+          start_audio_off: true,
           start_video_off: true,
           enable_screenshare: opts.isHost || opts.allowScreen,
-          exp: Math.floor(Date.now() / 1000) + 4 * 60 * 60,
+          exp: nowSec + 4 * 60 * 60,
         },
       }),
     });
