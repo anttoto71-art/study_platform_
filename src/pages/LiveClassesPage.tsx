@@ -30,16 +30,18 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import {db} from '../lib/firebase';
+import {authedFetch, db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
   getGradeName,
   getGradeShort,
   GRADES,
+  type LiveActiveProvider,
   type LiveAttendance,
   type LiveKick,
   type LiveSession,
@@ -48,6 +50,32 @@ import {
 import {downloadCsv, formatArabicDate, formatCountdown} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {JitsiMeetRoom} from '../components/JitsiMeetRoom';
+import {LiveKitRoomView} from '../components/LiveKitRoomView';
+import {DailyRoomView} from '../components/DailyRoomView';
+
+interface ActiveLiveConnection {
+  sessionId: string;
+  provider: LiveActiveProvider;
+  roomName: string;
+  url?: string;
+  token?: string;
+  isHost: boolean;
+}
+
+function getUtcPeriodKeys(): {dayKey: string; monthKey: string} {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(now.getUTCDate()).padStart(2, '0');
+  return {dayKey: `day_${y}-${m}-${d}`, monthKey: `month_${y}-${m}`};
+}
+
+function getProviderLabel(p?: string): string {
+  if (p === 'daily') return 'Daily.co';
+  if (p === 'livekit') return 'LiveKit Cloud';
+  if (p === 'jitsi') return 'Jitsi (احتياطي)';
+  return 'تلقائي';
+}
 
 function tsToMs(ts?: TimestampLike | null): number {
   if (!ts) return 0;
@@ -63,6 +91,7 @@ export const LiveClassesPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [activeConnection, setActiveConnection] = useState<ActiveLiveConnection | null>(null);
   const [attendanceList, setAttendanceList] = useState<LiveAttendance[]>([]);
   const [kickedList, setKickedList] = useState<LiveKick[]>([]);
   const [isKickedFromActive, setIsKickedFromActive] = useState(false);
@@ -174,6 +203,7 @@ export const LiveClassesPage: React.FC = () => {
         if (snap.exists()) {
           setIsKickedFromActive(true);
           setActiveSessionId(null);
+          setActiveConnection(null);
           showToast('تم إخراجك من هذه الحصة بواسطة مضيف الحصة.', 'error');
         } else {
           setIsKickedFromActive(false);
@@ -184,6 +214,53 @@ export const LiveClassesPage: React.FC = () => {
       },
     );
   }, [authReady, userUid, activeSessionId, canManageActive, showToast]);
+
+  const recordProviderUsageTick = useCallback(
+    async (provider: 'daily' | 'livekit', addSession: boolean) => {
+      if (!user?.emailVerified) return;
+      const {dayKey, monthKey} = getUtcPeriodKeys();
+      const bump = async (periodId: string, kind: 'day' | 'month') => {
+        const ref = doc(db, 'liveProviderUsage', periodId);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            tx.set(ref, {
+              periodId,
+              kind,
+              dailyMinutes: provider === 'daily' ? 1 : 0,
+              livekitMinutes: provider === 'livekit' ? 1 : 0,
+              dailySessions: provider === 'daily' && addSession ? 1 : 0,
+              livekitSessions: provider === 'livekit' && addSession ? 1 : 0,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const d = snap.data() as Record<string, number>;
+            tx.update(ref, {
+              dailyMinutes: (Number(d.dailyMinutes) || 0) + (provider === 'daily' ? 1 : 0),
+              livekitMinutes: (Number(d.livekitMinutes) || 0) + (provider === 'livekit' ? 1 : 0),
+              dailySessions: (Number(d.dailySessions) || 0) + (provider === 'daily' && addSession ? 1 : 0),
+              livekitSessions: (Number(d.livekitSessions) || 0) + (provider === 'livekit' && addSession ? 1 : 0),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
+      };
+      await Promise.all([bump(dayKey, 'day'), bump(monthKey, 'month')]).catch(() => {});
+    },
+    [user?.emailVerified],
+  );
+
+  // Track participant-minutes every 60 seconds while inside a Daily or LiveKit session
+  useEffect(() => {
+    if (!activeConnection || activeConnection.provider === 'jitsi' || !activeSession || activeSession.status === 'ended') {
+      return;
+    }
+    const prov = activeConnection.provider;
+    const intervalId = window.setInterval(() => {
+      void recordProviderUsageTick(prov, false);
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [activeConnection, activeSession, recordProviderUsageTick]);
 
   const visibleSessions = useMemo(() => {
     return sessions.filter((s) => {
@@ -253,6 +330,11 @@ export const LiveClassesPage: React.FC = () => {
     [user, isAdmin, profile, showToast],
   );
 
+  const handleLeaveRoom = useCallback(() => {
+    setActiveConnection(null);
+    setActiveSessionId(null);
+  }, []);
+
   const handleJoinSession = useCallback(
     async (session: LiveSession) => {
       if (!user) return;
@@ -261,19 +343,92 @@ export const LiveClassesPage: React.FC = () => {
         showToast('الغرفة مقفولة حاليًا من قِبل مضيف الحصة.', 'error');
         return;
       }
+
+      // Ended sessions open attendance panel only (no live video call)
+      if (session.status === 'ended') {
+        setActiveConnection(null);
+        setActiveSessionId(session.id);
+        window.scrollTo({top: 0, behavior: 'smooth'});
+        return;
+      }
+
       setJoiningId(session.id);
       try {
         if (!isAdmin && session.hostUid !== user.uid) {
           const allowed = await recordAttendance(session);
           if (!allowed) return;
         }
+
+        const joinName = (
+          isAdmin ? user.displayName || 'المعلم / الإدارة' : profile?.displayName || user.displayName || 'طالب'
+        )
+          .trim()
+          .slice(0, 80);
+
+        const resp = await authedFetch('/api/live/token', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sessionId: session.id, displayName: joinName}),
+        });
+        const data = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+          provider?: LiveActiveProvider;
+          url?: string;
+          token?: string;
+          roomName?: string;
+          isHost?: boolean;
+          failovered?: boolean;
+          failoverReason?: string;
+        } | null;
+
+        if (!resp.ok || !data?.ok || !data.provider) {
+          showToast(data?.error || 'تعذر تجهيز غرفة البث المباشر.', 'error');
+          return;
+        }
+
+        const chosenProvider: LiveActiveProvider = data.provider;
+        setActiveConnection({
+          sessionId: session.id,
+          provider: chosenProvider,
+          roomName: data.roomName || session.roomName,
+          url: data.url,
+          token: data.token,
+          isHost: Boolean(data.isHost ?? isHostOrAdmin),
+        });
         setActiveSessionId(session.id);
+
+        // Persist the active room provider when host/admin joins so every student enters the same room
+        if ((isFullAdmin || session.hostUid === user.uid) && session.activeProvider !== chosenProvider) {
+          void updateDoc(doc(db, 'liveSessions', session.id), {
+            activeProvider: chosenProvider,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+
+        if (chosenProvider === 'daily' || chosenProvider === 'livekit') {
+          void recordProviderUsageTick(chosenProvider, true);
+        }
+
+        if (data.failovered) {
+          const label = getProviderLabel(chosenProvider);
+          const msg =
+            data.failoverReason === 'quota_limit' || data.failoverReason === 'api_quota_exceeded'
+              ? `تم التحويل تلقائيًا إلى ${label} لأن حصة المزود الأساسي اكتملت.`
+              : data.failoverReason === 'not_configured' && chosenProvider === 'jitsi'
+                ? 'تم تشغيل Jitsi الاحتياطي مؤقتًا لحين إضافة مفاتيح Daily.co و LiveKit.'
+                : `تم التحويل تلقائيًا إلى ${label} لضمان استمرارية الحصة.`;
+          showToast(msg, 'info');
+        }
+
         window.scrollTo({top: 0, behavior: 'smooth'});
+      } catch {
+        showToast('تعذر الاتصال بالخادم لتجهيز الحصة المباشرة.', 'error');
       } finally {
         setJoiningId(null);
       }
     },
-    [user, isAdmin, recordAttendance, showToast],
+    [user, isAdmin, isFullAdmin, profile, recordAttendance, recordProviderUsageTick, showToast],
   );
 
   const handleToggleSessionStatus = useCallback(
@@ -333,6 +488,11 @@ export const LiveClassesPage: React.FC = () => {
           kickedBy: user.uid,
           createdAt: serverTimestamp(),
         });
+        void authedFetch('/api/live/kick', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sessionId: activeSession.id, targetUid: att.uid}),
+        }).catch(() => {});
         showToast(`تم إخراج ${att.studentName} من الحصة`, 'info');
       } catch {
         showToast('تعذر إخراج الطالب.', 'error');
@@ -455,6 +615,11 @@ export const LiveClassesPage: React.FC = () => {
               <span className="font-semibold text-slate-600 dark:text-slate-300">{s.subject}</span>
               <span className="text-slate-400">·</span>
               <span className="text-slate-500">{s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)}</span>
+              {s.activeProvider && (
+                <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                  {getProviderLabel(s.activeProvider)}
+                </span>
+              )}
             </div>
             <h3 className="text-base font-extrabold text-slate-900 dark:text-white">{s.title}</h3>
             {s.description && (
@@ -670,17 +835,43 @@ export const LiveClassesPage: React.FC = () => {
             </div>
           )}
 
-          {activeSession.status !== 'ended' && (
-            <JitsiMeetRoom
-              roomName={activeSession.roomName}
-              title={activeSession.title}
-              displayName={displayName}
-              isHost={canControlActive}
-              allowStudentMic={activeSession.allowStudentMic ?? true}
-              allowStudentCamera={activeSession.allowStudentCamera ?? true}
-              allowStudentScreenShare={activeSession.allowStudentScreenShare ?? false}
-              onLeave={() => setActiveSessionId(null)}
-            />
+          {activeSession.status !== 'ended' && activeConnection && activeConnection.sessionId === activeSession.id && (
+            activeConnection.provider === 'livekit' && activeConnection.url && activeConnection.token ? (
+              <LiveKitRoomView
+                url={activeConnection.url}
+                token={activeConnection.token}
+                title={activeSession.title}
+                displayName={displayName}
+                isHost={canControlActive}
+                allowStudentMic={activeSession.allowStudentMic ?? true}
+                allowStudentCamera={activeSession.allowStudentCamera ?? true}
+                allowStudentScreenShare={activeSession.allowStudentScreenShare ?? false}
+                onLeave={handleLeaveRoom}
+              />
+            ) : activeConnection.provider === 'daily' && activeConnection.url && activeConnection.token ? (
+              <DailyRoomView
+                url={activeConnection.url}
+                token={activeConnection.token}
+                title={activeSession.title}
+                displayName={displayName}
+                isHost={canControlActive}
+                allowStudentMic={activeSession.allowStudentMic ?? true}
+                allowStudentCamera={activeSession.allowStudentCamera ?? true}
+                allowStudentScreenShare={activeSession.allowStudentScreenShare ?? false}
+                onLeave={handleLeaveRoom}
+              />
+            ) : (
+              <JitsiMeetRoom
+                roomName={activeConnection.roomName || activeSession.roomName}
+                title={activeSession.title}
+                displayName={displayName}
+                isHost={canControlActive}
+                allowStudentMic={activeSession.allowStudentMic ?? true}
+                allowStudentCamera={activeSession.allowStudentCamera ?? true}
+                allowStudentScreenShare={activeSession.allowStudentScreenShare ?? false}
+                onLeave={handleLeaveRoom}
+              />
+            )
           )}
 
           {/* Attendance Roster Panel (Admin + Assigned Host) or Confirmed Badge (Student) */}
@@ -715,7 +906,7 @@ export const LiveClassesPage: React.FC = () => {
                   {activeSession.status === 'ended' && (
                     <button
                       type="button"
-                      onClick={() => setActiveSessionId(null)}
+                      onClick={handleLeaveRoom}
                       className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold cursor-pointer"
                     >
                       إغلاق

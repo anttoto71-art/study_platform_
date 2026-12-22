@@ -452,6 +452,39 @@ export interface QuickReply {
 }
 
 export type LiveSessionStatus = 'scheduled' | 'live' | 'ended';
+export type LiveProviderId = 'daily' | 'livekit';
+export type LiveProviderPreference = 'auto' | LiveProviderId | 'jitsi';
+export type LiveActiveProvider = LiveProviderId | 'jitsi';
+
+export interface LiveProviderSettings {
+  primaryProvider: LiveProviderId;
+  autoFailover: boolean;
+  dailyMonthlyLimit: number;
+  livekitMonthlyLimit: number;
+  dailyDailyLimit: number;
+  livekitDailyLimit: number;
+  updatedBy?: string;
+  updatedAt?: TimestampLike | null;
+}
+
+export const DEFAULT_LIVE_PROVIDER_SETTINGS: LiveProviderSettings = {
+  primaryProvider: 'daily',
+  autoFailover: true,
+  dailyMonthlyLimit: 10000,
+  livekitMonthlyLimit: 5000,
+  dailyDailyLimit: 350,
+  livekitDailyLimit: 170,
+};
+
+export interface LiveProviderUsageDoc {
+  periodId: string;
+  kind: 'day' | 'month';
+  dailyMinutes: number;
+  livekitMinutes: number;
+  dailySessions: number;
+  livekitSessions: number;
+  updatedAt?: TimestampLike | null;
+}
 
 export interface LiveSession {
   id: string;
@@ -463,6 +496,8 @@ export interface LiveSession {
   hostUid?: string;
   hostName?: string;
   roomName: string;
+  provider?: LiveProviderPreference;
+  activeProvider?: LiveActiveProvider;
   scheduledAt?: TimestampLike | null;
   durationMinutes: number;
   status: LiveSessionStatus;

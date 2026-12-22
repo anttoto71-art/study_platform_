@@ -521,7 +521,7 @@
     },
     "LiveSession": {
       "title": "LiveSession",
-      "description": "Embedded Jitsi Meet live classroom session scheduled for all or a specific grade.",
+      "description": "Embedded live classroom session supporting Daily.co, LiveKit Cloud, and Jitsi Meet fallback.",
       "type": "object",
       "properties": {
         "title": { "type": "string", "minLength": 2, "maxLength": 140 },
@@ -532,6 +532,8 @@
         "hostUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "hostName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "roomName": { "type": "string", "minLength": 8, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "enum": ["auto", "daily", "livekit", "jitsi"] },
+        "activeProvider": { "type": "string", "enum": ["daily", "livekit", "jitsi"] },
         "scheduledAt": { "type": "string", "format": "date-time" },
         "durationMinutes": { "type": "integer" },
         "status": { "type": "string", "enum": ["scheduled", "live", "ended"] },
@@ -544,6 +546,37 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "subject", "gradeId", "teacherName", "roomName", "scheduledAt", "durationMinutes", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LiveProviderSettings": {
+      "title": "LiveProviderSettings",
+      "description": "Admin-managed live streaming provider priority, failover toggle, and daily/monthly minute quotas.",
+      "type": "object",
+      "properties": {
+        "primaryProvider": { "type": "string", "enum": ["daily", "livekit"] },
+        "autoFailover": { "type": "boolean" },
+        "dailyMonthlyLimit": { "type": "integer" },
+        "livekitMonthlyLimit": { "type": "integer" },
+        "dailyDailyLimit": { "type": "integer" },
+        "livekitDailyLimit": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["primaryProvider", "autoFailover", "dailyMonthlyLimit", "livekitMonthlyLimit", "dailyDailyLimit", "livekitDailyLimit", "updatedAt"]
+    },
+    "LiveProviderUsage": {
+      "title": "LiveProviderUsage",
+      "description": "Aggregate non-PII participant-minute counters per day or month for Daily.co and LiveKit Cloud.",
+      "type": "object",
+      "properties": {
+        "periodId": { "type": "string", "maxLength": 32, "pattern": "^(day_\\d{4}-\\d{2}-\\d{2}|month_\\d{4}-\\d{2})$" },
+        "kind": { "type": "string", "enum": ["day", "month"] },
+        "dailyMinutes": { "type": "integer" },
+        "livekitMinutes": { "type": "integer" },
+        "dailySessions": { "type": "integer" },
+        "livekitSessions": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["periodId", "kind", "dailyMinutes", "livekitMinutes", "dailySessions", "livekitSessions", "updatedAt"]
     },
     "LiveAttendance": {
       "title": "LiveAttendance",
@@ -649,9 +682,17 @@
       "schema": { "$ref": "#/entities/NotificationBlock" },
       "description": "Students blocked by admins from reacting or commenting on notifications."
     },
+    "/settings/liveProviders": {
+      "schema": { "$ref": "#/entities/LiveProviderSettings" },
+      "description": "Live streaming provider settings, quotas, and auto-failover controls."
+    },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PlatformSettings" },
       "description": "Global platform configuration."
+    },
+    "/liveProviderUsage/{periodId}": {
+      "schema": { "$ref": "#/entities/LiveProviderUsage" },
+      "description": "Aggregate daily and monthly minute usage counters for Daily.co and LiveKit Cloud."
     },
     "/alerts/{alertId}": {
       "schema": { "$ref": "#/entities/SystemAlert" },

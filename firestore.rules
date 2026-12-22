@@ -365,7 +365,7 @@ service cloud.firestore {
 
     function isValidLiveSession(data) {
       return data.keys().hasAll(['title', 'subject', 'gradeId', 'teacherName', 'roomName', 'scheduledAt', 'durationMinutes', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'hostUid', 'hostName', 'roomName', 'scheduledAt', 'durationMinutes', 'status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'hostUid', 'hostName', 'roomName', 'provider', 'activeProvider', 'scheduledAt', 'durationMinutes', 'status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
         (!('description' in data) || isOptString(data.description, 500)) &&
         data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
@@ -374,6 +374,8 @@ service cloud.firestore {
         (!('hostUid' in data) || isValidId(data.hostUid)) &&
         (!('hostName' in data) || (data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 100)) &&
         data.roomName is string && data.roomName.size() >= 8 && data.roomName.size() <= 100 && data.roomName.matches('^[a-zA-Z0-9_\\-]+$') &&
+        (!('provider' in data) || data.provider in ['auto', 'daily', 'livekit', 'jitsi']) &&
+        (!('activeProvider' in data) || data.activeProvider in ['daily', 'livekit', 'jitsi']) &&
         data.scheduledAt is timestamp &&
         data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 300 &&
         data.status in ['scheduled', 'live', 'ended'] &&
@@ -383,6 +385,36 @@ service cloud.firestore {
         (!('isLocked' in data) || data.isLocked is bool) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLiveProviderSettings(data) {
+      return data.keys().hasAll(['primaryProvider', 'autoFailover', 'dailyMonthlyLimit', 'livekitMonthlyLimit', 'dailyDailyLimit', 'livekitDailyLimit', 'updatedAt']) &&
+        data.keys().hasOnly(['primaryProvider', 'autoFailover', 'dailyMonthlyLimit', 'livekitMonthlyLimit', 'dailyDailyLimit', 'livekitDailyLimit', 'updatedBy', 'updatedAt']) &&
+        data.primaryProvider in ['daily', 'livekit'] &&
+        data.autoFailover is bool &&
+        data.dailyMonthlyLimit is int && data.dailyMonthlyLimit >= 0 && data.dailyMonthlyLimit <= 1000000 &&
+        data.livekitMonthlyLimit is int && data.livekitMonthlyLimit >= 0 && data.livekitMonthlyLimit <= 1000000 &&
+        data.dailyDailyLimit is int && data.dailyDailyLimit >= 0 && data.dailyDailyLimit <= 100000 &&
+        data.livekitDailyLimit is int && data.livekitDailyLimit >= 0 && data.livekitDailyLimit <= 100000 &&
+        (!('updatedBy' in data) || isOptString(data.updatedBy, 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLivePeriodId(periodId) {
+      return periodId is string &&
+        periodId.matches('^(day_[0-9]{4}-[0-9]{2}-[0-9]{2}|month_[0-9]{4}-[0-9]{2})$');
+    }
+
+    function isValidLiveProviderUsage(data) {
+      return data.keys().hasAll(['periodId', 'kind', 'dailyMinutes', 'livekitMinutes', 'dailySessions', 'livekitSessions', 'updatedAt']) &&
+        data.keys().hasOnly(['periodId', 'kind', 'dailyMinutes', 'livekitMinutes', 'dailySessions', 'livekitSessions', 'updatedAt']) &&
+        isValidLivePeriodId(data.periodId) &&
+        data.kind in ['day', 'month'] &&
+        data.dailyMinutes is int && data.dailyMinutes >= 0 && data.dailyMinutes <= 5000000 &&
+        data.livekitMinutes is int && data.livekitMinutes >= 0 && data.livekitMinutes <= 5000000 &&
+        data.dailySessions is int && data.dailySessions >= 0 && data.dailySessions <= 1000000 &&
+        data.livekitSessions is int && data.livekitSessions >= 0 && data.livekitSessions <= 1000000 &&
         data.updatedAt is timestamp;
     }
 
@@ -799,10 +831,45 @@ service cloud.firestore {
       allow delete: if isFullAdmin() && isValidId(studentUid);
     }
 
+    match /settings/liveProviders {
+      allow get: if isSignedIn();
+      allow create, update: if isFullAdmin() && isValidLiveProviderSettings(incoming()) && incoming().updatedAt == request.time;
+    }
+
     match /settings/{settingId} {
-      allow get: if isValidId(settingId);
-      allow create: if isFullAdmin() && isValidId(settingId) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isFullAdmin() && isValidId(settingId) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']);
+      allow get: if isValidId(settingId) && settingId != 'liveProviders';
+      allow create: if isFullAdmin() && isValidId(settingId) && settingId != 'liveProviders' && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isFullAdmin() && isValidId(settingId) && settingId != 'liveProviders' && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']);
+    }
+
+    match /liveProviderUsage/{periodId} {
+      allow get: if isSignedIn() && isValidLivePeriodId(periodId);
+      allow list: if isViewerOrAdmin();
+      allow create: if isVerifiedUser() && isValidLivePeriodId(periodId) && isValidLiveProviderUsage(incoming()) &&
+        incoming().periodId == periodId &&
+        incoming().updatedAt == request.time &&
+        ((periodId.matches('^day_.*') && incoming().kind == 'day') || (periodId.matches('^month_.*') && incoming().kind == 'month')) &&
+        (isFullAdmin() || (
+          incoming().dailyMinutes <= 5 &&
+          incoming().livekitMinutes <= 5 &&
+          incoming().dailySessions <= 1 &&
+          incoming().livekitSessions <= 1
+        ));
+      allow update: if isVerifiedUser() && isValidLivePeriodId(periodId) && isValidLiveProviderUsage(incoming()) &&
+        incoming().periodId == existing().periodId &&
+        incoming().kind == existing().kind &&
+        incoming().updatedAt == request.time &&
+        (isFullAdmin() || (
+          incoming().dailyMinutes >= existing().dailyMinutes &&
+          incoming().dailyMinutes <= existing().dailyMinutes + 5 &&
+          incoming().livekitMinutes >= existing().livekitMinutes &&
+          incoming().livekitMinutes <= existing().livekitMinutes + 5 &&
+          incoming().dailySessions >= existing().dailySessions &&
+          incoming().dailySessions <= existing().dailySessions + 1 &&
+          incoming().livekitSessions >= existing().livekitSessions &&
+          incoming().livekitSessions <= existing().livekitSessions + 1
+        ));
+      allow delete: if isFullAdmin() && isValidLivePeriodId(periodId);
     }
 
     match /alerts/{alertId} {
@@ -919,7 +986,7 @@ service cloud.firestore {
       allow create: if isFullAdmin() && isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().roomName == existing().roomName && incoming().updatedAt == request.time && (
         isFullAdmin() ||
-        (isVerifiedUser() && 'hostUid' in existing() && existing().hostUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'updatedAt']))
+        (isVerifiedUser() && 'hostUid' in existing() && existing().hostUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeProvider', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'updatedAt']))
       );
       allow delete: if isFullAdmin() && isValidId(sessionId);
 
