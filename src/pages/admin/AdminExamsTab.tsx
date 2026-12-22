@@ -301,7 +301,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setExamType(item.examType);
     const matchedSubj = matchKnownSubject(item.subject, activeSubjectNames);
     setSubject(matchedSubj || item.subject || activeSubjectNames[0] || 'عربي');
-    setTitle(item.name.replace(/\.docx$/i, '').replace(/[_-]+/g, ' ').trim());
+    setTitle(item.name.replace(/\.(docx?|rtf|odt|pdf)$/i, '').trim());
     setDurationMinutes(item.examType === 'models' || item.examType === 'comprehensive' ? 60 : 30);
     setIsPublished(true);
     setQuestions([emptyQuestion('q_1')]);
@@ -316,7 +316,6 @@ export const AdminExamsTab: React.FC<Props> = ({
         accessToken: tokenOverride,
       });
       const parsed = await parseDocxExam(file);
-      if (parsed.title) setTitle(parsed.title);
       if (parsed.questions.length > 0) setQuestions(parsed.questions);
       setWarnings(parsed.warnings || []);
       setParsedBy(parsed.parsedBy || 'local');
