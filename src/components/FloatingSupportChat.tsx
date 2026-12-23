@@ -67,6 +67,10 @@ import {
   type SupportChatStatus,
   type TimestampLike,
 } from '../types';
+import {
+  OPEN_ADMIN_DIRECT_CHAT_EVENT,
+  type DirectChatTarget,
+} from '../utils/adminChat';
 
 const STARTER_QUICK_REPLIES: Array<{id: string; label: string; text: string}> = [
   {
@@ -170,6 +174,7 @@ export const FloatingSupportChat: React.FC = () => {
   // Admin state
   const [adminChats, setAdminChats] = useState<SupportChat[]>([]);
   const [selectedStudentUid, setSelectedStudentUid] = useState<string | null>(null);
+  const [pendingDirectTarget, setPendingDirectTarget] = useState<DirectChatTarget | null>(null);
   const [adminMessages, setAdminMessages] = useState<SupportChatMessage[]>([]);
   const [adminFilter, setAdminFilter] = useState<AdminFilter>('all');
   const [adminSearch, setAdminSearch] = useState('');
@@ -240,6 +245,21 @@ export const FloatingSupportChat: React.FC = () => {
     const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Listen for direct admin chat requests triggered from user rows/cards
+  useEffect(() => {
+    if (!isAdmin) return;
+    const handleOpenDirect = (ev: Event) => {
+      const detail = (ev as CustomEvent<DirectChatTarget>).detail;
+      if (!detail || !detail.uid) return;
+      setIsOpen(true);
+      setSelectedStudentUid(detail.uid);
+      setPendingDirectTarget(detail);
+      setAdminFilter('all');
+    };
+    window.addEventListener(OPEN_ADMIN_DIRECT_CHAT_EVENT, handleOpenDirect);
+    return () => window.removeEventListener(OPEN_ADMIN_DIRECT_CHAT_EVENT, handleOpenDirect);
+  }, [isAdmin]);
 
   // Listen to admin aggregate online status for students
   useEffect(() => {
@@ -918,7 +938,7 @@ export const FloatingSupportChat: React.FC = () => {
     showToast,
   ]);
 
-  // Admin send reply
+  // Admin send reply (or initiate brand-new direct chat thread)
   const handleAdminSend = useCallback(async () => {
     const cleanText = draft.trim().slice(0, 1800);
     if (!cleanText || !user || !isFullAdmin || !selectedStudentUid || sending) return;
@@ -926,32 +946,63 @@ export const FloatingSupportChat: React.FC = () => {
     setSending(true);
     setDraft('');
     const prevUnreadStudent = selectedAdminChat?.unreadForStudent || 0;
+    const directInfo =
+      pendingDirectTarget?.uid === selectedStudentUid ? pendingDirectTarget : null;
 
     try {
-      await appendMessage(selectedStudentUid, 'admin', adminNameClean, cleanText, {
-        senderUid: user.uid,
-        senderPhotoURL: adminPhotoClean,
-      });
-      await updateDoc(doc(db, 'supportChats', selectedStudentUid), {
-        status: 'admin_active',
-        lastMessageText: cleanText.slice(0, 300),
-        lastMessageSender: 'admin',
-        lastMessageAt: serverTimestamp(),
-        unreadForAdmin: 0,
-        unreadForStudent: Math.min(10000, prevUnreadStudent + 1),
-        adminLastReadAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (!selectedAdminChat) {
+        const cleanTargetName = (directInfo?.name || 'مستخدم').trim().slice(0, 100) || 'مستخدم';
+        const cleanTargetEmail = (directInfo?.email || '').trim().slice(0, 160);
+        const cleanTargetPhoto = (directInfo?.photoURL || '').trim().slice(0, 500);
+        const safeGradeId = isSupportedGrade(directInfo?.gradeId ?? 0) ? directInfo!.gradeId! : 4;
+        await setDoc(doc(db, 'supportChats', selectedStudentUid), {
+          studentUid: selectedStudentUid,
+          studentName: cleanTargetName,
+          studentEmail: cleanTargetEmail,
+          ...(cleanTargetPhoto ? {studentPhotoURL: cleanTargetPhoto} : {}),
+          gradeId: safeGradeId,
+          status: 'admin_active',
+          lastMessageText: cleanText.slice(0, 300),
+          lastMessageSender: 'admin',
+          lastMessageAt: serverTimestamp(),
+          unreadForAdmin: 0,
+          unreadForStudent: 1,
+          adminLastReadAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await appendMessage(selectedStudentUid, 'admin', adminNameClean, cleanText, {
+          senderUid: user.uid,
+          senderPhotoURL: adminPhotoClean,
+        });
+        setPendingDirectTarget((prev) => (prev?.uid === selectedStudentUid ? null : prev));
+      } else {
+        await appendMessage(selectedStudentUid, 'admin', adminNameClean, cleanText, {
+          senderUid: user.uid,
+          senderPhotoURL: adminPhotoClean,
+        });
+        await updateDoc(doc(db, 'supportChats', selectedStudentUid), {
+          status: 'admin_active',
+          lastMessageText: cleanText.slice(0, 300),
+          lastMessageSender: 'admin',
+          lastMessageAt: serverTimestamp(),
+          unreadForAdmin: 0,
+          unreadForStudent: Math.min(10000, prevUnreadStudent + 1),
+          adminLastReadAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
       triggerPushToStudents({
         target: 'student',
         targetUid: selectedStudentUid,
-        title: `رد جديد من ${adminNameClean}`,
+        title: `رسالة جديدة من ${adminNameClean}`,
         body: cleanText.slice(0, 140),
         tag: `student-admin-reply-${Date.now()}`,
         url: '/',
       });
     } catch {
-      showToast('تعذر إرسال الرد. تأكد من صلاحيات الإدارة.', 'error');
+      setDraft(cleanText);
+      showToast('تعذر إرسال الرسالة. تأكد من صلاحيات الإدارة.', 'error');
     } finally {
       setSending(false);
     }
@@ -960,7 +1011,8 @@ export const FloatingSupportChat: React.FC = () => {
     user,
     isFullAdmin,
     selectedStudentUid,
-    selectedAdminChat?.unreadForStudent,
+    selectedAdminChat,
+    pendingDirectTarget,
     sending,
     adminNameClean,
     adminPhotoClean,
@@ -1383,7 +1435,10 @@ export const FloatingSupportChat: React.FC = () => {
                         <button
                           key={chat.studentUid}
                           type="button"
-                          onClick={() => setSelectedStudentUid(chat.studentUid)}
+                          onClick={() => {
+                            setSelectedStudentUid(chat.studentUid);
+                            setPendingDirectTarget(null);
+                          }}
                           className={`w-full px-3 py-2.5 text-right transition ${
                             active
                               ? 'bg-blue-50/90 dark:bg-blue-950/40'
@@ -1472,83 +1527,106 @@ export const FloatingSupportChat: React.FC = () => {
                   selectedStudentUid ? 'flex' : 'hidden sm:flex'
                 }`}
               >
-                {!selectedAdminChat ? (
+                {!selectedAdminChat && !(selectedStudentUid && pendingDirectTarget?.uid === selectedStudentUid) ? (
                   <div className="flex h-full flex-col items-center justify-center px-6 text-center text-slate-500 dark:text-slate-400">
                     <MessageCircle className="mb-3 h-10 w-10 opacity-30" />
                     <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
                       اختر محادثة من القائمة لعرضها
                     </p>
                     <p className="mt-1 text-xs">
-                      ستظهر لك كل الرسائل السابقة كاملة بما في ذلك المحادثة بين الطالب والمساعد الذكي قبل ردك.
+                      ستظهر لك كل الرسائل السابقة كاملة بما في ذلك المحادثة بين المستخدم والمساعد الذكي قبل ردك.
                     </p>
                   </div>
-                ) : (
+                ) : (() => {
+                  const targetUid = selectedAdminChat?.studentUid || selectedStudentUid || '';
+                  const targetName =
+                    selectedAdminChat?.studentName || pendingDirectTarget?.name || 'مستخدم';
+                  const targetPhoto =
+                    selectedAdminChat?.studentPhotoURL ||
+                    pendingDirectTarget?.photoURL ||
+                    presenceMap[targetUid]?.photoURL;
+                  const targetGradeId = selectedAdminChat?.gradeId ?? pendingDirectTarget?.gradeId;
+                  const targetRoleLabel = pendingDirectTarget?.roleLabel;
+                  const stuPresence = presenceMap[targetUid];
+                  const stuOnline = isUserOnlineNow(
+                    stuPresence?.isOnline,
+                    stuPresence?.lastSeenAt,
+                    nowTick,
+                  );
+
+                  return (
                   <>
                     {/* Thread sub-header */}
                     <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
                       <div className="flex min-w-0 items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setSelectedStudentUid(null)}
+                          onClick={() => {
+                            setSelectedStudentUid(null);
+                            setPendingDirectTarget(null);
+                          }}
                           className="rounded-md p-1 text-slate-600 hover:bg-slate-100 sm:hidden dark:text-slate-300 dark:hover:bg-slate-800"
                           aria-label="العودة للقائمة"
                         >
                           <ArrowRight className="h-4 w-4" />
                         </button>
                         <UserAvatar
-                          name={selectedAdminChat.studentName}
-                          photoURL={selectedAdminChat.studentPhotoURL || presenceMap[selectedAdminChat.studentUid]?.photoURL}
+                          name={targetName}
+                          photoURL={targetPhoto}
                           size="sm"
                         />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
-                              {selectedAdminChat.studentName}
+                              {targetName}
                             </p>
-                            <span
-                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${statusMeta(selectedAdminChat.status).className}`}
-                            >
-                              {statusMeta(selectedAdminChat.status).label}
-                            </span>
+                            {selectedAdminChat ? (
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${statusMeta(selectedAdminChat.status).className}`}
+                              >
+                                {statusMeta(selectedAdminChat.status).label}
+                              </span>
+                            ) : (
+                              <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-[#0B57D0] dark:bg-blue-950/60 dark:text-blue-300">
+                                محادثة جديدة
+                              </span>
+                            )}
                           </div>
                           <p className="truncate text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                            {(() => {
-                              const stuPresence = presenceMap[selectedAdminChat.studentUid];
-                              const stuOnline = isUserOnlineNow(
-                                stuPresence?.isOnline,
-                                stuPresence?.lastSeenAt,
-                                nowTick,
-                              );
-                              return (
-                                <>
-                                  <span
-                                    className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                                      stuOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
-                                    }`}
-                                  />
-                                  <span
-                                    className={
-                                      stuOnline
-                                        ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                                        : 'text-slate-500 dark:text-slate-400'
-                                    }
-                                  >
-                                    {stuOnline
-                                      ? 'متصل الآن'
-                                      : stuPresence?.lastSeenAt
-                                        ? formatLastSeenArabic(stuPresence.lastSeenAt, nowTick)
-                                        : 'غير متصل'}
-                                  </span>
-                                  <span>•</span>
-                                  <span>{getGradeShort(selectedAdminChat.gradeId)}</span>
-                                </>
-                              );
-                            })()}
+                            <span
+                              className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                                stuOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                              }`}
+                            />
+                            <span
+                              className={
+                                stuOnline
+                                  ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }
+                            >
+                              {stuOnline
+                                ? 'متصل الآن'
+                                : stuPresence?.lastSeenAt
+                                  ? formatLastSeenArabic(stuPresence.lastSeenAt, nowTick)
+                                  : 'غير متصل'}
+                            </span>
+                            {targetRoleLabel ? (
+                              <>
+                                <span>•</span>
+                                <span>{targetRoleLabel}</span>
+                              </>
+                            ) : targetGradeId && isSupportedGrade(targetGradeId) ? (
+                              <>
+                                <span>•</span>
+                                <span>{getGradeShort(targetGradeId)}</span>
+                              </>
+                            ) : null}
                           </p>
                         </div>
                       </div>
 
-                      {isFullAdmin && selectedAdminChat.status !== 'resolved' && (
+                      {isFullAdmin && selectedAdminChat && selectedAdminChat.status !== 'resolved' && (
                         <button
                           type="button"
                           onClick={() => void handleAdminResolve()}
@@ -1568,8 +1646,18 @@ export const FloatingSupportChat: React.FC = () => {
                     {/* Messages */}
                     <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
                       {adminMessages.length === 0 ? (
-                        <div className="flex h-full items-center justify-center text-xs text-slate-400">
-                          لا توجد رسائل بعد في هذه المحادثة.
+                        <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-xs text-slate-400 px-4">
+                          <MessageCircle className="h-7 w-7 opacity-40 mb-1" />
+                          <span className="font-semibold text-slate-600 dark:text-slate-300">
+                            {selectedAdminChat
+                              ? 'لا توجد رسائل بعد في هذه المحادثة.'
+                              : `ابدأ مراسلة مباشرة مع ${targetName}`}
+                          </span>
+                          {!selectedAdminChat && (
+                            <span className="text-[11px]">
+                              اكتب رسالتك بالأسفل وستصل فورًا مع إشعار للمستخدم.
+                            </span>
+                          )}
                         </div>
                       ) : (
                         adminMessages.map((m, idx) => renderMessageBubble(m, idx, 'admin'))
@@ -1667,7 +1755,7 @@ export const FloatingSupportChat: React.FC = () => {
                             value={draft}
                             onChange={(e) => setDraft(e.target.value)}
                             onKeyDown={handleKeyDown}
-                            placeholder="اكتب رد الإدارة للطالب..."
+                            placeholder="اكتب رسالتك هنا..."
                             className="max-h-24 min-h-[38px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
                           />
                           <button
@@ -1691,7 +1779,8 @@ export const FloatingSupportChat: React.FC = () => {
                       </div>
                     )}
                   </>
-                )}
+                  );
+                })()}
               </section>
             </div>
           ) : (

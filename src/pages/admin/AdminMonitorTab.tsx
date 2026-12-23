@@ -23,6 +23,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
+import {AdminMessageButton} from '../../components/AdminMessageButton';
 import {db, makeSafeId} from '../../lib/firebase';
 import {
   getGradeName,
@@ -624,7 +625,19 @@ export const AdminMonitorTab: React.FC<Props> = ({
                 return (
                   <tr key={row.uid} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-900 dark:text-white">{row.displayName}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-slate-900 dark:text-white">{row.displayName}</span>
+                        {isFullAdmin && (
+                          <AdminMessageButton
+                            target={{
+                              uid: row.uid,
+                              name: row.displayName,
+                              gradeId: selectedExam?.gradeId,
+                              roleLabel: 'طالب',
+                            }}
+                          />
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-500">
                         {row.school || '—'}
                         {row.phone ? ` · ${row.phone}` : ''}

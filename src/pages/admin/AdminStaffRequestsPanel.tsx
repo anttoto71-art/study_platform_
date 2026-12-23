@@ -20,6 +20,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {db} from '../../lib/firebase';
+import {AdminMessageButton} from '../../components/AdminMessageButton';
 import {
   getGradeShort,
   type StaffRequest,
@@ -449,6 +450,17 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                         <span className="font-extrabold text-sm text-slate-900 dark:text-white">
                           {isTeacherReq ? req.displayName : req.libraryName || req.displayName}
                         </span>
+                        {isFullAdmin && (
+                          <AdminMessageButton
+                            target={{
+                              uid: req.uid,
+                              name: isTeacherReq ? req.displayName : req.libraryName || req.displayName,
+                              email: req.email,
+                              photoURL: req.photoURL,
+                              roleLabel: isTeacherReq ? 'طلب معلم' : 'طلب مكتبة',
+                            }}
+                          />
+                        )}
                         <span
                           className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold ${
                             isTeacherReq

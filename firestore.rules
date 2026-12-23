@@ -1413,7 +1413,10 @@ service cloud.firestore {
     match /supportChats/{studentId} {
       allow get: if isSignedIn() && isValidId(studentId) && (isOwner(studentId) || isViewerOrAdmin());
       allow list: if isViewerOrAdmin();
-      allow create: if isVerifiedUser() && !isViewerOrAdmin() && isValidId(studentId) && isOwner(studentId) && isValidSupportChat(incoming()) && incoming().studentUid == studentId && incoming().status in ['ai', 'waiting_admin'] && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && isValidId(studentId) && isValidSupportChat(incoming()) && incoming().studentUid == studentId && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+        (!isViewerOrAdmin() && isOwner(studentId) && incoming().status in ['ai', 'waiting_admin']) ||
+        (isFullAdmin() && incoming().status == 'admin_active')
+      );
       allow update: if isVerifiedUser() && isValidId(studentId) && isValidSupportChat(incoming()) && incoming().studentUid == existing().studentUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
         (isFullAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'adminLastReadAt', 'updatedAt'])) ||
         (isOwner(studentId) && !isViewerOrAdmin() && (incoming().status == existing().status || incoming().status in ['ai', 'waiting_admin']) && incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentEmail', 'studentPhotoURL', 'gradeId', 'status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'studentLastReadAt', 'updatedAt']))

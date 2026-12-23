@@ -25,10 +25,12 @@ import {
 } from '../../types';
 import {downloadCsv, formatArabicDate} from '../../utils/arabic';
 import {triggerPushToStudents} from '../../utils/browserNotifications';
+import {AdminMessageButton} from '../../components/AdminMessageButton';
 
 interface Props {
   attempts: ExamAttempt[];
   isFullAdmin: boolean;
+  showAdminChat?: boolean;
   adminUid: string;
   onRefresh: () => Promise<void>;
   onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
@@ -85,6 +87,7 @@ async function syncLeaderboardForStudent(uid: string, fallbackName: string, fall
 export const AdminResultsTab: React.FC<Props> = ({
   attempts,
   isFullAdmin,
+  showAdminChat = false,
   adminUid,
   onRefresh,
   onAudit,
@@ -432,7 +435,19 @@ export const AdminResultsTab: React.FC<Props> = ({
                 return (
                   <tr key={a.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-900 dark:text-white">{a.studentName}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-slate-900 dark:text-white">{a.studentName}</span>
+                        {showAdminChat && (
+                          <AdminMessageButton
+                            target={{
+                              uid: a.uid,
+                              name: a.studentName,
+                              gradeId: a.gradeId,
+                              roleLabel: 'طالب',
+                            }}
+                          />
+                        )}
+                      </div>
                       <div className="text-xs text-slate-500">{getGradeName(a.gradeId)}</div>
                     </td>
                     <td className="py-3 px-4 text-slate-800 dark:text-slate-200">
@@ -509,8 +524,20 @@ export const AdminResultsTab: React.FC<Props> = ({
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">{selected.examTitle}</h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  الطالب: {selected.studentName} · {getGradeName(selected.gradeId)} · المدة: {Math.max(1, Math.round(selected.durationSeconds / 60))} د
+                <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-1.5">
+                  <span>
+                    الطالب: {selected.studentName} · {getGradeName(selected.gradeId)} · المدة: {Math.max(1, Math.round(selected.durationSeconds / 60))} د
+                  </span>
+                  {showAdminChat && (
+                    <AdminMessageButton
+                      target={{
+                        uid: selected.uid,
+                        name: selected.studentName,
+                        gradeId: selected.gradeId,
+                        roleLabel: 'طالب',
+                      }}
+                    />
+                  )}
                 </p>
               </div>
               <button onClick={() => setSelected(null)} className="p-1.5 text-slate-500 cursor-pointer" aria-label="إغلاق">

@@ -41,6 +41,7 @@ import {
 import {formatArabicDate, getTimestampMs, normalizeArabicSearch} from '../../utils/arabic';
 import {formatLastSeenArabic, isUserOnlineNow} from '../../utils/browserNotifications';
 import {UserAvatar} from '../../components/UserAvatar';
+import {AdminMessageButton} from '../../components/AdminMessageButton';
 
 type ViewFilter = 'all' | 'teachers' | 'libraries';
 type TeacherActivityTab = 'library' | 'exams' | 'live';
@@ -573,6 +574,19 @@ export const AdminTeachersLibrariesTab: React.FC<AdminTeachersLibrariesTabProps>
                           </Link>
                           {isFullAdmin && (
                             <>
+                              {!isSelf && (
+                                <AdminMessageButton
+                                  target={{
+                                    uid: member.uid,
+                                    name: member.displayName || member.email,
+                                    email: member.email,
+                                    photoURL: member.photoURL,
+                                    roleLabel: 'معلم',
+                                  }}
+                                  label="مراسلة"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-900/60 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                                />
+                              )}
                               <button
                                 type="button"
                                 onClick={() => onEditStaff(member)}
@@ -947,6 +961,19 @@ export const AdminTeachersLibrariesTab: React.FC<AdminTeachersLibrariesTabProps>
                           </Link>
                           {isFullAdmin && (
                             <>
+                              {entry.member && entry.member.uid !== currentUserUid && (
+                                <AdminMessageButton
+                                  target={{
+                                    uid: entry.member.uid,
+                                    name: entry.name,
+                                    email: entry.member.email,
+                                    photoURL: entry.member.photoURL,
+                                    roleLabel: 'مكتبة',
+                                  }}
+                                  label="مراسلة"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-900/60 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                                />
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openEditLibraryProfile(entry.uid, entry.name, entry.profile)}

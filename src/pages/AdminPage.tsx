@@ -121,6 +121,7 @@ import {AdminStaffRequestsPanel} from './admin/AdminStaffRequestsPanel';
 import {AdminTeachersLibrariesTab} from './admin/AdminTeachersLibrariesTab';
 import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
+import {AdminMessageButton} from '../components/AdminMessageButton';
 
 const STARTER_NOTIF_TEMPLATES: Array<{id: string; label: string; title: string; body: string; link: string}> = [
   {
@@ -960,6 +961,17 @@ export const AdminPage: React.FC = () => {
         });
       }
 
+      // Keep classmates directory entry synced
+      const cmRef = doc(db, 'classmates', editingStudent.uid);
+      const cmSnap = await getDoc(cmRef);
+      if (cmSnap.exists()) {
+        await updateDoc(cmRef, {
+          displayName: cleanName,
+          gradeId: editStuGrade,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       await recordAudit(
         'update_student',
         'student',
@@ -981,6 +993,7 @@ export const AdminPage: React.FC = () => {
     try {
       await deleteDoc(doc(db, 'students', stu.uid));
       await deleteDoc(doc(db, 'leaderboardEntries', stu.uid)).catch(() => {});
+      await deleteDoc(doc(db, 'classmates', stu.uid)).catch(() => {});
       setConfirmDeleteStudentId(null);
       await recordAudit('delete_student', 'student', stu.uid, `حذف الطالب ${stu.displayName}`);
       showToast('تم حذف الطالب بنجاح', 'info');
@@ -1839,6 +1852,17 @@ export const AdminPage: React.FC = () => {
                                   <span className="text-[11px] text-slate-500 tabular-nums">
                                     {filesCount} ملف · {examsCount} امتحان
                                   </span>
+                                  {isFullAdmin && m.uid !== user.uid && (
+                                    <AdminMessageButton
+                                      target={{
+                                        uid: m.uid,
+                                        name: m.displayName || m.email,
+                                        email: m.email,
+                                        photoURL: m.photoURL,
+                                        roleLabel: 'معلم',
+                                      }}
+                                    />
+                                  )}
                                   <span
                                     className={`h-2 w-2 rounded-full ${
                                       m.isActive !== false ? 'bg-emerald-500' : 'bg-red-500'
@@ -1894,6 +1918,17 @@ export const AdminPage: React.FC = () => {
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <span className="text-[11px] text-slate-500 tabular-nums">{ordersCount} طلب</span>
+                                  {isFullAdmin && libMember && libMember.uid !== user.uid && (
+                                    <AdminMessageButton
+                                      target={{
+                                        uid: libMember.uid,
+                                        name: libName,
+                                        email: libMember.email,
+                                        photoURL: libMember.photoURL,
+                                        roleLabel: 'مكتبة',
+                                      }}
+                                    />
+                                  )}
                                   <span
                                     className={`h-2 w-2 rounded-full ${enabled ? 'bg-emerald-500' : 'bg-amber-500'}`}
                                     title={enabled ? 'متاح للطباعة' : 'متوقف مؤقتًا'}
@@ -2038,13 +2073,24 @@ export const AdminPage: React.FC = () => {
                             return (
                               <tr key={d.deviceId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                                 <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                                  <span className="inline-flex items-center gap-2">
-                                    <UserAvatar name={d.displayName} photoURL={presenceMap[d.uid]?.photoURL} size="xs" />
-                                    <span>{d.displayName}</span>
-                                    {d.gradeId ? (
-                                      <span className="text-[10px] font-normal text-slate-500">({getGradeShort(d.gradeId)})</span>
-                                    ) : null}
-                                  </span>
+                                    <span className="inline-flex items-center gap-2">
+                                      <UserAvatar name={d.displayName} photoURL={presenceMap[d.uid]?.photoURL} size="xs" />
+                                      <span>{d.displayName}</span>
+                                      {d.gradeId ? (
+                                        <span className="text-[10px] font-normal text-slate-500">({getGradeShort(d.gradeId)})</span>
+                                      ) : null}
+                                      {isFullAdmin && d.uid !== user.uid && (
+                                        <AdminMessageButton
+                                          target={{
+                                            uid: d.uid,
+                                            name: d.displayName,
+                                            photoURL: presenceMap[d.uid]?.photoURL,
+                                            gradeId: d.gradeId,
+                                            roleLabel: ADMIN_ROLE_LABELS[d.role as AdminRole] || (d.role === 'student' ? 'طالب' : undefined),
+                                          }}
+                                        />
+                                      )}
+                                    </span>
                                 </td>
                                 <td className="py-2 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">{platLabel}</td>
                                 <td className="py-2 px-3 whitespace-nowrap">
@@ -2100,15 +2146,29 @@ export const AdminPage: React.FC = () => {
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
                     {onlineStudents.slice(0, 8).map((s) => (
-                      <div key={s.uid} className="py-2.5 flex items-center justify-between text-xs">
-                        <span className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                      <div key={s.uid} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <span className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white min-w-0">
                           <span className="relative shrink-0">
                             <UserAvatar name={s.displayName} photoURL={s.photoURL || presenceMap[s.uid]?.photoURL} size="sm" />
                             <span className="absolute -bottom-0.5 -left-0.5 h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 bg-emerald-500" />
                           </span>
-                          {s.displayName}
+                          <span className="truncate">{s.displayName}</span>
                         </span>
-                        <span className="text-slate-500">{getGradeName(s.gradeId)}</span>
+                        <span className="flex items-center gap-2 shrink-0">
+                          <span className="text-slate-500">{getGradeName(s.gradeId)}</span>
+                          {isFullAdmin && (
+                            <AdminMessageButton
+                              target={{
+                                uid: s.uid,
+                                name: s.displayName,
+                                email: s.email,
+                                photoURL: s.photoURL || presenceMap[s.uid]?.photoURL,
+                                gradeId: s.gradeId,
+                                roleLabel: 'طالب',
+                              }}
+                            />
+                          )}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -2127,7 +2187,20 @@ export const AdminPage: React.FC = () => {
                           <div className="font-semibold text-slate-900 dark:text-white truncate">{a.studentName}</div>
                           <div className="text-slate-500 truncate">{a.examTitle}</div>
                         </div>
-                        <span className="font-mono tabular-nums font-bold text-[#0B57D0] shrink-0">{Math.round(a.percentage)}%</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isFullAdmin && (
+                            <AdminMessageButton
+                              target={{
+                                uid: a.uid,
+                                name: a.studentName,
+                                gradeId: a.gradeId,
+                                photoURL: presenceMap[a.uid]?.photoURL,
+                                roleLabel: 'طالب',
+                              }}
+                            />
+                          )}
+                          <span className="font-mono tabular-nums font-bold text-[#0B57D0]">{Math.round(a.percentage)}%</span>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -2172,7 +2245,122 @@ export const AdminPage: React.FC = () => {
               </button>
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            {/* Mobile Student Cards — Edit, Message, Notify & Delete immediately visible */}
+            <div className="md:hidden space-y-3">
+              {filteredStudents.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-8 text-center text-sm text-slate-500">
+                  لا يوجد طلاب مطابقون للبحث.
+                </div>
+              ) : (
+                filteredStudents.map((s) => {
+                  const stuAttCount = attempts.filter((a) => a.uid === s.uid).length;
+                  const confirming = confirmDeleteStudentId === s.uid;
+                  const p = presenceMap[s.uid];
+                  const online = isUserOnlineNow(p?.isOnline, p?.lastSeenAt, nowTick);
+                  const last = p?.lastSeenAt || s.lastSeenAt;
+                  return (
+                    <div
+                      key={s.uid}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <UserAvatar name={s.displayName} photoURL={s.photoURL || p?.photoURL} size="sm" />
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 dark:text-white truncate">{s.displayName}</div>
+                            <div className="text-[11px] text-slate-500 truncate">{s.email}</div>
+                          </div>
+                        </div>
+                        {online ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 shrink-0">
+                            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                            متصل
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {last ? formatLastSeenArabic(last, nowTick) : '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                        <span>{getGradeName(s.gradeId)}</span>
+                        {s.phone && <span className="font-mono" dir="ltr">{s.phone}</span>}
+                        {s.school && <span>{s.school}</span>}
+                        <span className="tabular-nums">{stuAttCount} محاولة</span>
+                      </div>
+
+                      {isFullAdmin && (
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => openEditStudent(s)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            تعديل
+                          </button>
+                          <AdminMessageButton
+                            target={{
+                              uid: s.uid,
+                              name: s.displayName,
+                              email: s.email,
+                              photoURL: s.photoURL || p?.photoURL,
+                              gradeId: s.gradeId,
+                              roleLabel: 'طالب',
+                            }}
+                            label="مراسلة"
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-900/60 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifTargetMode('student');
+                              setNotifStudentUid(s.uid);
+                              setTab('notifications');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 dark:border-blue-900/60 px-2.5 py-1.5 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer"
+                          >
+                            <Bell className="w-3.5 h-3.5" />
+                            إشعار
+                          </button>
+                          {confirming ? (
+                            <span className="inline-flex items-center gap-1 mr-auto">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteStudent(s)}
+                                className="rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer"
+                              >
+                                تأكيد الحذف
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteStudentId(null)}
+                                className="rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1.5 text-xs cursor-pointer"
+                              >
+                                إلغاء
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteStudentId(s.uid)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 px-2.5 py-1.5 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer mr-auto"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              حذف
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop Student Table */}
+            <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
               <table className="w-full text-sm text-right">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
@@ -2234,14 +2422,25 @@ export const AdminPage: React.FC = () => {
                           {isFullAdmin && (
                             <td className="py-3 px-4 text-left whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
+                                <AdminMessageButton
+                                  target={{
+                                    uid: s.uid,
+                                    name: s.displayName,
+                                    email: s.email,
+                                    photoURL: s.photoURL || presenceMap[s.uid]?.photoURL,
+                                    gradeId: s.gradeId,
+                                    roleLabel: 'طالب',
+                                  }}
+                                />
                                 <button
                                   type="button"
                                   onClick={() => openEditStudent(s)}
-                                  className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                   title="تعديل بيانات الطالب"
                                   aria-label="تعديل بيانات الطالب"
                                 >
-                                  <Pencil className="w-3.5 h-3.5" />
+                                  <Pencil className="w-3 h-3" />
+                                  تعديل
                                 </button>
                                 <button
                                   type="button"
@@ -2277,11 +2476,12 @@ export const AdminPage: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteStudentId(s.uid)}
-                                    className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                    className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900/60 px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
                                     title="حذف الطالب"
                                     aria-label="حذف الطالب"
                                   >
-                                    <Trash2 className="w-4 h-4" />
+                                    <Trash2 className="w-3 h-3" />
+                                    حذف
                                   </button>
                                 )}
                               </div>
@@ -2301,6 +2501,7 @@ export const AdminPage: React.FC = () => {
           <AdminResultsTab
             attempts={attempts}
             isFullAdmin={isFullAdmin || isTeacher}
+            showAdminChat={isFullAdmin}
             adminUid={user.uid}
             onRefresh={loadAll}
             onAudit={recordAudit}
@@ -3173,7 +3374,20 @@ export const AdminPage: React.FC = () => {
                             <div className="text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">{rep.questionPrompt}</div>
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
-                            <div className="font-semibold text-slate-900 dark:text-white">{rep.studentName}</div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-slate-900 dark:text-white">{rep.studentName}</span>
+                              {isFullAdmin && (
+                                <AdminMessageButton
+                                  target={{
+                                    uid: rep.uid,
+                                    name: rep.studentName,
+                                    gradeId: rep.gradeId,
+                                    photoURL: presenceMap[rep.uid]?.photoURL,
+                                    roleLabel: 'طالب',
+                                  }}
+                                />
+                              )}
+                            </div>
                             <div className="text-slate-500">{getGradeShort(rep.gradeId)} · {formatArabicDate(rep.createdAt)}</div>
                           </td>
                           <td className="py-3 px-4 max-w-xs">
@@ -3283,7 +3497,20 @@ export const AdminPage: React.FC = () => {
                       return (
                         <tr key={r.id}>
                           <td className="py-3 px-4">
-                            <div className="font-semibold text-slate-900 dark:text-white">{r.studentName}</div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-slate-900 dark:text-white">{r.studentName}</span>
+                              {isFullAdmin && (
+                                <AdminMessageButton
+                                  target={{
+                                    uid: r.uid,
+                                    name: r.studentName,
+                                    gradeId: r.gradeId,
+                                    photoURL: presenceMap[r.uid]?.photoURL,
+                                    roleLabel: 'طالب',
+                                  }}
+                                />
+                              )}
+                            </div>
                             <div className="text-xs font-mono text-slate-500">{r.phone || '—'}</div>
                           </td>
                           <td className="py-3 px-4 text-xs whitespace-nowrap">{getGradeName(r.gradeId)}</td>
@@ -3753,6 +3980,15 @@ export const AdminPage: React.FC = () => {
                         )}
                         {isFullAdmin && !isSelf && (
                           <>
+                            <AdminMessageButton
+                              target={{
+                                uid: m.uid,
+                                name: m.displayName || m.email,
+                                email: m.email,
+                                photoURL: m.photoURL,
+                                roleLabel: ADMIN_ROLE_LABELS[m.role] || m.role,
+                              }}
+                            />
                             <button
                               type="button"
                               onClick={() => openEditStaff(m)}
