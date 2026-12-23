@@ -52,7 +52,6 @@ import {downloadCsv, formatArabicDate, formatCountdown} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {JitsiMeetRoom} from '../components/JitsiMeetRoom';
 import {LiveKitRoomView} from '../components/LiveKitRoomView';
-import {TeachersStrip} from '../components/TeachersStrip';
 
 interface ActiveLiveConnection {
   sessionId: string;
@@ -833,8 +832,6 @@ export const LiveClassesPage: React.FC = () => {
           )}
         </div>
       </div>
-
-      <TeachersStrip compact />
 
       {isKickedFromActive && (
         <div className="rounded-xl border border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/40 px-4 py-3 text-xs font-bold text-red-800 dark:text-red-300">

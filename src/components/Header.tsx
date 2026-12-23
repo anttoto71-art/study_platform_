@@ -14,6 +14,7 @@ interface NavLinkItem {
 const STUDENT_NAV_LINKS: NavLinkItem[] = [
   {to: '/', label: 'الرئيسية'},
   {to: '/library', label: 'المناهج والملازم'},
+  {to: '/teachers', label: 'المعلمون'},
   {to: '/print', label: 'المكتبات'},
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص'},
@@ -24,6 +25,7 @@ const STUDENT_NAV_LINKS: NavLinkItem[] = [
 const TEACHER_NAV_LINKS: NavLinkItem[] = [
   {to: '/', label: 'الرئيسية'},
   {to: '/library', label: 'المناهج والملازم'},
+  {to: '/teachers', label: 'المعلمون'},
   {to: '/print', label: 'المكتبات'},
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص'},
@@ -157,7 +159,7 @@ export const Header: React.FC = () => {
         </Link>
 
         {/* Zone 2: Role-tailored single-line navigation links */}
-        <nav className="hidden lg:flex items-center gap-4 xl:gap-6 text-sm font-semibold min-w-0">
+        <nav className="hidden lg:flex items-center gap-3.5 xl:gap-5 text-[13px] xl:text-sm font-semibold min-w-0">
           {navLinks.map((link) => (
             <Link
               key={link.to}

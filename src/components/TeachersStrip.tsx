@@ -100,17 +100,21 @@ export const TeachersStrip: React.FC<Props> = ({
           {visibleTeachers.map((t) => {
             const primarySub = t.allowedSubjects?.[0];
             return (
-              <div key={t.uid} className="flex items-center gap-2.5 min-w-0">
+              <Link
+                key={t.uid}
+                to={`/teachers/${encodeURIComponent(t.uid)}`}
+                className="flex items-center gap-2.5 min-w-0 hover:opacity-85 transition-opacity"
+              >
                 <UserAvatar name={t.displayName} photoURL={t.photoURL} size="sm" />
                 <div className="min-w-0 leading-tight">
-                  <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white truncate hover:text-[#0B57D0] dark:hover:text-blue-400">
                     {t.displayName}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                     {t.specialty || primarySub || 'معلم بالمنصة'}
                   </div>
                 </div>
-              </div>
+              </Link>
             );
           })}
         </div>
@@ -208,17 +212,20 @@ export const TeachersStrip: React.FC<Props> = ({
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4 hover:border-[#0B57D0]/60 transition-colors"
               >
                 <div className="space-y-3">
-                  <div className="flex items-start gap-3.5 min-w-0">
+                  <Link
+                    to={`/teachers/${encodeURIComponent(t.uid)}`}
+                    className="flex items-start gap-3.5 min-w-0 group/head"
+                  >
                     <UserAvatar name={t.displayName} photoURL={t.photoURL} size="lg" />
                     <div className="min-w-0 flex-1 space-y-0.5 pt-0.5">
-                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white group-hover/head:text-[#0B57D0] dark:group-hover/head:text-blue-400 transition-colors truncate">
                         {t.displayName}
                       </h3>
                       <p className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 leading-snug">
                         {t.specialty || 'معلم بالمنصة'}
                       </p>
                     </div>
-                  </div>
+                  </Link>
 
                   <dl className="space-y-1.5 text-xs border-t border-slate-100 dark:border-slate-800 pt-3">
                     {subjectsText && (
@@ -267,7 +274,13 @@ export const TeachersStrip: React.FC<Props> = ({
                       الحصص
                     </Link>
                   </div>
-                  <ArrowLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <Link
+                    to={`/teachers/${encodeURIComponent(t.uid)}`}
+                    aria-label={`عرض ملف ${t.displayName}`}
+                    className="text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400 transition-colors shrink-0"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                  </Link>
                 </div>
               </article>
             );

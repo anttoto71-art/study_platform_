@@ -32,7 +32,6 @@ import {useSEO} from '../utils/seo';
 import {getBookmarks, getRecentFile} from '../utils/storage';
 import {formatArabicDate} from '../utils/arabic';
 import {LibraryContactBar} from '../components/LibraryContactBar';
-import {TeachersStrip} from '../components/TeachersStrip';
 import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
 import {HomeHeroBanner} from '../components/HomeHeroBanner';
 
@@ -696,7 +695,6 @@ export const HomePage: React.FC = () => {
           </div>
         </section>
 
-        <TeachersStrip filterGradeId={studentGradeId} />
         <LibraryContactBar showPrintCta compact />
       </main>
     );
@@ -854,7 +852,6 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      <TeachersStrip />
       <LibraryContactBar showPrintCta />
     </main>
   );
