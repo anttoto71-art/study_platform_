@@ -1,5 +1,6 @@
-import React, {useMemo} from 'react';
-import {GraduationCap} from 'lucide-react';
+import React, {useMemo, useState} from 'react';
+import {Link} from 'react-router-dom';
+import {ArrowLeft} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
 import {getGradeShort} from '../types';
 import {UserAvatar} from './UserAvatar';
@@ -13,16 +14,33 @@ interface Props {
   compact?: boolean;
 }
 
+function formatTeacherGrades(grades?: number[]): string {
+  if (!grades || grades.length === 0) return 'جميع الصفوف الدراسية';
+  if (grades.length >= 6) return 'كل الصفوف (4 ابتدائي – 3 إعدادي)';
+  return [...grades]
+    .sort((a, b) => a - b)
+    .map((g) => getGradeShort(g))
+    .join(' · ');
+}
+
+function formatTeacherCount(count: number): string {
+  if (count === 1) return 'معلم واحد';
+  if (count === 2) return 'معلمان';
+  if (count >= 3 && count <= 10) return `${count} معلمين`;
+  return `${count} معلمًا`;
+}
+
 export const TeachersStrip: React.FC<Props> = ({
   title = 'المعلمون والتخصصات',
-  subtitle = 'تعرّف على معلمي المنصة وتخصص كل معلم.',
+  subtitle = 'اختر تخصصًا للتعرّف على المعلمين والوصول مباشرة لملازمهم وامتحاناتهم وحصصهم.',
   filterSubject = 'all',
   filterGradeId = null,
   compact = false,
 }) => {
-  const {publicStaff} = useApp();
+  const {publicStaff, setSelectedSubject} = useApp();
+  const [selectedTab, setSelectedTab] = useState<string>('all');
 
-  const teachers = useMemo(() => {
+  const baseTeachers = useMemo(() => {
     return publicStaff.filter((s) => {
       if (s.role !== 'teacher' || !s.isActive) return false;
       if (filterSubject && filterSubject !== 'all') {
@@ -39,67 +57,223 @@ export const TeachersStrip: React.FC<Props> = ({
     });
   }, [publicStaff, filterSubject, filterGradeId]);
 
-  if (teachers.length === 0) return null;
+  const availableSubjects = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const t of baseTeachers) {
+      for (const sub of t.allowedSubjects || []) {
+        const clean = sub.trim();
+        if (!clean) continue;
+        const already = Array.from(seen.values()).some((v) => matchesSubjectName(v, clean));
+        if (!already) seen.set(clean, clean);
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, 'ar'));
+  }, [baseTeachers]);
 
+  const activeFilter = !compact && selectedTab !== 'all' ? selectedTab : 'all';
+
+  const visibleTeachers = useMemo(() => {
+    if (activeFilter === 'all') return baseTeachers;
+    return baseTeachers.filter((t) => {
+      const subs = t.allowedSubjects || [];
+      return (
+        subs.some((sub) => matchesSubjectName(sub, activeFilter)) ||
+        matchesSubjectName(t.specialty || '', activeFilter)
+      );
+    });
+  }, [baseTeachers, activeFilter]);
+
+  if (baseTeachers.length === 0) return null;
+
+  // Compact horizontal directory for ExamsPage / LiveClassesPage
+  if (compact) {
+    return (
+      <section className="space-y-3 border-y border-slate-200 dark:border-slate-800 py-4">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">{title}</h2>
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {formatTeacherCount(visibleTeachers.length)}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          {visibleTeachers.map((t) => {
+            const primarySub = t.allowedSubjects?.[0];
+            return (
+              <div key={t.uid} className="flex items-center gap-2.5 min-w-0">
+                <UserAvatar name={t.displayName} photoURL={t.photoURL} size="sm" />
+                <div className="min-w-0 leading-tight">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                    {t.displayName}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {t.specialty || primarySub || 'معلم بالمنصة'}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
+
+  // Full structured directory for HomePage
   return (
-    <section className={compact ? 'space-y-2.5' : 'space-y-4'}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <GraduationCap className="w-5 h-5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
-          <div>
-            <h2 className={`${compact ? 'text-sm' : 'text-lg'} font-extrabold text-slate-900 dark:text-white`}>
+    <section aria-label={title} className="space-y-6">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="space-y-1">
+          <div className="flex items-baseline gap-3">
+            <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
               {title}
             </h2>
-            {!compact && subtitle && (
-              <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
-            )}
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+              {formatTeacherCount(visibleTeachers.length)}
+            </span>
           </div>
+          {subtitle && (
+            <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">{subtitle}</p>
+          )}
         </div>
-        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-          {teachers.length} {teachers.length === 1 ? 'معلم' : 'معلمين'}
-        </span>
+
+        {availableSubjects.length >= 2 && (
+          <div
+            role="tablist"
+            aria-label="تصفية المعلمين حسب المادة"
+            className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 w-fit max-w-full"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selectedTab === 'all'}
+              onClick={() => setSelectedTab('all')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedTab === 'all'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              الكل
+            </button>
+            {availableSubjects.map((sub) => {
+              const active = selectedTab !== 'all' && matchesSubjectName(sub, selectedTab);
+              return (
+                <button
+                  key={sub}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSelectedTab(sub)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {sub}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      <div
-        className={`grid gap-3 ${
-          compact
-            ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-            : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
-        }`}
-      >
-        {teachers.map((t) => (
-          <div
-            key={t.uid}
-            className="flex items-start gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5"
+      {visibleTeachers.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-2">
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            لا يوجد معلمون مسجّلون في مادة «{activeFilter}» حاليًا.
+          </p>
+          <button
+            type="button"
+            onClick={() => setSelectedTab('all')}
+            className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline cursor-pointer"
           >
-            <UserAvatar name={t.displayName} photoURL={t.photoURL} size="md" />
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="font-bold text-sm text-slate-900 dark:text-white truncate">{t.displayName}</div>
-              <div className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 leading-snug">
-                {t.specialty || 'معلم بالمنصة'}
-              </div>
-              {!compact &&
-                ((t.allowedSubjects && t.allowedSubjects.length > 0) ||
-                  (t.allowedGrades && t.allowedGrades.length > 0)) && (
-                  <p className="pt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed truncate">
-                    {[
-                      t.allowedSubjects && t.allowedSubjects.length > 0
-                        ? t.allowedSubjects.slice(0, 3).join('، ')
-                        : '',
-                      t.allowedGrades && t.allowedGrades.length > 0 && t.allowedGrades.length < 6
-                        ? t.allowedGrades.map((g) => getGradeShort(g)).join(' · ')
-                        : t.allowedGrades && t.allowedGrades.length >= 6
-                          ? 'كل الصفوف'
-                          : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                )}
-            </div>
-          </div>
-        ))}
-      </div>
+            عرض جميع المعلمين
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {visibleTeachers.map((t) => {
+            const subjectsText =
+              t.allowedSubjects && t.allowedSubjects.length > 0
+                ? t.allowedSubjects.join('، ')
+                : '';
+            const gradesText = formatTeacherGrades(t.allowedGrades);
+            const primarySubject = t.allowedSubjects?.[0];
+            const subjectQuery = primarySubject ? `?subject=${encodeURIComponent(primarySubject)}` : '';
+
+            return (
+              <article
+                key={t.uid}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4 hover:border-[#0B57D0]/60 transition-colors"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <UserAvatar name={t.displayName} photoURL={t.photoURL} size="lg" />
+                    <div className="min-w-0 flex-1 space-y-0.5 pt-0.5">
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                        {t.displayName}
+                      </h3>
+                      <p className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 leading-snug">
+                        {t.specialty || 'معلم بالمنصة'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <dl className="space-y-1.5 text-xs border-t border-slate-100 dark:border-slate-800 pt-3">
+                    {subjectsText && (
+                      <div className="flex items-baseline justify-between gap-3">
+                        <dt className="text-slate-500 dark:text-slate-400 shrink-0">المواد</dt>
+                        <dd className="font-semibold text-slate-800 dark:text-slate-200 text-left truncate">
+                          {subjectsText}
+                        </dd>
+                      </div>
+                    )}
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="text-slate-500 dark:text-slate-400 shrink-0">الصفوف</dt>
+                      <dd className="font-medium text-slate-700 dark:text-slate-300 text-left">
+                        {gradesText}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-3 text-xs font-semibold">
+                  <div className="flex items-center gap-3">
+                    <Link
+                      to={`/library${subjectQuery}`}
+                      onClick={() => {
+                        if (primarySubject) setSelectedSubject(primarySubject);
+                      }}
+                      className="text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
+                    >
+                      الملازم
+                    </Link>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <Link
+                      to={`/exams${subjectQuery}`}
+                      onClick={() => {
+                        if (primarySubject) setSelectedSubject(primarySubject);
+                      }}
+                      className="text-slate-700 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 hover:underline whitespace-nowrap"
+                    >
+                      الامتحانات
+                    </Link>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <Link
+                      to="/live"
+                      className="text-slate-700 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 hover:underline whitespace-nowrap"
+                    >
+                      الحصص
+                    </Link>
+                  </div>
+                  <ArrowLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 };
