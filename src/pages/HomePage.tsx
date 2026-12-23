@@ -35,6 +35,7 @@ import {formatArabicDate} from '../utils/arabic';
 import {LibraryContactBar} from '../components/LibraryContactBar';
 import {TeachersStrip} from '../components/TeachersStrip';
 import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
+import {RoleShowcase} from '../components/RoleShowcase';
 
 export const HomePage: React.FC = () => {
   const {
@@ -314,6 +315,7 @@ export const HomePage: React.FC = () => {
   if (authReady && isTeacher) {
     return (
       <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-10">
+        <RoleShowcase />
         <TeacherWorkspaceHome
           displayName={adminDisplayName || adminMember?.displayName || user?.displayName || 'المعلم'}
           adminMember={adminMember}
@@ -338,6 +340,7 @@ export const HomePage: React.FC = () => {
 
     return (
       <main className="mx-auto max-w-7xl px-4 sm:px-6 py-7 sm:py-10 space-y-10">
+        <RoleShowcase />
         {/* Clean Greeting Header */}
         <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
           <div className="space-y-1.5 min-w-0">
@@ -712,6 +715,7 @@ export const HomePage: React.FC = () => {
   // ---------------------------------------------------------------------------
   return (
     <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-12 space-y-12">
+      <RoleShowcase />
       {/* 2-Column Editorial Hero Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
         <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
