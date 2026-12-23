@@ -660,7 +660,7 @@ export const ProfilePage: React.FC = () => {
             الملفات المحفوظة محليًا ({bookmarks.length})
           </h2>
           <Link to="/library" className="text-xs font-semibold text-[#0B57D0] hover:underline">
-            فتح المكتبة
+            فتح المناهج والملازم
           </Link>
         </div>
         {bookmarks.length === 0 ? (

@@ -34,10 +34,12 @@ const TEACHER_NAV_LINKS: NavLinkItem[] = [
 ];
 
 const ADMIN_NAV_LINKS: NavLinkItem[] = [
+  {to: '/', label: 'الرئيسية', emoji: '🏠'},
   {to: '/library', label: 'المناهج والملازم', emoji: '📚'},
+  {to: '/teachers', label: 'المعلمون', emoji: '👨‍🏫'},
   {to: '/exams', label: 'الامتحانات', emoji: '📝'},
   {to: '/live', label: 'الحصص المباشرة', emoji: '🎥'},
-  {to: '/print', label: 'الطباعة والمنتجات', emoji: '🖨️'},
+  {to: '/print', label: 'المكتبات', emoji: '🏪'},
   {to: '/services', label: 'خدماتنا', emoji: '✨'},
 ];
 

@@ -122,6 +122,7 @@ import {AdminTeachersLibrariesTab} from './admin/AdminTeachersLibrariesTab';
 import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 import {AdminMessageButton} from '../components/AdminMessageButton';
+import {SuggestionsPanel, type SuggestionItem} from '../components/SuggestionsPanel';
 
 const STARTER_NOTIF_TEMPLATES: Array<{id: string; label: string; title: string; body: string; link: string}> = [
   {
@@ -1778,6 +1779,101 @@ export const AdminPage: React.FC = () => {
                 </div>
               ))}
             </div>
+
+            {/* Actionable Admin Suggestions */}
+            {(() => {
+              const adminSuggestions: SuggestionItem[] = [];
+              if (pendingStaffReqCount > 0) {
+                adminSuggestions.push({
+                  id: 'staff-reqs',
+                  title: `راجع ${pendingStaffReqCount} طلب انضمام معلّق`,
+                  description: 'معلمون أو مكتبات بانتظار موافقة الإدارة لتفعيل حساباتهم.',
+                  ctaLabel: 'مراجعة الطلبات',
+                  onClick: () => setTab('admins'),
+                  tone: 'amber',
+                });
+              }
+              if (pendingAttempts.length > 0) {
+                adminSuggestions.push({
+                  id: 'pending-attempts',
+                  title: `توجد ${pendingAttempts.length} محاولة بانتظار التصحيح`,
+                  description: 'راجع إجابات الأسئلة المقالية لاعتماد درجات الطلاب.',
+                  ctaLabel: 'فتح النتائج',
+                  onClick: () => setTab('results'),
+                  tone: 'amber',
+                });
+              }
+              if (openAlerts.length > 0) {
+                adminSuggestions.push({
+                  id: 'open-alerts',
+                  title: `أغلق ${openAlerts.length} تنبيه نظام مفتوح`,
+                  description: 'متابعة التنبيهات وسجل التدقيق تحافظ على استقرار المنصة.',
+                  ctaLabel: 'عرض التنبيهات',
+                  onClick: () => setTab('alerts'),
+                  tone: 'amber',
+                });
+              }
+              const supportTotal = (isAdmin ? pendingSupport.length : 0) + openQuestionReports.length;
+              if (supportTotal > 0) {
+                adminSuggestions.push({
+                  id: 'support-total',
+                  title: `تعامل مع ${supportTotal} طلب دعم أو بلاغ`,
+                  description: 'ملاحظات الطلاب وبلاغات أخطاء الأسئلة بانتظار المراجعة.',
+                  ctaLabel: 'فتح الدعم والبلاغات',
+                  onClick: () => setTab('support'),
+                  tone: 'primary',
+                });
+              }
+              const activeSessionsCount = liveSessionsAdmin.filter((s) => s.status !== 'ended').length;
+              if (activeSessionsCount > 0) {
+                adminSuggestions.push({
+                  id: 'active-live',
+                  title: `${activeSessionsCount} حصة مباشرة جارية أو مجدولة`,
+                  description: 'يمكنك متابعة الحصص أو إنهاء وحذف أي حصة عالقة مباشرة.',
+                  ctaLabel: 'إدارة الحصص',
+                  onClick: () => setTab('live'),
+                  tone: 'primary',
+                });
+              }
+              const pendingPrintCount = printOrdersAdmin.filter((o) => o.status === 'pending').length;
+              if (pendingPrintCount > 0) {
+                adminSuggestions.push({
+                  id: 'pending-print',
+                  title: `${pendingPrintCount} طلب طباعة قيد الانتظار`,
+                  description: 'تابع تنفيذ طلبات الطباعة وتواصل مع المكتبات أو الطلاب.',
+                  ctaLabel: 'فتح المطبعة',
+                  onClick: () => setTab('print'),
+                  tone: 'primary',
+                });
+              }
+              if (adminSuggestions.length === 0) {
+                adminSuggestions.push(
+                  {
+                    id: 'notify-students',
+                    title: 'أرسل إشعارًا تحفيزيًا للطلاب',
+                    description: 'تذكير الطلاب بموعد المراجعة أو امتحان جديد يرفع التفاعل.',
+                    ctaLabel: 'إرسال إشعار',
+                    onClick: () => setTab('notifications'),
+                    tone: 'emerald',
+                  },
+                  {
+                    id: 'review-staff',
+                    title: 'راجع نشاط المعلمين والمكتبات',
+                    description: 'تأكد من تحديث بيانات المكتبات واستمرار إضافة الملازم.',
+                    ctaLabel: 'المعلمون والمكتبات',
+                    onClick: () => setTab('teachers_libraries'),
+                    tone: 'primary',
+                  },
+                );
+              }
+              return (
+                <SuggestionsPanel
+                  title="اقتراحات الإدارة اليوم"
+                  subtitle="أهم الإجراءات المقترحة بناءً على الحالة الفعلية للمنصة الآن."
+                  items={adminSuggestions.slice(0, 3)}
+                />
+              );
+            })()}
 
             {/* Teachers & Libraries Overview Card */}
             {(() => {

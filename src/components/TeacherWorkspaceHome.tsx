@@ -20,6 +20,7 @@ import {
   type QuestionReport,
 } from '../types';
 import {formatArabicDate} from '../utils/arabic';
+import {SuggestionsPanel, type SuggestionItem} from './SuggestionsPanel';
 
 export type TeacherTabTarget = 'exams' | 'content' | 'results' | 'live' | 'support';
 
@@ -86,6 +87,96 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
   const recentExams = useMemo(() => exams.slice(0, 5), [exams]);
   const recentFiles = useMemo(() => libraryItems.slice(0, 5), [libraryItems]);
   const totalTasks = pendingAttempts.length + openQuestionReports.length;
+
+  const teacherSuggestions = useMemo<SuggestionItem[]>(() => {
+    const items: SuggestionItem[] = [];
+    const navOrLink = (tab: TeacherTabTarget) =>
+      onNavigateTab ? {onClick: () => onNavigateTab(tab)} : {to: `/admin?tab=${tab}`};
+
+    if (pendingAttempts.length > 0) {
+      items.push({
+        id: 'grade-attempts',
+        title: `صحّح ${pendingAttempts.length} إجابة معلّقة`,
+        description: 'يوجد طلاب بانتظار مراجعة درجاتهم في الأسئلة المقالية.',
+        ctaLabel: 'مراجعة النتائج',
+        tone: 'amber',
+        ...navOrLink('results'),
+      });
+    }
+    if (openQuestionReports.length > 0) {
+      items.push({
+        id: 'open-reports',
+        title: `راجع ${openQuestionReports.length} بلاغ سؤال`,
+        description: 'أرسل الطلاب ملاحظات على أسئلة تحتاج فحصًا وتأكيدًا.',
+        ctaLabel: 'فتح البلاغات',
+        tone: 'amber',
+        ...navOrLink('support'),
+      });
+    }
+    const draftExamsCount = exams.filter((e) => !e.isPublished).length;
+    if (draftExamsCount > 0) {
+      items.push({
+        id: 'draft-exams',
+        title: `لديك ${draftExamsCount} امتحان غير منشور`,
+        description: 'انشر مسودات الامتحانات الجاهزة لتظهر فورًا لطلاب صفك.',
+        ctaLabel: 'إدارة الامتحانات',
+        tone: 'primary',
+        ...navOrLink('exams'),
+      });
+    }
+    if (libraryItems.length === 0) {
+      items.push({
+        id: 'first-file',
+        title: 'ارفع أول ملزمة أو ملخص',
+        description: 'إضافة ملازمك تجعل صفحتك في دليل المعلمين أغنى وأكثر فائدة للطلاب.',
+        ctaLabel: 'رفع ملف الآن',
+        tone: 'primary',
+        ...navOrLink('content'),
+      });
+    }
+    if (canLive && upcomingSessions.length > 0) {
+      const liveNow = upcomingSessions.find((s) => s.status === 'live');
+      items.push({
+        id: 'live-sessions',
+        title: liveNow ? `حصة جارية: ${liveNow.title}` : `لديك ${upcomingSessions.length} حصة مجدولة`,
+        description: liveNow
+          ? 'يمكنك العودة للبث أو إنهاء الحصة مباشرة عند الانتهاء.'
+          : 'تأكد من موعد البث القادم أو ابدأ الحصة في وقتها المحدد.',
+        ctaLabel: 'إدارة الحصص',
+        tone: liveNow ? 'amber' : 'primary',
+        ...navOrLink('live'),
+      });
+    }
+    if (items.length < 3 && exams.length === 0) {
+      items.push({
+        id: 'first-exam',
+        title: 'أنشئ أول امتحان إلكتروني',
+        description: 'اختبارات الدروس القصيرة تساعد الطلاب على متابعة مستواهم معك.',
+        ctaLabel: 'إنشاء امتحان',
+        tone: 'emerald',
+        ...navOrLink('exams'),
+      });
+    }
+    if (items.length < 3) {
+      items.push({
+        id: 'print-notes',
+        title: 'اطبع ملازمك عبر مكتبات المنصة',
+        description: 'ارفع نسختك للمكتبات المعتمدة وتابع حالة الطلب من مكان واحد.',
+        ctaLabel: 'عرض المكتبات',
+        to: '/print',
+        tone: 'emerald',
+      });
+    }
+    return items.slice(0, 3);
+  }, [
+    pendingAttempts.length,
+    openQuestionReports.length,
+    exams,
+    libraryItems.length,
+    canLive,
+    upcomingSessions,
+    onNavigateTab,
+  ]);
 
   const renderTabAction = (
     tab: TeacherTabTarget,
@@ -233,6 +324,15 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Personalized Teacher Suggestions */}
+      {!loading && (
+        <SuggestionsPanel
+          title="اقتراحات لك"
+          subtitle="أولويات مقترحة بناءً على امتحاناتك وملازمك وتصحيح إجابات طلابك."
+          items={teacherSuggestions}
+        />
+      )}
 
       {/* Main 2-Column Workspace */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">

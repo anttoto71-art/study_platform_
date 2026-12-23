@@ -107,13 +107,13 @@ export const LibraryPage: React.FC = () => {
   }, [allBookmarks, studentGradeId]);
 
   useSEO({
-    title: activeCategory === 'all' ? 'المكتبة الدراسية' : getCategoryLabel(activeCategory),
+    title: activeCategory === 'all' ? 'المناهج والملازم' : getCategoryLabel(activeCategory),
     description: 'تصفح الكتب المدرسية والكتب الخارجية والملازم والملخصات المرتّبة حسب الصف الدراسي مع بحث عربي ذكي وعارض محمي.',
     path: activeCategory === 'all' ? '/library' : `/library/${activeCategory}`,
     schema: {
       '@context': 'https://schema.org',
       '@type': 'CollectionPage',
-      name: activeCategory === 'all' ? 'المكتبة الدراسية — منصة المذاكرة' : getCategoryLabel(activeCategory),
+      name: activeCategory === 'all' ? 'المناهج والملازم — منصة المذاكرة' : getCategoryLabel(activeCategory),
       inLanguage: 'ar',
     },
   });
@@ -268,7 +268,7 @@ export const LibraryPage: React.FC = () => {
     <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-8">
       <div className="space-y-2">
         <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">
-          المكتبة الدراسية{activeSubject !== 'all' ? ` — ${activeSubject}` : ''}
+          المناهج والملازم{activeSubject !== 'all' ? ` — ${activeSubject}` : ''}
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
           الكتب والملازم والملخصات مرتّبة طبيعيًا حسب المادة والمجلدات والصف الدراسي. لا تُحمَّل الملفات إلا عند فتحها لتوفير الإنترنت.

@@ -52,7 +52,7 @@ export const RoleShowcase: React.FC = () => {
       tasks: 'تصفح الكتب والملازم · حل الامتحانات وتدريب الأخطاء · حضور الحصص المباشرة · متابعة النتائج ولوحة الشرف',
       image: '/src/assets/images/role_student_study_1798034538297.jpg',
       alt: 'طالب يذاكر من الكتب والدفتر وجهاز الحاسوب',
-      ctaLabel: user && !isTeacher && !isLibrarian && !isAdmin ? 'ابدأ امتحانًا' : 'تصفح المكتبة والامتحانات',
+      ctaLabel: user && !isTeacher && !isLibrarian && !isAdmin ? 'ابدأ امتحانًا' : 'تصفح المناهج والامتحانات',
       to: user && !isTeacher && !isLibrarian && !isAdmin ? '/exams' : '/library',
       fallbackIcon: <BookOpen className="w-8 h-8" />,
     },

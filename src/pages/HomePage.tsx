@@ -33,6 +33,7 @@ import {getBookmarks, getRecentFile} from '../utils/storage';
 import {formatArabicDate} from '../utils/arabic';
 import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
 import {HomeHeroBanner} from '../components/HomeHeroBanner';
+import {SuggestionsPanel, type SuggestionItem} from '../components/SuggestionsPanel';
 
 export const HomePage: React.FC = () => {
   const {
@@ -306,6 +307,140 @@ export const HomePage: React.FC = () => {
       }));
   }, [attempts]);
 
+  const studentSuggestions = useMemo<SuggestionItem[]>(() => {
+    const items: SuggestionItem[] = [];
+    const liveNow = upcomingLive.find((s) => s.status === 'live');
+    if (liveNow) {
+      items.push({
+        id: 'live-now',
+        title: `انضم الآن: ${liveNow.title}`,
+        description: `حصة مباشرة جارية الآن في مادة ${liveNow.subject} مع ${liveNow.teacherName}.`,
+        ctaLabel: 'دخول الحصة',
+        to: '/live',
+        tone: 'amber',
+      });
+    }
+    if (mistakesCount > 0) {
+      items.push({
+        id: 'mistakes',
+        title: `راجع ${mistakesCount} خطأ سابقًا`,
+        description: 'التدريب على الأسئلة التي أخطأت فيها يرفع درجاتك بسرعة بدون التأثير على نتيجتك الرسمية.',
+        ctaLabel: 'ابدأ التدريب',
+        to: '/practice',
+        tone: 'amber',
+      });
+    }
+    if (weakestSubject && weakestSubject.avg < 80) {
+      items.push({
+        id: 'weak-subject',
+        title: `ركّز على مادة «${weakestSubject.name}»`,
+        description: `متوسطك الحالي فيها ${weakestSubject.avg}% — راجع الملخصات ثم اختبر نفسك مجددًا.`,
+        ctaLabel: 'افتح الملخصات',
+        to: `/library/summaries?subject=${encodeURIComponent(weakestSubject.name)}`,
+        tone: 'primary',
+      });
+    }
+    if (recentFile) {
+      items.push({
+        id: 'resume-file',
+        title: 'استكمل آخر ملف ذاكرته',
+        description: `${recentFile.title} (${getCategoryLabel(recentFile.category as LibraryCategory)}).`,
+        ctaLabel: 'متابعة القراءة',
+        to: `/library/${recentFile.category}`,
+        tone: 'primary',
+      });
+    }
+    if (profile && (!profile.phone?.trim() || !profile.school?.trim())) {
+      items.push({
+        id: 'complete-profile',
+        title: 'أكمل بيانات ملفك الشخصي',
+        description: 'أضف رقم الهاتف واسم المدرسة لتسهيل التواصل وتصلك تنبيهات صفك بدقة.',
+        ctaLabel: 'تحديث البيانات',
+        to: '/profile',
+        tone: 'amber',
+      });
+    }
+    if (items.length < 3 && publishedGradeExams.length > 0) {
+      const nextExam = publishedGradeExams[0];
+      items.push({
+        id: 'next-exam',
+        title: attempts.length === 0 ? 'ابدأ أول امتحان لك' : `جرّب امتحان: ${nextExam.title}`,
+        description: `مادة ${nextExam.subject} · ${getExamTypeLabel(nextExam.examType)} بتصحيح فوري.`,
+        ctaLabel: 'ابدأ الامتحان',
+        to: `/exams/${nextExam.id}`,
+        tone: 'emerald',
+      });
+    }
+    if (items.length < 3) {
+      items.push({
+        id: 'explore-teachers',
+        title: 'تعرّف على معلمي المنصة',
+        description: 'تصفح ملازم وامتحانات وحصص كل معلم في صفحة واحدة.',
+        ctaLabel: 'عرض المعلمين',
+        to: '/teachers',
+        tone: 'primary',
+      });
+    }
+    return items.slice(0, 3);
+  }, [upcomingLive, mistakesCount, weakestSubject, recentFile, profile, publishedGradeExams, attempts.length]);
+
+  const guestOrAdminSuggestions = useMemo<SuggestionItem[]>(() => {
+    if (user && isAdmin) {
+      return [
+        {
+          id: 'admin-panel',
+          title: 'مراجعة لوحة الإدارة اليومية',
+          description: 'تابع الطلاب والمعلمين والمكتبات والتنبيهات المفتوحة وطلبات الدعم.',
+          ctaLabel: 'فتح لوحة الإدارة',
+          to: '/admin',
+          tone: 'primary',
+        },
+        {
+          id: 'admin-live',
+          title: 'متابعة الحصص المباشرة',
+          description: 'راجع الحصص الجارية أو المجدولة وأنهِ أو احذف أي حصة عالقة.',
+          ctaLabel: 'إدارة الحصص',
+          to: '/admin?tab=live',
+          tone: 'amber',
+        },
+        {
+          id: 'admin-staff',
+          title: 'إدارة المعلمين والمكتبات',
+          description: 'راقب نشاط كل معلم ومكتبة وعدّل أو احذف الحسابات عند الحاجة.',
+          ctaLabel: 'فتح القسم',
+          to: '/admin?tab=teachers_libraries',
+          tone: 'emerald',
+        },
+      ];
+    }
+    return [
+      {
+        id: 'guest-curricula',
+        title: 'ابدأ بالمناهج والملازم',
+        description: 'تصفح الكتب المدرسية والملخصات المرتبطة بكل صف دراسي ومادة.',
+        ctaLabel: 'تصفح المناهج',
+        to: '/library',
+        tone: 'primary',
+      },
+      {
+        id: 'guest-teachers',
+        title: 'استكشف دليل المعلمين',
+        description: 'تعرّف على تخصص كل معلم ومحتواه وامتحاناته وحصصه المباشرة.',
+        ctaLabel: 'عرض المعلمين',
+        to: '/teachers',
+        tone: 'emerald',
+      },
+      {
+        id: 'guest-libraries',
+        title: 'اطبع ملازمك بسهولة',
+        description: 'اختر أقرب مكتبة معتمدة وأرسل ملفاتك للطباعة أو تواصل معها مباشرة.',
+        ctaLabel: 'عرض المكتبات',
+        to: '/print',
+        tone: 'primary',
+      },
+    ];
+  }, [user, isAdmin]);
+
   // ---------------------------------------------------------------------------
   // 1. TEACHER WORKSPACE HOME
   // ---------------------------------------------------------------------------
@@ -356,7 +491,7 @@ export const HomePage: React.FC = () => {
           title="مكانك للمذاكرة اليومية في كل مادة"
           description="تصفّح الكتب والملازم حسب صفّك، حل امتحانات إلكترونية بتصحيح فوري وذكي، وتدرّب على أخطائك واحضر الحصص المباشرة وتابع درجاتك."
           primaryAction={{label: 'ابدأ امتحانًا', to: '/exams'}}
-          secondaryAction={{label: 'تصفح المكتبة', to: '/library'}}
+          secondaryAction={{label: 'تصفح المناهج والملازم', to: '/library'}}
         />
 
         {/* 4-Column Flat KPI Strip */}
@@ -413,6 +548,13 @@ export const HomePage: React.FC = () => {
             </div>
           </div>
         </section>
+
+        {/* Personalized Student Suggestions */}
+        <SuggestionsPanel
+          title="اقتراحات لك اليوم"
+          subtitle="خطوات ذكية مبنية على درجاتك وأخطائك وحصصك الحالية لمساعدتك على التقدم أسرع."
+          items={studentSuggestions}
+        />
 
         {/* Primary 2-Column Study Desk: Progress Chart + Continue / Next Actions */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
@@ -569,7 +711,7 @@ export const HomePage: React.FC = () => {
                 upcomingLive.length === 0 &&
                 publishedGradeExams.length === 0 && (
                   <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
-                    تصفح المكتبة أو الامتحانات للبدء في مذاكرتك اليوم.
+                    تصفح المناهج والملازم أو الامتحانات للبدء في مذاكرتك اليوم.
                   </p>
                 )}
             </div>
@@ -581,13 +723,13 @@ export const HomePage: React.FC = () => {
           <section className="space-y-4">
             <div className="flex items-end justify-between gap-4">
               <h2 className="text-xl font-bold text-slate-900 dark:text-white">المواد الدراسية</h2>
-              <button
-                type="button"
+              <Link
+                to="/library"
                 onClick={() => setSelectedSubject('all')}
-                className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
               >
                 عرض كل المواد
-              </button>
+              </Link>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {activeSubjectNames.map((sub) => (
@@ -603,7 +745,7 @@ export const HomePage: React.FC = () => {
                         onClick={() => setSelectedSubject(sub)}
                         className="text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
                       >
-                        المكتبة
+                        المناهج والملازم
                       </Link>
                       <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
                       <Link
@@ -662,7 +804,7 @@ export const HomePage: React.FC = () => {
 
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
             <div className="space-y-2.5">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">أقسام المكتبة</h2>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">أقسام المناهج والملازم</h2>
               <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 {LIBRARY_CATEGORIES.map((cat) => (
                   <Link
@@ -719,7 +861,17 @@ export const HomePage: React.FC = () => {
             ? {label: 'فتح لوحة الإدارة', to: '/admin'}
             : {label: 'تسجيل الدخول بحساب Google', onClick: () => void loginWithGoogle()}
         }
-        secondaryAction={{label: 'استعراض المكتبة', to: '/library'}}
+        secondaryAction={{label: 'المناهج والملازم', to: '/library'}}
+      />
+
+      <SuggestionsPanel
+        title={user && isAdmin ? 'اقتراحات سريعة للإدارة' : 'اقتراحات للبدء'}
+        subtitle={
+          user && isAdmin
+            ? 'أهم الأقسام التي تساعدك على متابعة نشاط المنصة بسرعة.'
+            : 'خطوات بسيطة للاستفادة الكاملة من منصة المذاكرة.'
+        }
+        items={guestOrAdminSuggestions}
       />
 
       {/* Full-width 4-column Summary Strip */}
@@ -778,7 +930,7 @@ export const HomePage: React.FC = () => {
                       onClick={() => setSelectedSubject(sub)}
                       className="text-[#0B57D0] dark:text-blue-400 hover:underline"
                     >
-                      المكتبة
+                      المناهج والملازم
                     </Link>
                     <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
                     <Link
@@ -800,7 +952,7 @@ export const HomePage: React.FC = () => {
       {/* Library 4-Section Grid */}
       <section className="space-y-4">
         <div className="flex items-end justify-between gap-4">
-          <h2 className="text-2xl font-bold text-slate-900 dark:text-white">المكتبة الدراسية</h2>
+          <h2 className="text-2xl font-bold text-slate-900 dark:text-white">المناهج والملازم</h2>
           <Link to="/library" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
             عرض الكل
           </Link>

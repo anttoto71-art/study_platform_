@@ -72,6 +72,7 @@ import {
   getOrderFiles,
 } from '../../utils/printFiles';
 import {AdminLibraryChatsPanel} from './AdminLibraryChatsPanel';
+import {SuggestionsPanel, type SuggestionItem} from '../../components/SuggestionsPanel';
 
 interface Props {
   canEdit: boolean;
@@ -112,7 +113,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [searchParams, setSearchParams] = useSearchParams();
   const sectionParam = searchParams.get('section') as InnerTab | null;
   const innerTab: InnerTab =
-    sectionParam && VALID_INNER_TABS.includes(sectionParam) && (sectionParam !== 'messages' || isFullAdmin)
+    sectionParam && VALID_INNER_TABS.includes(sectionParam)
       ? sectionParam
       : 'orders';
 
@@ -336,13 +337,15 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     };
   }, [products, productImageMap]);
 
-  // Live direct chat threads (only needed inside AdminPrintTab for full admin; librarians use FloatingLibraryChat)
+  // Live direct chat threads for full admins and active librarians (fixes /admin?tab=print&section=messages)
   useEffect(() => {
-    if (!isFullAdmin) {
-      setChatThreads([]);
-      return;
-    }
-    const q = query(collection(db, 'libraryChatThreads'), limit(100));
+    const q = isFullAdmin
+      ? query(collection(db, 'libraryChatThreads'), limit(100))
+      : query(
+          collection(db, 'libraryChatThreads'),
+          where('libraryUid', 'in', [actorUid, 'main']),
+          limit(100),
+        );
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -351,7 +354,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       () => setChatThreads([]),
     );
     return unsub;
-  }, [isFullAdmin]);
+  }, [isFullAdmin, actorUid]);
 
   useEffect(() => {
     const q = isFullAdmin
@@ -409,6 +412,88 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   );
   const receivedCount = useMemo(() => orders.filter((o) => o.status === 'received').length, [orders]);
   const readyCount = useMemo(() => orders.filter((o) => o.status === 'ready').length, [orders]);
+
+  const librarySuggestions = useMemo<SuggestionItem[]>(() => {
+    const items: SuggestionItem[] = [];
+    if (pendingCount > 0) {
+      items.push({
+        id: 'pending-orders',
+        title: `لديك ${pendingCount} طلب طباعة جديد`,
+        description: 'راجع الملفات المرسلة وأكّد استلامها للبدء في الطباعة في الموعد.',
+        ctaLabel: 'عرض الطلبات',
+        onClick: () => setInnerTab('orders'),
+        tone: 'amber',
+      });
+    }
+    if (unreadChatCount > 0) {
+      items.push({
+        id: 'unread-chats',
+        title: `لديك ${unreadChatCount} رسالة غير مقروءة`,
+        description: 'رد على استفسارات الطلاب والمعلمين بسرعة لرفع رضا العملاء.',
+        ctaLabel: 'فتح المحادثات',
+        onClick: () => setInnerTab('messages'),
+        tone: 'amber',
+      });
+    }
+    if (!activeLibrary.printEnabled) {
+      items.push({
+        id: 'print-paused',
+        title: 'استقبال طلبات الطباعة متوقف مؤقتًا',
+        description: 'فعّل استقبال الطلبات عندما تكون جاهزًا لاستلام ملفات جديدة.',
+        ctaLabel: 'تحديث الحالة',
+        onClick: () => setInnerTab('info'),
+        tone: 'amber',
+      });
+    }
+    const missingDetails =
+      !activeLibrary.phone.trim() ||
+      !activeLibrary.address.trim() ||
+      !activeLibrary.workingHours.trim();
+    if (missingDetails) {
+      items.push({
+        id: 'missing-info',
+        title: 'أكمل بيانات المكتبة الأساسية',
+        description: 'إضافة رقم الهاتف والعنوان ومواعيد العمل تسهّل وصول الطلاب إليك.',
+        ctaLabel: 'تعديل البيانات',
+        onClick: () => setInnerTab('info'),
+        tone: 'primary',
+      });
+    }
+    if (visibleProducts.length === 0) {
+      items.push({
+        id: 'add-products',
+        title: 'أضف منتجاتك وأسعار الطباعة',
+        description: 'عرض الملازم والأدوات بأسعارها يزيد الطلبات القادمة إلى مكتبتك.',
+        ctaLabel: 'إضافة منتج',
+        onClick: () => setInnerTab('products'),
+        tone: 'emerald',
+      });
+    }
+    if (readyCount > 0) {
+      items.push({
+        id: 'ready-orders',
+        title: `${readyCount} طلب جاهز للاستلام`,
+        description: 'تأكد من تأكيد التسليم بعد استلام الطالب للمطبوعات لتنظيف الملفات تلقائيًا.',
+        ctaLabel: 'متابعة الطلبات',
+        onClick: () => {
+          setOrderFilter('ready');
+          setInnerTab('orders');
+        },
+        tone: 'emerald',
+      });
+    }
+    return items.slice(0, 3);
+  }, [
+    pendingCount,
+    unreadChatCount,
+    activeLibrary.printEnabled,
+    activeLibrary.phone,
+    activeLibrary.address,
+    activeLibrary.workingHours,
+    visibleProducts.length,
+    readyCount,
+    setInnerTab,
+  ]);
 
   const handleSaveInfo = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1155,6 +1240,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         </div>
       </div>
 
+      {/* Personalized Library Suggestions */}
+      <SuggestionsPanel
+        title="اقتراحات للمكتبة"
+        subtitle="إجراءات مقترحة بناءً على الطلبات الجديدة والرسائل وبيانات المكتبة."
+        items={librarySuggestions}
+      />
+
       {/* Sub-navigation */}
       <div className="flex flex-wrap gap-2">
         <button
@@ -1181,25 +1273,23 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           <ShoppingBag className="w-4 h-4" />
           المنتجات والأسعار ({visibleProducts.length})
         </button>
-        {isFullAdmin && (
-          <button
-            type="button"
-            onClick={() => setInnerTab('messages')}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
-              innerTab === 'messages'
-                ? 'bg-[#0B57D0] text-white'
-                : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            <MessageCircle className="w-4 h-4" />
-            المحادثات ({chatThreads.length})
-            {unreadChatCount > 0 && (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
-                {unreadChatCount}
-              </span>
-            )}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setInnerTab('messages')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+            innerTab === 'messages'
+              ? 'bg-[#0B57D0] text-white'
+              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <MessageCircle className="w-4 h-4" />
+          المحادثات ({chatThreads.length})
+          {unreadChatCount > 0 && (
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
+              {unreadChatCount}
+            </span>
+          )}
+        </button>
         <button
           type="button"
           onClick={() => setInnerTab('info')}
@@ -1890,8 +1980,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         </div>
       )}
 
-      {/* INNER TAB 3: DIRECT MESSAGES (full admin only; librarians use floating chat) */}
-      {isFullAdmin && innerTab === 'messages' && (
+      {/* INNER TAB 3: DIRECT MESSAGES (admins and librarians) */}
+      {innerTab === 'messages' && (
         <AdminLibraryChatsPanel
           threads={chatThreads}
           actorUid={actorUid}

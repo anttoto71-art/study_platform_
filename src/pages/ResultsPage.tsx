@@ -34,7 +34,7 @@ export const ResultsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
 
   useSEO({
-    title: attemptId ? 'تفاصيل النتيجة' : 'نتايجي',
+    title: attemptId ? 'تفاصيل النتيجة' : 'نتائجي',
     description: 'تابع نتائج امتحاناتك وتفاصيل تصحيح كل سؤال وملاحظات التصحيح الذكي واليدوي.',
     path: attemptId ? `/results/${attemptId}` : '/results',
   });
