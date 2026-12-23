@@ -24,9 +24,7 @@ const STAFF_NAV_LINKS = [
 ];
 
 const LIBRARIAN_NAV_LINKS = [
-  {to: '/', label: 'الرئيسية'},
-  {to: '/print', label: 'الطباعة والمنتجات'},
-  {to: '/library', label: 'المكتبة'},
+  {to: '/print', label: 'المنتجات والطباعة'},
 ];
 
 export const Header: React.FC = () => {

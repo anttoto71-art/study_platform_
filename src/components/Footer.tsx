@@ -26,12 +26,16 @@ export const Footer: React.FC = () => {
 
           <div className="flex flex-col gap-2 text-sm">
             <span className="font-semibold text-slate-900 dark:text-white mb-1">أقسام المنصة</span>
-            <Link to="/library/textbooks" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
-              الكتاب المدرسي
-            </Link>
-            <Link to="/library/notes" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
-              الملازم والملخصات
-            </Link>
+            {!isLibrarian && (
+              <>
+                <Link to="/library/textbooks" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+                  الكتاب المدرسي
+                </Link>
+                <Link to="/library/notes" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+                  الملازم والملخصات
+                </Link>
+              </>
+            )}
             <Link to="/print" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
               المكتبة والطباعة ومنتجاتها
             </Link>

@@ -6,6 +6,7 @@ import {
   ExternalLink,
   ImagePlus,
   Loader2,
+  MessageCircle,
   Pencil,
   Phone,
   Plus,
@@ -27,6 +28,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {db} from '../../lib/firebase';
 import {useApp} from '../../contexts/AppContext';
@@ -34,7 +36,9 @@ import {
   ADMIN_ROLE_LABELS,
   PRINT_STATUS_LABELS,
   type AdminRole,
+  type LibraryChatThread,
   type LibraryProduct,
+  type LibraryProductImage,
   type PrintOrder,
   type PrintOrderFile,
   type PrintOrderStatus,
@@ -42,6 +46,7 @@ import {
 import {formatArabicDate} from '../../utils/arabic';
 import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
 import {compressImageToDataUrl} from '../../utils/imageCompress';
+import {AdminLibraryChatsPanel} from './AdminLibraryChatsPanel';
 
 interface Props {
   canEdit: boolean;
@@ -51,7 +56,7 @@ interface Props {
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
-type InnerTab = 'orders' | 'products' | 'info';
+type InnerTab = 'orders' | 'products' | 'messages' | 'info';
 
 function getStatusBadgeClass(status: PrintOrderStatus): string {
   switch (status) {
@@ -127,9 +132,16 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [prodCurrency, setProdCurrency] = useState('ج.م');
   const [prodDesc, setProdDesc] = useState('');
   const [prodImg, setProdImg] = useState('');
+  const [prodUploadedImg, setProdUploadedImg] = useState('');
+  const [prodUploadedDirty, setProdUploadedDirty] = useState(false);
+  const [compressingProdImg, setCompressingProdImg] = useState(false);
+  const [productImageMap, setProductImageMap] = useState<Record<string, string>>({});
   const [prodAvailable, setProdAvailable] = useState(true);
   const [savingProduct, setSavingProduct] = useState(false);
   const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
+
+  // Direct chat threads state
+  const [chatThreads, setChatThreads] = useState<LibraryChatThread[]>([]);
 
   // Print orders state
   const [orders, setOrders] = useState<PrintOrder[]>([]);
@@ -153,6 +165,50 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     );
     return unsub;
   }, []);
+
+  // Lazy-load uploaded product images only when hasImage === true
+  useEffect(() => {
+    let active = true;
+    const toFetch = products.filter((p) => p.hasImage && !productImageMap[p.id]);
+    if (toFetch.length === 0) return;
+    void Promise.all(
+      toFetch.map(async (p) => {
+        try {
+          const snap = await getDoc(doc(db, 'libraryProductImages', p.id));
+          if (snap.exists() && active) {
+            const data = snap.data() as LibraryProductImage;
+            if (data.dataUrl) {
+              setProductImageMap((prev) => (prev[p.id] ? prev : {...prev, [p.id]: data.dataUrl}));
+            }
+          }
+        } catch {
+          // Non-blocking thumbnail fetch
+        }
+      }),
+    );
+    return () => {
+      active = false;
+    };
+  }, [products, productImageMap]);
+
+  // Live direct chat threads for this library (or all for admin)
+  useEffect(() => {
+    const q = isFullAdmin
+      ? query(collection(db, 'libraryChatThreads'), limit(100))
+      : query(
+          collection(db, 'libraryChatThreads'),
+          where('libraryUid', 'in', [actorUid, 'main']),
+          limit(100),
+        );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setChatThreads(snap.docs.map((d) => d.data() as LibraryChatThread));
+      },
+      () => setChatThreads([]),
+    );
+    return unsub;
+  }, [isFullAdmin, actorUid]);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -183,6 +239,10 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   );
 
   const pendingCount = useMemo(() => orders.filter((o) => o.status === 'pending').length, [orders]);
+  const unreadChatCount = useMemo(
+    () => chatThreads.reduce((sum, t) => sum + (t.unreadForLibrary || 0), 0),
+    [chatThreads],
+  );
   const receivedCount = useMemo(() => orders.filter((o) => o.status === 'received').length, [orders]);
   const readyCount = useMemo(() => orders.filter((o) => o.status === 'ready').length, [orders]);
 
@@ -231,6 +291,22 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     }
   };
 
+  const handleSelectProductImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCompressingProdImg(true);
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      setProdUploadedImg(compressed.dataUrl);
+      setProdUploadedDirty(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر قراءة صورة المنتج.', 'error');
+    } finally {
+      setCompressingProdImg(false);
+    }
+  };
+
   const resetProductForm = () => {
     setEditingProductId(null);
     setProdTitle('');
@@ -239,6 +315,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     setProdCurrency('ج.م');
     setProdDesc('');
     setProdImg('');
+    setProdUploadedImg('');
+    setProdUploadedDirty(false);
     setProdAvailable(true);
   };
 
@@ -250,6 +328,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     setProdCurrency(p.currencyLabel || 'ج.م');
     setProdDesc(p.description || '');
     setProdImg(p.imageUrl || '');
+    setProdUploadedImg(productImageMap[p.id] || '');
+    setProdUploadedDirty(false);
     setProdAvailable(p.isAvailable);
   };
 
@@ -269,6 +349,32 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     setSavingProduct(true);
     try {
       if (editingProductId) {
+        const existingProd = products.find((x) => x.id === editingProductId);
+        const nextHasImage = prodUploadedDirty
+          ? Boolean(prodUploadedImg)
+          : Boolean(existingProd?.hasImage || productImageMap[editingProductId]);
+
+        if (prodUploadedDirty) {
+          if (prodUploadedImg) {
+            await setDoc(doc(db, 'libraryProductImages', editingProductId), {
+              productId: editingProductId,
+              dataUrl: prodUploadedImg,
+              mimeType: 'image/jpeg',
+              sizeBytes: Math.min(280000, Math.max(1, prodUploadedImg.length)),
+              updatedBy: actorUid,
+              updatedAt: serverTimestamp(),
+            });
+            setProductImageMap((prev) => ({...prev, [editingProductId]: prodUploadedImg}));
+          } else {
+            await deleteDoc(doc(db, 'libraryProductImages', editingProductId)).catch(() => {});
+            setProductImageMap((prev) => {
+              const next = {...prev};
+              delete next[editingProductId];
+              return next;
+            });
+          }
+        }
+
         const patch: Record<string, unknown> = {
           title: prodTitle.trim().slice(0, 140),
           category: (prodCategory.trim() || 'منتجات').slice(0, 80),
@@ -276,6 +382,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           currencyLabel: (prodCurrency.trim() || 'ج.م').slice(0, 16),
           description: prodDesc.trim().slice(0, 500),
           imageUrl: cleanImg.slice(0, 1000),
+          hasImage: nextHasImage,
           isAvailable: prodAvailable,
           updatedAt: serverTimestamp(),
         };
@@ -284,6 +391,18 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         showToast('تم تحديث المنتج.', 'success');
       } else {
         const ref = doc(collection(db, 'libraryProducts'));
+        const hasUploaded = Boolean(prodUploadedImg);
+        if (hasUploaded) {
+          await setDoc(doc(db, 'libraryProductImages', ref.id), {
+            productId: ref.id,
+            dataUrl: prodUploadedImg,
+            mimeType: 'image/jpeg',
+            sizeBytes: Math.min(280000, Math.max(1, prodUploadedImg.length)),
+            updatedBy: actorUid,
+            updatedAt: serverTimestamp(),
+          });
+          setProductImageMap((prev) => ({...prev, [ref.id]: prodUploadedImg}));
+        }
         await setDoc(ref, {
           title: prodTitle.trim().slice(0, 140),
           category: (prodCategory.trim() || 'منتجات').slice(0, 80),
@@ -291,6 +410,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           currencyLabel: (prodCurrency.trim() || 'ج.م').slice(0, 16),
           ...(prodDesc.trim() ? {description: prodDesc.trim().slice(0, 500)} : {}),
           ...(cleanImg ? {imageUrl: cleanImg.slice(0, 1000)} : {}),
+          hasImage: hasUploaded,
           isAvailable: prodAvailable,
           orderIndex: Math.min(10000, products.length + 1),
           createdBy: actorUid,
@@ -312,6 +432,12 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     if (!canEdit) return;
     try {
       await deleteDoc(doc(db, 'libraryProducts', p.id));
+      await deleteDoc(doc(db, 'libraryProductImages', p.id)).catch(() => {});
+      setProductImageMap((prev) => {
+        const next = {...prev};
+        delete next[p.id];
+        return next;
+      });
       setConfirmDeleteProdId(null);
       await onAudit('delete_product', 'libraryProduct', p.id, `حذف منتج "${p.title}"`);
       showToast('تم حذف المنتج.', 'info');
@@ -483,6 +609,23 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         >
           <ShoppingBag className="w-4 h-4" />
           المنتجات والأسعار ({products.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setInnerTab('messages')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+            innerTab === 'messages'
+              ? 'bg-[#0B57D0] text-white'
+              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <MessageCircle className="w-4 h-4" />
+          المحادثات ({chatThreads.length})
+          {unreadChatCount > 0 && (
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
+              {unreadChatCount}
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -782,6 +925,50 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                   className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
                 />
               </div>
+              <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5">
+                {prodUploadedImg || prodImg.trim() ? (
+                  <img
+                    src={prodUploadedImg || prodImg.trim()}
+                    alt={prodTitle || 'صورة المنتج'}
+                    className="h-16 w-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                  />
+                ) : (
+                  <div className="h-16 w-16 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">
+                    <ImagePlus className="h-5 w-5" />
+                  </div>
+                )}
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                    صورة المنتج (رفع مباشر من جهازك أو رابط)
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                      {compressingProdImg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5 text-[#0B57D0] dark:text-blue-400" />}
+                      {prodUploadedImg ? 'تغيير الصورة' : 'رفع صورة للمنتج'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        disabled={compressingProdImg}
+                        onChange={(e) => void handleSelectProductImage(e)}
+                      />
+                    </label>
+                    {prodUploadedImg && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProdUploadedImg('');
+                          setProdUploadedDirty(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900 px-2.5 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        حذف الصورة
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
@@ -795,7 +982,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                   dir="ltr"
                   value={prodImg}
                   onChange={(e) => setProdImg(e.target.value)}
-                  placeholder="رابط صورة المنتج https://... (اختياري)"
+                  placeholder="أو رابط صورة خارجي https://... (اختياري)"
                   className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-left font-mono"
                 />
               </div>
@@ -825,9 +1012,23 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
             {products.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">لا توجد منتجات مضافة بعد.</div>
             ) : (
-              products.map((p) => (
+              products.map((p) => {
+                const thumb = productImageMap[p.id] || p.imageUrl || '';
+                return (
                 <div key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt={p.title}
+                        className="h-12 w-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                      />
+                    ) : (
+                      <div className="h-12 w-12 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-slate-400 shrink-0">
+                        <ShoppingBag className="w-4 h-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-sm text-slate-900 dark:text-white">{p.title}</span>
                       <span className="text-[11px] text-slate-500">{p.category}</span>
@@ -842,6 +1043,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                       </span>
                     </div>
                     {p.description && <div className="text-xs text-slate-500">{p.description}</div>}
+                    </div>
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="font-mono font-extrabold text-sm text-[#0B57D0] dark:text-blue-400">
@@ -888,10 +1090,23 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                     )}
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
+      )}
+
+      {/* INNER TAB 3: DIRECT MESSAGES */}
+      {innerTab === 'messages' && (
+        <AdminLibraryChatsPanel
+          threads={chatThreads}
+          actorUid={actorUid}
+          actorName={actorName}
+          isFullAdmin={isFullAdmin}
+          canReply={canEdit}
+          showToast={showToast}
+        />
       )}
 
       {/* INNER TAB 3: PUBLIC LIBRARY PHONE & INFO */}

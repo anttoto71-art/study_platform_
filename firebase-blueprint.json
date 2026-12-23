@@ -124,6 +124,7 @@
         "currencyLabel": { "type": "string", "maxLength": 16 },
         "description": { "type": "string", "maxLength": 500 },
         "imageUrl": { "type": "string", "maxLength": 1000 },
+        "hasImage": { "type": "boolean" },
         "isAvailable": { "type": "boolean" },
         "orderIndex": { "type": "integer" },
         "createdBy": { "type": "string", "maxLength": 128 },
@@ -131,6 +132,55 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "category", "price", "currencyLabel", "isAvailable", "orderIndex", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LibraryProductImage": {
+      "title": "LibraryProductImage",
+      "description": "Isolated compressed JPEG photo for a library product.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "dataUrl": { "type": "string", "maxLength": 280000 },
+        "mimeType": { "type": "string", "maxLength": 60 },
+        "sizeBytes": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "dataUrl", "mimeType", "sizeBytes", "updatedAt"]
+    },
+    "LibraryChatThread": {
+      "title": "LibraryChatThread",
+      "description": "Private 1-to-1 chat thread between a student, teacher, or admin and a specific library.",
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "maxLength": 160 },
+        "libraryUid": { "type": "string", "maxLength": 128 },
+        "libraryName": { "type": "string", "maxLength": 120 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "userRole": { "type": "string", "enum": ["student", "teacher", "librarian", "viewer", "admin"] },
+        "userPhone": { "type": "string", "maxLength": 30 },
+        "lastMessageText": { "type": "string", "maxLength": 400 },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "lastSenderName": { "type": "string", "maxLength": 120 },
+        "unreadForLibrary": { "type": "integer" },
+        "unreadForUser": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["threadId", "libraryUid", "libraryName", "userUid", "userName", "userRole", "lastMessageText", "lastSenderUid", "lastSenderName", "unreadForLibrary", "unreadForUser", "createdAt", "updatedAt"]
+    },
+    "LibraryChatMessage": {
+      "title": "LibraryChatMessage",
+      "description": "Single message inside a direct library chat thread.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["student", "teacher", "librarian", "viewer", "admin"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderRole", "text", "createdAt"]
     },
     "PrintOrder": {
       "title": "PrintOrder",
@@ -978,6 +1028,18 @@
     "/libraryProducts/{productId}": {
       "schema": { "$ref": "#/entities/LibraryProduct" },
       "description": "Library products catalog (display and price only)."
+    },
+    "/libraryProductImages/{productId}": {
+      "schema": { "$ref": "#/entities/LibraryProductImage" },
+      "description": "Isolated compressed JPEG photo blobs for library products."
+    },
+    "/libraryChatThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/LibraryChatThread" },
+      "description": "Direct 1-to-1 chat threads between students/teachers/admins and libraries."
+    },
+    "/libraryChatThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/LibraryChatMessage" },
+      "description": "Messages inside a direct library chat thread."
     },
     "/printOrders/{orderId}": {
       "schema": { "$ref": "#/entities/PrintOrder" },

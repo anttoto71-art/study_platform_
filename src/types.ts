@@ -173,11 +173,47 @@ export interface LibraryProduct {
   currencyLabel: string;
   description?: string;
   imageUrl?: string;
+  hasImage?: boolean;
   isAvailable: boolean;
   orderIndex: number;
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
+}
+
+export interface LibraryProductImage {
+  productId: string;
+  dataUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  updatedBy?: string;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface LibraryChatThread {
+  threadId: string;
+  libraryUid: string;
+  libraryName: string;
+  userUid: string;
+  userName: string;
+  userRole: UserRoleTag;
+  userPhone?: string;
+  lastMessageText: string;
+  lastSenderUid: string;
+  lastSenderName: string;
+  unreadForLibrary: number;
+  unreadForUser: number;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface LibraryChatMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: UserRoleTag;
+  text: string;
+  createdAt?: TimestampLike | null;
 }
 
 export type PrintOrderStatus = 'pending' | 'received' | 'ready' | 'delivered' | 'cancelled';

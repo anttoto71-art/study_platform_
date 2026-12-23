@@ -1,5 +1,5 @@
 import React from 'react';
-import {BrowserRouter, Route, Routes} from 'react-router-dom';
+import {BrowserRouter, Navigate, Route, Routes} from 'react-router-dom';
 import {AppProvider, useApp} from './contexts/AppContext';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {Header} from './components/Header';
@@ -25,39 +25,40 @@ import {PrivacyPage} from './pages/PrivacyPage';
 import {NotFoundPage} from './pages/NotFoundPage';
 
 const AppShell: React.FC = () => {
-  const {user, isStaff, staffRequest} = useApp();
+  const {user, isStaff, isLibrarian, staffRequest} = useApp();
   const showPendingStaff = Boolean(
     user &&
       !isStaff &&
       staffRequest &&
       (staffRequest.status === 'pending' || staffRequest.status === 'rejected'),
   );
+  const libRedirect = <Navigate to="/admin?tab=print" replace />;
 
   return (
     <div className="min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <Header />
-      {!showPendingStaff && <TimedExamBanner />}
+      {!showPendingStaff && !isLibrarian && <TimedExamBanner />}
       <div className="flex-1 min-w-0">
         {showPendingStaff && staffRequest ? (
           <PendingStaffApprovalScreen request={staffRequest} />
         ) : (
           <Routes>
-            <Route path="/" element={<HomePage />} />
-            <Route path="/library" element={<LibraryPage />} />
-            <Route path="/library/:category" element={<LibraryPage />} />
-            <Route path="/exams" element={<ExamsPage />} />
-            <Route path="/exams/:examId" element={<ExamRunnerPage />} />
-            <Route path="/practice" element={<PracticePage />} />
-            <Route path="/results" element={<ResultsPage />} />
-            <Route path="/results/:attemptId" element={<ResultsPage />} />
-            <Route path="/leaderboard" element={<LeaderboardPage />} />
+            <Route path="/" element={isLibrarian ? libRedirect : <HomePage />} />
+            <Route path="/library" element={isLibrarian ? libRedirect : <LibraryPage />} />
+            <Route path="/library/:category" element={isLibrarian ? libRedirect : <LibraryPage />} />
+            <Route path="/exams" element={isLibrarian ? libRedirect : <ExamsPage />} />
+            <Route path="/exams/:examId" element={isLibrarian ? libRedirect : <ExamRunnerPage />} />
+            <Route path="/practice" element={isLibrarian ? libRedirect : <PracticePage />} />
+            <Route path="/results" element={isLibrarian ? libRedirect : <ResultsPage />} />
+            <Route path="/results/:attemptId" element={isLibrarian ? libRedirect : <ResultsPage />} />
+            <Route path="/leaderboard" element={isLibrarian ? libRedirect : <LeaderboardPage />} />
             <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="/admin" element={<AdminPage />} />
-            <Route path="/live" element={<LiveClassesPage />} />
+            <Route path="/live" element={isLibrarian ? libRedirect : <LiveClassesPage />} />
             <Route path="/print" element={<PrintCenterPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
-            <Route path="*" element={<NotFoundPage />} />
+            <Route path="*" element={isLibrarian ? libRedirect : <NotFoundPage />} />
           </Routes>
         )}
       </div>
@@ -65,7 +66,7 @@ const AppShell: React.FC = () => {
       <OfflineIndicator />
       <PWAInstallModal />
       <AppUpdateBanner />
-      {!showPendingStaff && <FloatingSupportChat />}
+      {!showPendingStaff && !isLibrarian && <FloatingSupportChat />}
     </div>
   );
 };

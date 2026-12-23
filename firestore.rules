@@ -225,18 +225,68 @@ service cloud.firestore {
 
     function isValidLibraryProduct(data) {
       return data.keys().hasAll(['title', 'category', 'price', 'currencyLabel', 'isAvailable', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'isAvailable', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
         data.price is number && data.price >= 0 && data.price <= 1000000 &&
         data.currencyLabel is string && data.currencyLabel.size() >= 1 && data.currencyLabel.size() <= 16 &&
         (!('description' in data) || isOptString(data.description, 500)) &&
         (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000 && (data.imageUrl == '' || data.imageUrl.matches('^(https?://|/).*')))) &&
+        (!('hasImage' in data) || data.hasImage is bool) &&
         data.isAvailable is bool &&
         data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 10000 &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryProductImage(data) {
+      return data.keys().hasAll(['productId', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedAt']) &&
+        data.keys().hasOnly(['productId', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedBy', 'updatedAt']) &&
+        isValidId(data.productId) &&
+        data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 280000 &&
+        data.dataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
+        isOptString(data.mimeType, 60) &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 280000 &&
+        (!('updatedBy' in data) || isOptString(data.updatedBy, 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryChatThread(data) {
+      return data.keys().hasAll(['threadId', 'libraryUid', 'libraryName', 'userUid', 'userName', 'userRole', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForLibrary', 'unreadForUser', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['threadId', 'libraryUid', 'libraryName', 'userUid', 'userName', 'userRole', 'userPhone', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForLibrary', 'unreadForUser', 'createdAt', 'updatedAt']) &&
+        data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 160 &&
+        data.threadId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isValidId(data.libraryUid) &&
+        data.libraryName is string && data.libraryName.size() >= 1 && data.libraryName.size() <= 120 &&
+        isValidId(data.userUid) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        isValidRoleTag(data.userRole) &&
+        (!('userPhone' in data) || isOptString(data.userPhone, 30)) &&
+        isOptString(data.lastMessageText, 400) &&
+        isValidId(data.lastSenderUid) &&
+        isOptString(data.lastSenderName, 120) &&
+        data.unreadForLibrary is int && data.unreadForLibrary >= 0 && data.unreadForLibrary <= 9999 &&
+        data.unreadForUser is int && data.unreadForUser >= 0 && data.unreadForUser <= 9999 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryChatMessage(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['senderUid', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        isValidRoleTag(data.senderRole) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isLibraryChatParticipant(threadId) {
+      let thread = get(/databases/$(database)/documents/libraryChatThreads/$(threadId)).data;
+      return isViewerOrAdmin() ||
+        thread.userUid == request.auth.uid ||
+        (isActiveLibrarian() && (thread.libraryUid == request.auth.uid || thread.libraryUid == 'main'));
     }
 
     function isValidPrintOrder(data) {
@@ -879,8 +929,41 @@ service cloud.firestore {
       allow get: if isValidId(productId);
       allow list: if true;
       allow create: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'isAvailable', 'orderIndex', 'updatedAt']);
+      allow update: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'orderIndex', 'updatedAt']);
       allow delete: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId);
+    }
+
+    match /libraryProductImages/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if false;
+      allow create, update: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId) && isValidLibraryProductImage(incoming()) && incoming().productId == productId && incoming().updatedAt == request.time;
+      allow delete: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId);
+    }
+
+    match /libraryChatThreads/{threadId} {
+      allow get: if isSignedIn() && isValidId(threadId) && (
+        isViewerOrAdmin() ||
+        resource.data.userUid == request.auth.uid ||
+        (isActiveLibrarian() && (resource.data.libraryUid == request.auth.uid || resource.data.libraryUid == 'main'))
+      );
+      allow list: if isSignedIn() && (
+        isViewerOrAdmin() ||
+        resource.data.userUid == request.auth.uid ||
+        (isActiveLibrarian() && (resource.data.libraryUid == request.auth.uid || resource.data.libraryUid == 'main'))
+      );
+      allow create: if isVerifiedUser() && !isActiveLibrarian() && isValidId(threadId) && isValidLibraryChatThread(incoming()) && incoming().threadId == threadId && incoming().userUid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(threadId) && isValidLibraryChatThread(incoming()) && incoming().threadId == existing().threadId && incoming().userUid == existing().userUid && incoming().libraryUid == existing().libraryUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        existing().userUid == request.auth.uid ||
+        isFullAdmin() ||
+        (isActiveLibrarian() && (existing().libraryUid == request.auth.uid || existing().libraryUid == 'main'))
+      );
+      allow delete: if isFullAdmin() && isValidId(threadId);
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() && isValidId(threadId) && isValidId(messageId) && isLibraryChatParticipant(threadId);
+        allow create: if isVerifiedUser() && isValidId(threadId) && isValidId(messageId) && isValidLibraryChatMessage(incoming()) && incoming().senderUid == request.auth.uid && incoming().createdAt == request.time && isLibraryChatParticipant(threadId);
+        allow delete: if isFullAdmin() && isValidId(threadId) && isValidId(messageId);
+      }
     }
 
     match /printOrders/{orderId} {
@@ -894,7 +977,7 @@ service cloud.firestore {
         isActiveLibrarian() ||
         resource.data.requesterUid == request.auth.uid
       );
-      allow create: if isVerifiedUser() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && !isActiveLibrarian() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == existing().requesterUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
         ((isFullAdmin() || isActiveLibrarian()) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'updatedAt'])) ||
         (existing().requesterUid == request.auth.uid && existing().status == 'pending' && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))

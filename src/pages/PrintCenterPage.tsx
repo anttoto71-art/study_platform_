@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {Link} from 'react-router-dom';
 import {
   CheckCircle2,
   Clock,
@@ -7,6 +8,7 @@ import {
   FileUp,
   Link as LinkIcon,
   Loader2,
+  MessageCircle,
   Package,
   Printer,
   ShoppingBag,
@@ -31,7 +33,9 @@ import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
   PRINT_STATUS_LABELS,
+  type LibraryChatThread,
   type LibraryProduct,
+  type LibraryProductImage,
   type PrintColorMode,
   type PrintOrder,
   type PrintOrderFile,
@@ -41,11 +45,13 @@ import {
   type UserRoleTag,
 } from '../types';
 import {LibraryContactBar} from '../components/LibraryContactBar';
-import {normalizeArabicSearch} from '../utils/arabic';
+import {LibraryChatDrawer, type ChatTargetLibrary} from '../components/LibraryChatDrawer';
+import {UserAvatar} from '../components/UserAvatar';
+import {formatArabicDate, normalizeArabicSearch} from '../utils/arabic';
 import {triggerPushForPrintOrder} from '../utils/browserNotifications';
 import {useSEO} from '../utils/seo';
 
-type PageTab = 'products' | 'new_order' | 'my_orders';
+type PageTab = 'products' | 'new_order' | 'my_orders' | 'my_chats';
 
 const MAX_DIRECT_BYTES = 650 * 1024; // ~650 KB raw file => < 890 KB base64 inside 1 MB Firestore doc
 
@@ -145,8 +151,11 @@ export const PrintCenterPage: React.FC = () => {
     authReady,
     profile,
     adminRole,
+    isLibrarian,
+    publicStaff,
     adminDisplayName,
     libraryInfo,
+    libraryLogoUrl,
     loginWithGoogle,
     showToast,
   } = useApp();
@@ -159,6 +168,7 @@ export const PrintCenterPage: React.FC = () => {
 
   const [tab, setTab] = useState<PageTab>('products');
   const [products, setProducts] = useState<LibraryProduct[]>([]);
+  const [productImageMap, setProductImageMap] = useState<Record<string, string>>({});
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [productSearch, setProductSearch] = useState('');
   const [productCategory, setProductCategory] = useState('all');
@@ -167,6 +177,9 @@ export const PrintCenterPage: React.FC = () => {
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  const [myChats, setMyChats] = useState<LibraryChatThread[]>([]);
+  const [activeChatLibrary, setActiveChatLibrary] = useState<ChatTargetLibrary | null>(null);
 
   // Print order form state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -208,10 +221,35 @@ export const PrintCenterPage: React.FC = () => {
     return unsub;
   }, []);
 
-  // Live user print orders
+  // Lazy-load uploaded product photos when hasImage === true
+  useEffect(() => {
+    let active = true;
+    const toFetch = products.filter((p) => p.hasImage && !productImageMap[p.id]);
+    if (toFetch.length === 0) return;
+    void Promise.all(
+      toFetch.map(async (p) => {
+        try {
+          const snap = await getDoc(doc(db, 'libraryProductImages', p.id));
+          if (snap.exists() && active) {
+            const data = snap.data() as LibraryProductImage;
+            if (data.dataUrl) {
+              setProductImageMap((prev) => (prev[p.id] ? prev : {...prev, [p.id]: data.dataUrl}));
+            }
+          }
+        } catch {
+          // Non-blocking image fetch
+        }
+      }),
+    );
+    return () => {
+      active = false;
+    };
+  }, [products, productImageMap]);
+
+  // Live user print orders (skip for librarians — libraries receive orders, never submit them)
   const userUid = user?.uid ?? null;
   useEffect(() => {
-    if (!authReady || !userUid) {
+    if (!authReady || !userUid || isLibrarian) {
       setMyOrders([]);
       setLoadingOrders(false);
       return;
@@ -471,17 +509,129 @@ export const PrintCenterPage: React.FC = () => {
     }
   };
 
+  const availableLibraries = useMemo<ChatTargetLibrary[]>(() => {
+    const libs = publicStaff
+      .filter((s) => s.role === 'librarian' && s.isActive)
+      .map((s) => ({
+        uid: s.uid,
+        name: s.specialty || s.displayName || 'المكتبة',
+        photoURL: s.photoURL || libraryLogoUrl || undefined,
+      }));
+    if (libs.length > 0) return libs;
+    return [
+      {
+        uid: 'main',
+        name: libraryInfo.libraryName || 'مكتبة منصة المذاكرة',
+        photoURL: libraryLogoUrl || undefined,
+      },
+    ];
+  }, [publicStaff, libraryInfo.libraryName, libraryLogoUrl]);
+
+  const unreadUserChatsCount = useMemo(
+    () => myChats.reduce((sum, t) => sum + (t.unreadForUser || 0), 0),
+    [myChats],
+  );
+
+  // Live user's direct library chats
+  useEffect(() => {
+    if (!authReady || !userUid || isLibrarian) {
+      setMyChats([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'libraryChatThreads'), where('userUid', '==', userUid), limit(50)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as LibraryChatThread)
+          .sort((a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0));
+        setMyChats(list);
+      },
+      () => setMyChats([]),
+    );
+    return unsub;
+  }, [authReady, userUid, isLibrarian]);
+
+  // Keep librarian strictly on products view inside /print
+  useEffect(() => {
+    if (isLibrarian && tab !== 'products') {
+      setTab('products');
+    }
+  }, [isLibrarian, tab]);
+
   return (
     <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
       <div className="space-y-2">
         <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">المكتبة والطباعة</h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          تصفح منتجات المكتبة وأسعارها (عرض وسعر فقط)، أو أرسل ملفك للطباعة مع تحديد موعد الاستلام لتصلك إشارة الاستلام والجاهزية فورًا.
+          {isLibrarian
+            ? 'معاينة منتجات المكتبة وأسعارها كما تظهر للطلاب والمعلمين.'
+            : 'تصفح منتجات المكتبة بصورتها وسعرها فقط، أو أرسل ملفك للطباعة، أو تواصل مباشرة مع أي مكتبة داخل المنصة.'}
         </p>
       </div>
 
       {/* Public Library Phone & Contact Info */}
       <LibraryContactBar />
+
+      {isLibrarian && (
+        <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100">
+            أنت مسجل بحساب المكتبة — دورك هو عرض المنتجات واستقبال طلبات الطباعة والرد على المحادثات.
+          </div>
+          <Link
+            to="/admin?tab=print"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-bold text-white hover:bg-[#0842A0]"
+          >
+            <Printer className="w-4 h-4" />
+            فتح لوحة المكتبة
+          </Link>
+        </div>
+      )}
+
+      {/* Available Libraries — Direct Chat Bar (Students, Teachers, Admins) */}
+      {!isLibrarian && availableLibraries.length > 0 && (
+        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <MessageCircle className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
+              محادثة مباشرة مع المكتبات ({availableLibraries.length})
+            </h2>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              متاحة للطلاب والمعلمين والإدارة للاستفسار عن أي منتج أو طلب طباعة
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {availableLibraries.map((lib) => (
+              <div
+                key={lib.uid}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {lib.photoURL ? (
+                    <img
+                      src={lib.photoURL}
+                      alt={lib.name}
+                      className="h-10 w-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                    />
+                  ) : (
+                    <UserAvatar name={lib.name} size="sm" />
+                  )}
+                  <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                    {lib.name}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveChatLibrary(lib)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] shrink-0 cursor-pointer"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  محادثة
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Section Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
@@ -497,30 +647,51 @@ export const PrintCenterPage: React.FC = () => {
           <ShoppingBag className="w-4 h-4" />
           منتجات المكتبة والأسعار ({products.length})
         </button>
-        <button
-          type="button"
-          onClick={() => setTab('new_order')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
-            tab === 'new_order'
-              ? 'bg-[#0B57D0] text-white'
-              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Printer className="w-4 h-4" />
-          رفع ملف للطباعة
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('my_orders')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
-            tab === 'my_orders'
-              ? 'bg-[#0B57D0] text-white'
-              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Package className="w-4 h-4" />
-          طلباتي {activeOrderCount > 0 ? `(${activeOrderCount})` : ''}
-        </button>
+        {!isLibrarian && (
+          <>
+            <button
+              type="button"
+              onClick={() => setTab('new_order')}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
+                tab === 'new_order'
+                  ? 'bg-[#0B57D0] text-white'
+                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Printer className="w-4 h-4" />
+              رفع ملف للطباعة
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('my_orders')}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
+                tab === 'my_orders'
+                  ? 'bg-[#0B57D0] text-white'
+                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Package className="w-4 h-4" />
+              طلباتي {activeOrderCount > 0 ? `(${activeOrderCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('my_chats')}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
+                tab === 'my_chats'
+                  ? 'bg-[#0B57D0] text-white'
+                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <MessageCircle className="w-4 h-4" />
+              محادثاتي ({myChats.length})
+              {unreadUserChatsCount > 0 && (
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
+                  {unreadUserChatsCount}
+                </span>
+              )}
+            </button>
+          </>
+        )}
       </div>
 
       {/* TAB 1: PRODUCTS (VIEW + PRICE ONLY) */}
@@ -584,15 +755,17 @@ export const PrintCenterPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredProducts.map((p) => (
+              {filteredProducts.map((p) => {
+                const imgSrc = productImageMap[p.id] || p.imageUrl || '';
+                return (
                 <article
                   key={p.id}
                   className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
                 >
-                  {p.imageUrl && (
+                  {imgSrc && (
                     <div className="h-44 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                       <img
-                        src={p.imageUrl}
+                        src={imgSrc}
                         alt={p.title}
                         loading="lazy"
                         className="h-full w-full object-cover"
@@ -630,7 +803,8 @@ export const PrintCenterPage: React.FC = () => {
                     </div>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
           <p className="text-xs text-slate-500 dark:text-slate-400 text-center">
@@ -640,7 +814,7 @@ export const PrintCenterPage: React.FC = () => {
       )}
 
       {/* TAB 2: NEW PRINT ORDER */}
-      {tab === 'new_order' && (
+      {!isLibrarian && tab === 'new_order' && (
         <section className="max-w-2xl">
           {!user ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-4">
@@ -878,7 +1052,7 @@ export const PrintCenterPage: React.FC = () => {
       )}
 
       {/* TAB 3: MY PRINT ORDERS */}
-      {tab === 'my_orders' && (
+      {!isLibrarian && tab === 'my_orders' && (
         <section className="space-y-4">
           {!user ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">
@@ -1037,6 +1211,75 @@ export const PrintCenterPage: React.FC = () => {
           )}
         </section>
       )}
+
+      {/* TAB 4: MY DIRECT CHATS WITH LIBRARIES */}
+      {!isLibrarian && tab === 'my_chats' && (
+        <section className="space-y-4">
+          {!user ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-4">
+              <MessageCircle className="w-10 h-10 text-[#0B57D0] mx-auto" />
+              <div className="font-bold text-slate-900 dark:text-white">سجّل الدخول لعرض محادثاتك مع المكتبات</div>
+              <button
+                type="button"
+                onClick={() => void loginWithGoogle()}
+                className="rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-bold text-white cursor-pointer"
+              >
+                تسجيل الدخول بحساب Google
+              </button>
+            </div>
+          ) : myChats.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-2">
+              <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+              <div className="font-bold text-slate-800 dark:text-slate-100">لا توجد محادثات بعد</div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                اضغط زر «محادثة» بجانب أي مكتبة بالأعلى لبدء التواصل المباشر.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {myChats.map((t) => {
+                const matchLib = availableLibraries.find((l) => l.uid === t.libraryUid);
+                return (
+                  <button
+                    key={t.threadId}
+                    type="button"
+                    onClick={() =>
+                      setActiveChatLibrary(
+                        matchLib || {uid: t.libraryUid, name: t.libraryName, photoURL: libraryLogoUrl || undefined},
+                      )
+                    }
+                    className="w-full text-right rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between gap-3 hover:border-[#0B57D0] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <UserAvatar name={t.libraryName} photoURL={matchLib?.photoURL} size="sm" />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                            {t.libraryName}
+                          </span>
+                          {t.unreadForUser > 0 && (
+                            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
+                              {t.unreadForUser}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {t.lastMessageText}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[11px] text-slate-400 shrink-0">
+                      {formatArabicDate(t.updatedAt)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      <LibraryChatDrawer library={activeChatLibrary} onClose={() => setActiveChatLibrary(null)} />
     </main>
   );
 };
