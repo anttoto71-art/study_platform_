@@ -1532,13 +1532,16 @@ service cloud.firestore {
         isFullAdmin() ||
         (teacherCanLive() && incoming().approvalStatus == 'pending' && incoming().status == 'scheduled' && incoming().hostUid == request.auth.uid)
       );
-      allow update: if isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().roomName == existing().roomName && incoming().updatedAt == request.time && (
-        isFullAdmin() ||
-        (teacherCanLive() && existing().createdBy == request.auth.uid && (
-          ((!('approvalStatus' in existing()) || existing().approvalStatus == 'approved') && (!('approvalStatus' in incoming()) || incoming().approvalStatus == existing().approvalStatus)) ||
-          (existing().approvalStatus in ['pending', 'rejected'] && incoming().approvalStatus == existing().approvalStatus && incoming().status == 'scheduled' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'scheduledAt', 'durationMinutes', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'updatedAt']))
-        )) ||
-        (isVerifiedUser() && 'hostUid' in existing() && existing().hostUid == request.auth.uid && (!('approvalStatus' in existing()) || existing().approvalStatus == 'approved') && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeProvider', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'updatedAt']))
+      allow update: if isValidId(sessionId) && incoming().updatedAt == request.time && (
+        (isFullAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) && incoming().status == 'ended') ||
+        (isValidLiveSession(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().roomName == existing().roomName && (
+          isFullAdmin() ||
+          (teacherCanLive() && existing().createdBy == request.auth.uid && (
+            ((!('approvalStatus' in existing()) || existing().approvalStatus == 'approved') && (!('approvalStatus' in incoming()) || incoming().approvalStatus == existing().approvalStatus)) ||
+            (existing().approvalStatus in ['pending', 'rejected'] && incoming().approvalStatus == existing().approvalStatus && incoming().status == 'scheduled' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'scheduledAt', 'durationMinutes', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'updatedAt']))
+          )) ||
+          (isVerifiedUser() && 'hostUid' in existing() && existing().hostUid == request.auth.uid && (!('approvalStatus' in existing()) || existing().approvalStatus == 'approved') && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeProvider', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'updatedAt']))
+        ))
       );
       allow delete: if isValidId(sessionId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid && staffCanDeleteOwn()));
 
