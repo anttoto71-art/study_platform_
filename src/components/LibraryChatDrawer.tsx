@@ -57,7 +57,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     .trim()
     .slice(0, 120);
 
-  // Subscribe to messages for the active thread and clear unreadForUser
+  // Subscribe to thread metadata first; attach messages listener only once thread exists
   useEffect(() => {
     if (!threadId || !user || !library) {
       setMessages([]);
@@ -65,6 +65,8 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     }
     setLoading(true);
     let active = true;
+    let unsubMsgs: (() => void) | null = null;
+    let clearedUnread = false;
 
     const threadRef = doc(db, 'libraryChatThreads', threadId);
     const msgsQuery = query(
@@ -73,13 +75,40 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
       limit(120),
     );
 
-    const unsubMsgs = onSnapshot(
-      msgsQuery,
+    const unsubThread = onSnapshot(
+      threadRef,
       (snap) => {
         if (!active) return;
-        setMessages(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryChatMessage, 'id'>)})));
-        setLoading(false);
-        window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
+        if (!snap.exists()) {
+          if (unsubMsgs) {
+            unsubMsgs();
+            unsubMsgs = null;
+          }
+          setMessages([]);
+          setLoading(false);
+          return;
+        }
+        const data = snap.data() as LibraryChatThread;
+        if (!clearedUnread && data.unreadForUser > 0 && user.emailVerified) {
+          clearedUnread = true;
+          void updateDoc(threadRef, {unreadForUser: 0, updatedAt: serverTimestamp()}).catch(() => {});
+        }
+        if (!unsubMsgs) {
+          unsubMsgs = onSnapshot(
+            msgsQuery,
+            (msgSnap) => {
+              if (!active) return;
+              setMessages(msgSnap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryChatMessage, 'id'>)})));
+              setLoading(false);
+              window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
+            },
+            () => {
+              if (!active) return;
+              setMessages([]);
+              setLoading(false);
+            },
+          );
+        }
       },
       () => {
         if (!active) return;
@@ -88,19 +117,10 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
       },
     );
 
-    void getDoc(threadRef)
-      .then((snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as LibraryChatThread;
-        if (data.unreadForUser > 0) {
-          void updateDoc(threadRef, {unreadForUser: 0, updatedAt: serverTimestamp()}).catch(() => {});
-        }
-      })
-      .catch(() => {});
-
     return () => {
       active = false;
-      unsubMsgs();
+      unsubThread();
+      if (unsubMsgs) unsubMsgs();
     };
   }, [threadId, user, library]);
 
@@ -110,17 +130,22 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     e.preventDefault();
     const clean = text.trim().slice(0, 1000);
     if (!clean || !user || !threadId || sending) return;
+    if (!user.emailVerified) {
+      showToast('يرجى توثيق بريدك الإلكتروني أولًا لإرسال رسالة للمكتبة.', 'error');
+      return;
+    }
     setSending(true);
     try {
       const threadRef = doc(db, 'libraryChatThreads', threadId);
       const snap = await getDoc(threadRef);
       const preview = clean.slice(0, 400);
+      const safeLibraryName = (library.name || 'المكتبة').trim().slice(0, 120) || 'المكتبة';
 
       if (!snap.exists()) {
         await setDoc(threadRef, {
           threadId,
           libraryUid: library.uid,
-          libraryName: library.name.slice(0, 120),
+          libraryName: safeLibraryName,
           userUid: user.uid,
           userName: senderName || 'مستخدم',
           userRole: senderRole,

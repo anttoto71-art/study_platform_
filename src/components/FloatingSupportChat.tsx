@@ -151,6 +151,7 @@ export const FloatingSupportChat: React.FC = () => {
     profile,
     isAdmin,
     isFullAdmin,
+    adminRole,
     adminDisplayName,
     adminPhotoURL,
     activeSubjectNames,
@@ -207,10 +208,12 @@ export const FloatingSupportChat: React.FC = () => {
   const userUid = user?.uid ?? null;
   const studentGradeId = isSupportedGrade(profile?.gradeId ?? 0) ? profile!.gradeId : 4;
   const studentNameClean = (
-    profile?.displayName ||
-    user?.displayName ||
-    user?.email?.split('@')[0] ||
-    'طالب'
+    adminRole === 'teacher' || adminRole === 'librarian'
+      ? adminDisplayName || user?.displayName || (adminRole === 'teacher' ? 'معلم' : 'مكتبة')
+      : profile?.displayName ||
+        user?.displayName ||
+        user?.email?.split('@')[0] ||
+        'طالب'
   )
     .trim()
     .slice(0, 100);
@@ -893,7 +896,8 @@ export const FloatingSupportChat: React.FC = () => {
           url: '/admin',
         });
       }
-    } catch {
+    } catch (err) {
+      console.error('Support chat send error:', err);
       showToast('تعذر إرسال الرسالة. تأكد من الاتصال بالإنترنت.', 'error');
     } finally {
       setSending(false);

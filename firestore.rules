@@ -283,10 +283,12 @@ service cloud.firestore {
     }
 
     function isLibraryChatParticipant(threadId) {
-      let thread = get(/databases/$(database)/documents/libraryChatThreads/$(threadId)).data;
-      return isViewerOrAdmin() ||
-        thread.userUid == request.auth.uid ||
-        (isActiveLibrarian() && (thread.libraryUid == request.auth.uid || thread.libraryUid == 'main'));
+      let path = /databases/$(database)/documents/libraryChatThreads/$(threadId);
+      return exists(path) && (
+        isViewerOrAdmin() ||
+        get(path).data.userUid == request.auth.uid ||
+        (isActiveLibrarian() && (get(path).data.libraryUid == request.auth.uid || get(path).data.libraryUid == 'main'))
+      );
     }
 
     function isValidPrintOrder(data) {
@@ -951,8 +953,12 @@ service cloud.firestore {
     match /libraryChatThreads/{threadId} {
       allow get: if isSignedIn() && isValidId(threadId) && (
         isViewerOrAdmin() ||
-        resource.data.userUid == request.auth.uid ||
-        (isActiveLibrarian() && (resource.data.libraryUid == request.auth.uid || resource.data.libraryUid == 'main'))
+        (resource == null && threadId.matches('^[a-zA-Z0-9_\\-]+__' + request.auth.uid + '$')) ||
+        (resource != null && resource.data.userUid == request.auth.uid) ||
+        (isActiveLibrarian() && (
+          (resource == null && threadId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$')) ||
+          (resource != null && (resource.data.libraryUid == request.auth.uid || resource.data.libraryUid == 'main'))
+        ))
       );
       allow list: if isSignedIn() && (
         isViewerOrAdmin() ||
@@ -968,7 +974,8 @@ service cloud.firestore {
       allow delete: if isFullAdmin() && isValidId(threadId);
 
       match /messages/{messageId} {
-        allow get, list: if isSignedIn() && isValidId(threadId) && isValidId(messageId) && isLibraryChatParticipant(threadId);
+        allow get: if isSignedIn() && isValidId(threadId) && isValidId(messageId) && isLibraryChatParticipant(threadId);
+        allow list: if isSignedIn() && isValidId(threadId) && isLibraryChatParticipant(threadId);
         allow create: if isVerifiedUser() && isValidId(threadId) && isValidId(messageId) && isValidLibraryChatMessage(incoming()) && incoming().senderUid == request.auth.uid && incoming().createdAt == request.time && isLibraryChatParticipant(threadId);
         allow delete: if isFullAdmin() && isValidId(threadId) && isValidId(messageId);
       }
@@ -1333,10 +1340,10 @@ service cloud.firestore {
     match /supportChats/{studentId} {
       allow get: if isSignedIn() && isValidId(studentId) && (isOwner(studentId) || isViewerOrAdmin());
       allow list: if isViewerOrAdmin();
-      allow create: if isVerifiedUser() && !isStaff() && isValidId(studentId) && isOwner(studentId) && isValidSupportChat(incoming()) && incoming().studentUid == studentId && incoming().status in ['ai', 'waiting_admin'] && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && !isViewerOrAdmin() && isValidId(studentId) && isOwner(studentId) && isValidSupportChat(incoming()) && incoming().studentUid == studentId && incoming().status in ['ai', 'waiting_admin'] && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(studentId) && isValidSupportChat(incoming()) && incoming().studentUid == existing().studentUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
         (isFullAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'adminLastReadAt', 'updatedAt'])) ||
-        (isOwner(studentId) && !isStaff() && (incoming().status == existing().status || incoming().status in ['ai', 'waiting_admin']) && incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentEmail', 'studentPhotoURL', 'gradeId', 'status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'studentLastReadAt', 'updatedAt']))
+        (isOwner(studentId) && !isViewerOrAdmin() && (incoming().status == existing().status || incoming().status in ['ai', 'waiting_admin']) && incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentEmail', 'studentPhotoURL', 'gradeId', 'status', 'lastMessageText', 'lastMessageSender', 'lastMessageAt', 'unreadForAdmin', 'unreadForStudent', 'studentLastReadAt', 'updatedAt']))
       );
       allow delete: if isFullAdmin() && isValidId(studentId);
 
@@ -1344,7 +1351,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(studentId) && isValidId(messageId) && (isOwner(studentId) || isViewerOrAdmin());
         allow list: if isSignedIn() && isValidId(studentId) && (isOwner(studentId) || isViewerOrAdmin());
         allow create: if isVerifiedUser() && isValidId(studentId) && isValidId(messageId) && isValidSupportChatMessage(incoming()) && incoming().createdAt == request.time && (
-          (isOwner(studentId) && !isStaff() && incoming().sender in ['student', 'ai', 'system']) ||
+          (isOwner(studentId) && !isViewerOrAdmin() && incoming().sender in ['student', 'ai', 'system']) ||
           (isFullAdmin() && incoming().sender in ['admin', 'system'])
         );
         allow update: if isFullAdmin() && isValidId(studentId) && isValidId(messageId) && isValidSupportChatMessage(incoming()) && incoming().sender == existing().sender && incoming().text == existing().text && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['senderName', 'senderPhotoURL', 'senderUid']);
