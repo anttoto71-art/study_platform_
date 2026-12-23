@@ -31,7 +31,6 @@ import {
 import {useSEO} from '../utils/seo';
 import {getBookmarks, getRecentFile} from '../utils/storage';
 import {formatArabicDate} from '../utils/arabic';
-import {LibraryContactBar} from '../components/LibraryContactBar';
 import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
 import {HomeHeroBanner} from '../components/HomeHeroBanner';
 
@@ -694,8 +693,6 @@ export const HomePage: React.FC = () => {
             </div>
           </div>
         </section>
-
-        <LibraryContactBar showPrintCta compact />
       </main>
     );
   }
@@ -851,8 +848,6 @@ export const HomePage: React.FC = () => {
           ))}
         </div>
       </section>
-
-      <LibraryContactBar showPrintCta />
     </main>
   );
 };
