@@ -5,26 +5,64 @@ import {useApp} from '../contexts/AppContext';
 import {ADMIN_ROLE_LABELS} from '../types';
 import {UserAvatar} from './UserAvatar';
 
-const STUDENT_NAV_LINKS = [
+interface NavLinkItem {
+  to: string;
+  label: string;
+  match?: (pathname: string, search: string) => boolean;
+}
+
+const STUDENT_NAV_LINKS: NavLinkItem[] = [
   {to: '/', label: 'الرئيسية'},
-  {to: '/library', label: 'المكتبة'},
-  {to: '/print', label: 'الطباعة والمنتجات'},
+  {to: '/library', label: 'المناهج والملازم'},
   {to: '/exams', label: 'الامتحانات'},
-  {to: '/live', label: 'الحصص المباشرة'},
-  {to: '/results', label: 'نتايجي'},
+  {to: '/practice', label: 'تدريب الأخطاء'},
+  {to: '/live', label: 'الحصص'},
+  {to: '/results', label: 'نتائجي'},
   {to: '/leaderboard', label: 'لوحة الشرف'},
+  {to: '/print', label: 'الطباعة'},
 ];
 
-const STAFF_NAV_LINKS = [
+const TEACHER_NAV_LINKS: NavLinkItem[] = [
   {to: '/', label: 'الرئيسية'},
-  {to: '/library', label: 'المكتبة'},
-  {to: '/print', label: 'الطباعة والمنتجات'},
+  {to: '/library', label: 'المناهج والملازم'},
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص المباشرة'},
+  {to: '/print', label: 'طلب طباعة'},
 ];
 
-const LIBRARIAN_NAV_LINKS = [
-  {to: '/print', label: 'المنتجات والطباعة'},
+const ADMIN_NAV_LINKS: NavLinkItem[] = [
+  {to: '/library', label: 'المناهج والملازم'},
+  {to: '/exams', label: 'الامتحانات'},
+  {to: '/live', label: 'الحصص المباشرة'},
+  {to: '/print', label: 'الطباعة والمنتجات'},
+];
+
+const LIBRARIAN_NAV_LINKS: NavLinkItem[] = [
+  {
+    to: '/admin?tab=print&section=orders',
+    label: 'الطلبات',
+    match: (p, s) => {
+      if (!p.startsWith('/admin')) return false;
+      const sp = new URLSearchParams(s);
+      const sec = sp.get('section');
+      return !sec || sec === 'orders';
+    },
+  },
+  {
+    to: '/admin?tab=print&section=products',
+    label: 'المنتجات',
+    match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'products',
+  },
+  {
+    to: '/admin?tab=print&section=messages',
+    label: 'الرسائل',
+    match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'messages',
+  },
+  {
+    to: '/admin?tab=print&section=info',
+    label: 'بيانات المكتبة',
+    match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'info',
+  },
 ];
 
 export const Header: React.FC = () => {
@@ -54,11 +92,15 @@ export const Header: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
+  const isLinkActive = (item: NavLinkItem) => {
+    if (item.match) return item.match(location.pathname, location.search);
+    return item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to);
+  };
   const isActive = (path: string) =>
     path === '/' ? location.pathname === '/' : location.pathname.startsWith(path);
 
   const effectiveIsStaff = authReady ? isStaff : Boolean(cachedUiHint?.isAdmin);
-  const panelLabel = isTeacher ? 'لوحة المعلم' : isLibrarian ? 'لوحة المكتبة' : 'لوحة الإدارة';
+  const panelLabel = isTeacher ? 'لوحة المعلم' : isLibrarian ? 'لوحة المطبعة' : 'لوحة الإدارة';
   const roleHeaderLabel = (() => {
     if (isFullAdmin) return 'حساب إدارة المنصة';
     if (isAdmin) return 'حساب مشرف (عرض فقط)';
@@ -73,7 +115,8 @@ export const Header: React.FC = () => {
   const navLinks = (() => {
     if (isPendingStaff) return [];
     if (isLibrarian) return LIBRARIAN_NAV_LINKS;
-    if (effectiveIsStaff) return STAFF_NAV_LINKS;
+    if (isTeacher) return TEACHER_NAV_LINKS;
+    if (isAdmin || (!authReady && cachedUiHint?.isAdmin)) return ADMIN_NAV_LINKS;
     return STUDENT_NAV_LINKS;
   })();
 
@@ -81,7 +124,7 @@ export const Header: React.FC = () => {
     if (!authReady) return cachedUiHint?.displayName || '';
     if (!user) return '';
     if (isStaff) {
-      return adminDisplayName || (cachedUiHint?.uid === user.uid ? cachedUiHint.displayName : '') || (isTeacher ? 'المعلم' : isLibrarian ? 'المكتبة' : 'الإدارة');
+      return adminDisplayName || (cachedUiHint?.uid === user.uid ? cachedUiHint.displayName : '') || (isTeacher ? 'المعلم' : isLibrarian ? 'المطبعة' : 'الإدارة');
     }
     if (isPendingStaff) {
       return staffRequest?.displayName || 'طلب قيد المراجعة';
@@ -113,14 +156,14 @@ export const Header: React.FC = () => {
         </Link>
 
         {/* Zone 2: Role-tailored single-line navigation links */}
-        <nav className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium min-w-0">
+        <nav className="hidden lg:flex items-center gap-4 xl:gap-5 text-[13px] font-semibold min-w-0">
           {navLinks.map((link) => (
             <Link
               key={link.to}
               to={link.to}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                isActive(link.to)
-                  ? 'border-[#0B57D0] text-[#0B57D0] dark:text-blue-400 font-semibold'
+                isLinkActive(link)
+                  ? 'border-[#0B57D0] text-[#0B57D0] dark:text-blue-400 font-bold'
                   : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
               }`}
             >
@@ -160,19 +203,21 @@ export const Header: React.FC = () => {
             )
           ) : user ? (
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <Link
-                to="/notifications"
-                className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0"
-                aria-label="الإشعارات"
-                title="الإشعارات"
-              >
-                <Bell className="h-4.5 w-4.5" />
-                {showStudentUnread && (
-                  <span className="absolute -top-1.5 -left-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white dark:border-slate-950 bg-[#0B57D0] px-1 text-[10px] font-bold font-mono tabular-nums text-white">
-                    {unreadCount > 99 ? '99+' : unreadCount}
-                  </span>
-                )}
-              </Link>
+              {!isLibrarian && (
+                <Link
+                  to="/notifications"
+                  className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0"
+                  aria-label="الإشعارات"
+                  title="الإشعارات"
+                >
+                  <Bell className="h-4.5 w-4.5" />
+                  {showStudentUnread && (
+                    <span className="absolute -top-1.5 -left-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white dark:border-slate-950 bg-[#0B57D0] px-1 text-[10px] font-bold font-mono tabular-nums text-white">
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  )}
+                </Link>
+              )}
               <div className="relative">
                 <button
                   onClick={() => setMenuOpen((o) => !o)}
@@ -213,21 +258,23 @@ export const Header: React.FC = () => {
                       <User className="w-4 h-4 text-slate-500" />
                       {isStaff ? 'بيانات حسابي' : 'الملف الشخصي'}
                     </Link>
-                    <Link
-                      to="/notifications"
-                      onClick={() => setMenuOpen(false)}
-                      className="flex items-center justify-between px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Bell className="w-4 h-4 text-slate-500" />
-                        الإشعارات
-                      </span>
-                      {showStudentUnread && (
-                        <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0B57D0] px-1.5 text-[11px] font-bold font-mono tabular-nums text-white">
-                          {unreadCount > 99 ? '99+' : unreadCount}
+                    {!isLibrarian && (
+                      <Link
+                        to="/notifications"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex items-center justify-between px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Bell className="w-4 h-4 text-slate-500" />
+                          الإشعارات
                         </span>
-                      )}
-                    </Link>
+                        {showStudentUnread && (
+                          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0B57D0] px-1.5 text-[11px] font-bold font-mono tabular-nums text-white">
+                            {unreadCount > 99 ? '99+' : unreadCount}
+                          </span>
+                        )}
+                      </Link>
+                    )}
                     {!isStaff && !isPendingStaff && (
                       <Link
                         to="/practice"
@@ -295,7 +342,7 @@ export const Header: React.FC = () => {
 
           <button
             onClick={() => setMobileNavOpen((o) => !o)}
-            className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+            className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
             aria-label="القائمة"
           >
             {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -305,7 +352,7 @@ export const Header: React.FC = () => {
 
       {/* Mobile Navigation Panel */}
       {mobileNavOpen && (
-        <div className="md:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 flex flex-col gap-1">
+        <div className="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 flex flex-col gap-1">
           {isStaff && (
             <Link
               to="/admin"
@@ -322,7 +369,7 @@ export const Header: React.FC = () => {
               to={link.to}
               onClick={() => setMobileNavOpen(false)}
               className={`rounded-lg px-3 py-2.5 text-sm font-medium ${
-                isActive(link.to)
+                isLinkActive(link)
                   ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-400 font-semibold'
                   : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}

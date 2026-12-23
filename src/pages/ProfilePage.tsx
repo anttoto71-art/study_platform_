@@ -196,7 +196,9 @@ export const ProfilePage: React.FC = () => {
           <PushNotificationsPanel compact />
 
           <div className="rounded-xl border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-4 text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-            حساب الإدارة غير مرتبط بفصل دراسي ولا بمدرسة، ولا يُدرَج ضمن قائمة الطلاب أو لوحة الشرف. يمكنك تصفح ورفع ملفات وامتحانات جميع الصفوف (من الرابع الابتدائي حتى الثالث الإعدادي) وجميع الأقسام.
+            {isFullAdmin
+              ? 'حساب الإدارة غير مرتبط بفصل دراسي ولا بمدرسة، ولا يُدرَج ضمن قائمة الطلاب أو لوحة الشرف. يمكنك إدارة وتصفح جميع الصفوف (من الرابع الابتدائي حتى الثالث الإعدادي) وجميع أقسام المنصة والمطبعة.'
+              : 'حسابك بصلاحية مشاهد (عرض فقط) لمتابعة الإحصائيات والمحتوى والنتائج دون صلاحية الحذف أو التعديل. غير مرتبط بفصل دراسي ولا يُدرَج ضمن لوحة الشرف.'}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
@@ -212,7 +214,7 @@ export const ProfilePage: React.FC = () => {
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
               <Upload className="w-4 h-4" />
-              رفع ملفات المكتبة (كل الصفوف)
+              إدارة المناهج والملازم
             </Link>
             <Link
               to="/admin?tab=exams"
@@ -226,7 +228,7 @@ export const ProfilePage: React.FC = () => {
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
               <BookOpen className="w-4 h-4" />
-              معاينة كل المكتبة
+              معاينة المناهج والملازم
             </Link>
           </div>
         </div>
@@ -277,7 +279,7 @@ export const ProfilePage: React.FC = () => {
               <span>
                 <span className="text-slate-500">حالة نشر الامتحانات: </span>
                 <span className="font-bold">
-                  {adminMember?.requireApproval !== false ? 'تحتاج مراجعة الإدارة قبل النشر' : 'نشر مباشر للطلاب'}
+                  {adminMember?.requireApproval === true ? 'تحتاج مراجعة الإدارة قبل النشر' : 'نشر مباشر للطلاب'}
                 </span>
               </span>
               <span>
@@ -286,7 +288,7 @@ export const ProfilePage: React.FC = () => {
               </span>
               <span>
                 <span className="text-slate-500">إرسال إشعارات: </span>
-                <span className="font-bold">{adminMember?.canBroadcast ? 'مفعّل' : 'من الإدارة فقط'}</span>
+                <span className="font-bold">{adminMember?.canBroadcast !== false ? 'مفعّل' : 'من الإدارة فقط'}</span>
               </span>
             </div>
             {subjects.length > 0 && (
@@ -327,14 +329,14 @@ export const ProfilePage: React.FC = () => {
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
               <Printer className="w-4 h-4" />
-              رفع ملف للمكتبة للطباعة
+              طلباتي للمطبعة
             </Link>
             <Link
               to="/library"
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
               <BookOpen className="w-4 h-4" />
-              تصفح المكتبة التعليمية
+              تصفح المناهج والملازم
             </Link>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -369,7 +371,7 @@ export const ProfilePage: React.FC = () => {
               <div className="space-y-1 min-w-0">
                 <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">
                   <Printer className="w-4 h-4 shrink-0" />
-                  حساب المكتبة (المنتجات والطباعة)
+                  حساب مكتبة الطباعة والمنتجات
                 </div>
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white truncate">
                   {libDisplayName}
@@ -435,22 +437,36 @@ export const ProfilePage: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <Link
-              to="/admin?tab=print"
+              to="/admin?tab=print&section=orders"
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-3 text-sm font-semibold text-white hover:bg-[#0842A0]"
             >
               <Printer className="w-4 h-4" />
-              إدارة طلبات الطباعة
+              طلبات الطباعة
+            </Link>
+            <Link
+              to="/admin?tab=print&section=products"
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              المنتجات والأسعار
+            </Link>
+            <Link
+              to="/admin?tab=print&section=messages"
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <MessageCircle className="w-4 h-4" />
+              رسائل العملاء
             </Link>
             <Link
               to="/print"
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
               <ShoppingBag className="w-4 h-4" />
-              معاينة صفحة المنتجات والطباعة
+              معاينة صفحة مركز الطباعة
             </Link>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            يمكنك تعديل اسم وصورة ورقم ومواعيد المكتبة والمنتجات مباشرة من «لوحة المكتبة».
+            يمكنك تعديل اسم وصورة ورقم ومواعيد المكتبة والمنتجات مباشرة من «لوحة المطبعة».
           </p>
         </div>
       </main>

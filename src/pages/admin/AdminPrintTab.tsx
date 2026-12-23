@@ -1,4 +1,5 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {useSearchParams} from 'react-router-dom';
 import {
   CheckCircle2,
   Clock,
@@ -73,9 +74,24 @@ function getStatusBadgeClass(status: PrintOrderStatus): string {
   }
 }
 
+const VALID_INNER_TABS: InnerTab[] = ['orders', 'products', 'messages', 'info'];
+
 export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, onAudit, showToast}) => {
   const {libraryInfo, libraryLogoUrl, isFullAdmin} = useApp();
-  const [innerTab, setInnerTab] = useState<InnerTab>('orders');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const sectionParam = searchParams.get('section') as InnerTab | null;
+  const innerTab: InnerTab =
+    sectionParam && VALID_INNER_TABS.includes(sectionParam) ? sectionParam : 'orders';
+
+  const setInnerTab = useCallback(
+    (next: InnerTab) => {
+      const sp = new URLSearchParams(searchParams);
+      if (next === 'orders') sp.delete('section');
+      else sp.set('section', next);
+      setSearchParams(sp, {replace: true});
+    },
+    [searchParams, setSearchParams],
+  );
 
   // Library Info state
   const [libName, setLibName] = useState(libraryInfo.libraryName);

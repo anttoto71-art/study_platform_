@@ -582,7 +582,7 @@ export const PrintCenterPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-bold text-white hover:bg-[#0842A0]"
           >
             <Printer className="w-4 h-4" />
-            فتح لوحة المكتبة
+            فتح لوحة المطبعة
           </Link>
         </div>
       )}

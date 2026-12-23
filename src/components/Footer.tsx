@@ -10,7 +10,7 @@ export const Footer: React.FC = () => {
   const panelLabel = isTeacher
     ? 'الدخول إلى لوحة المعلم'
     : isLibrarian
-      ? 'الدخول إلى لوحة المكتبة'
+      ? 'الدخول إلى لوحة المطبعة'
       : 'الدخول إلى لوحة الإدارة';
 
   return (
@@ -20,7 +20,7 @@ export const Footer: React.FC = () => {
           <div>
             <div className="text-lg font-extrabold text-slate-900 dark:text-white">منصة المذاكرة</div>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-xs">
-              مكتبة تعليمية شاملة وامتحانات إلكترونية بتصحيح فوري وذكي للصفوف من الرابع الابتدائي حتى الثالث الإعدادي.
+              منصة تعليمية شاملة للمناهج والملازم والامتحانات الإلكترونية بتصحيح فوري وذكي للصفوف من الرابع الابتدائي حتى الثالث الإعدادي.
             </p>
           </div>
 
@@ -29,7 +29,7 @@ export const Footer: React.FC = () => {
             {!isLibrarian && (
               <>
                 <Link to="/library/textbooks" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
-                  الكتاب المدرسي
+                  المناهج والكتب المدرسية
                 </Link>
                 <Link to="/library/notes" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
                   الملازم والملخصات
@@ -37,7 +37,7 @@ export const Footer: React.FC = () => {
               </>
             )}
             <Link to="/print" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
-              المكتبة والطباعة ومنتجاتها
+              مركز الطباعة والمنتجات
             </Link>
             {!isLibrarian && (
               <Link to="/exams" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">

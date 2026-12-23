@@ -146,6 +146,7 @@ const STARTER_NOTIF_TEMPLATES: Array<{id: string; label: string; title: string; 
 
 type AdminTab =
   | 'overview'
+  | 'teacher_home'
   | 'students'
   | 'results'
   | 'exams'
@@ -163,6 +164,7 @@ type AdminTab =
 
 const VALID_TABS: AdminTab[] = [
   'overview',
+  'teacher_home',
   'students',
   'results',
   'exams',
@@ -177,6 +179,13 @@ const VALID_TABS: AdminTab[] = [
   'support',
   'settings',
   'admins',
+];
+
+const ADMIN_NAV_GROUPS: Array<{title: string; ids: AdminTab[]}> = [
+  {title: 'المتابعة اليومية', ids: ['overview', 'students', 'support']},
+  {title: 'التعليم والمحتوى', ids: ['subjects', 'content', 'exams', 'results', 'monitor', 'live']},
+  {title: 'المطبعة والمنتجات', ids: ['print']},
+  {title: 'النظام والإدارة', ids: ['notifications', 'ai', 'alerts', 'admins', 'settings']},
 ];
 
 export const AdminPage: React.FC = () => {
@@ -204,9 +213,9 @@ export const AdminPage: React.FC = () => {
   const tabParam = searchParams.get('tab') as AdminTab | null;
 
   const allowedTabIds = useMemo<AdminTab[]>(() => {
-    if (isAdmin) return VALID_TABS;
+    if (isAdmin) return VALID_TABS.filter((id) => id !== 'teacher_home');
     if (isTeacher) {
-      const list: AdminTab[] = ['exams', 'content', 'results'];
+      const list: AdminTab[] = ['teacher_home', 'exams', 'content', 'results'];
       if (adminMember?.canLive !== false) list.push('live');
       list.push('support');
       return list;
@@ -218,7 +227,7 @@ export const AdminPage: React.FC = () => {
   const defaultTab: AdminTab = allowedTabIds[0] || 'overview';
 
   const [tab, setTabState] = useState<AdminTab>(
-    tabParam && VALID_TABS.includes(tabParam) ? tabParam : 'overview',
+    tabParam && VALID_TABS.includes(tabParam) ? tabParam : defaultTab,
   );
   const setTab = useCallback(
     (next: AdminTab) => {
@@ -1426,33 +1435,35 @@ export const AdminPage: React.FC = () => {
   }
 
   const allNavItems: Array<{id: AdminTab; label: string; icon: React.ReactNode; badge?: number}> = [
-    {id: 'overview', label: 'الرئيسية', icon: <LayoutDashboard className="w-4 h-4" />},
+    {id: 'overview', label: 'ملخص المنصة', icon: <LayoutDashboard className="w-4 h-4" />},
+    {id: 'teacher_home', label: 'ملخصي', icon: <LayoutDashboard className="w-4 h-4" />},
     {id: 'students', label: 'الطلاب', icon: <Users className="w-4 h-4" />, badge: students.length},
-    {id: 'results', label: 'النتائج', icon: <ClipboardList className="w-4 h-4" />, badge: pendingAttempts.length || undefined},
-    {id: 'exams', label: 'الامتحانات', icon: <FileBarChart className="w-4 h-4" />, badge: exams.length},
-    {id: 'monitor', label: 'مراقبة الامتحانات', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
-    {id: 'live', label: 'الحصص المباشرة', icon: <Video className="w-4 h-4" />},
-    {id: 'print', label: 'الطباعة والمنتجات', icon: <Printer className="w-4 h-4" />},
-    {id: 'content', label: 'المحتوى والمكتبة', icon: <BookOpen className="w-4 h-4" />, badge: libraryItems.length || undefined},
+    {id: 'results', label: isTeacher ? 'نتائج طلابي' : 'النتائج والتصحيح', icon: <ClipboardList className="w-4 h-4" />, badge: pendingAttempts.length || undefined},
+    {id: 'exams', label: isTeacher ? 'امتحاناتي' : 'الامتحانات', icon: <FileBarChart className="w-4 h-4" />, badge: exams.length},
+    {id: 'monitor', label: 'مراقبة المؤقت', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
+    {id: 'live', label: isTeacher ? 'حصصي المباشرة' : 'الحصص المباشرة', icon: <Video className="w-4 h-4" />},
+    {id: 'print', label: 'طلبات الطباعة والمنتجات', icon: <Printer className="w-4 h-4" />},
+    {id: 'content', label: isTeacher ? 'ملفاتي وملازمي' : 'المناهج والملازم', icon: <BookOpen className="w-4 h-4" />, badge: libraryItems.length || undefined},
     {id: 'subjects', label: 'المواد الدراسية', icon: <BookMarked className="w-4 h-4" />, badge: activeSubjectNames.length || undefined},
-    {id: 'notifications', label: 'إرسال إشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
+    {id: 'notifications', label: 'الإشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
     {id: 'ai', label: 'الذكاء الاصطناعي', icon: <Sparkles className="w-4 h-4" />},
-    {id: 'alerts', label: 'التنبيهات والتقرير', icon: <AlertCircle className="w-4 h-4" />, badge: openAlerts.length || undefined},
+    {id: 'alerts', label: 'التنبيهات والتدقيق', icon: <AlertCircle className="w-4 h-4" />, badge: openAlerts.length || undefined},
     {
       id: 'support',
-      label: isTeacher ? 'بلاغات الأسئلة' : 'طلبات الطلاب والبلاغات',
+      label: isTeacher ? 'بلاغات الأسئلة' : 'طلبات الدعم والبلاغات',
       icon: <MessageSquare className="w-4 h-4" />,
       badge: (isAdmin ? pendingSupport.length : 0) + openQuestionReports.length || undefined,
     },
     {id: 'settings', label: 'الإعدادات', icon: <Settings className="w-4 h-4" />},
     {
       id: 'admins',
-      label: 'الإدارة والمعلمون والمكتبة',
+      label: 'الفريق والصلاحيات',
       icon: <Shield className="w-4 h-4" />,
       badge: pendingStaffReqCount || undefined,
     },
   ];
   const navItems = allNavItems.filter((item) => allowedTabIds.includes(item.id));
+  const navItemById = new Map(navItems.map((item) => [item.id, item]));
 
   const pwaStats = useMemo(() => {
     let installed = 0;
@@ -1471,55 +1482,215 @@ export const AdminPage: React.FC = () => {
     [pwaDevices, pwaFilter],
   );
 
-  const panelTitle = isTeacher ? 'لوحة المعلم' : isLibrarian ? 'لوحة المكتبة' : 'لوحة الإدارة';
+  const panelTitle = isTeacher ? 'لوحة المعلم' : isLibrarian ? 'لوحة المطبعة والمنتجات' : 'لوحة الإدارة';
+
+  const renderNavButton = (item: {id: AdminTab; label: string; icon: React.ReactNode; badge?: number}) => (
+    <button
+      key={item.id}
+      onClick={() => setTab(item.id)}
+      className={`flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+        tab === item.id
+          ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-400 font-bold'
+          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+      }`}
+    >
+      <span className="flex items-center gap-2">
+        {item.icon}
+        {item.label}
+      </span>
+      {item.badge !== undefined && item.badge > 0 && (
+        <span className="font-mono tabular-nums text-[11px] opacity-80">{item.badge}</span>
+      )}
+    </button>
+  );
 
   return (
     <div className="mx-auto max-w-7xl w-full min-w-0 px-3 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
-      {/* Sidebar */}
-      <aside className="lg:w-60 max-w-full min-w-0 shrink-0 space-y-4">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1">
-          <div className="px-3 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
-            <div className="text-sm font-bold text-slate-900 dark:text-white">{panelTitle}</div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              الدور: {adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'مستخدم'}
-              {adminMember?.specialty ? ` · ${adminMember.specialty}` : ''}
+      {/* Sidebar (hidden for librarians since their 4 print tabs are directly at top of workspace) */}
+      {!isLibrarian && (
+        <aside className="lg:w-64 max-w-full min-w-0 shrink-0 space-y-4">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+            <div className="px-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="text-sm font-bold text-slate-900 dark:text-white">{panelTitle}</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                الدور: {adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'مستخدم'}
+                {adminMember?.specialty ? ` · ${adminMember.specialty}` : ''}
+              </div>
             </div>
+
+            {isAdmin ? (
+              <>
+                {/* Mobile flat scrollable list */}
+                <nav className="flex lg:hidden gap-1 overflow-x-auto pb-1">
+                  {navItems.map(renderNavButton)}
+                </nav>
+                {/* Desktop grouped navigation */}
+                <nav className="hidden lg:flex flex-col gap-3 pt-1">
+                  {ADMIN_NAV_GROUPS.map((group) => {
+                    const groupItems = group.ids
+                      .map((id) => navItemById.get(id))
+                      .filter((it): it is NonNullable<typeof it> => Boolean(it));
+                    if (groupItems.length === 0) return null;
+                    return (
+                      <div key={group.title} className="space-y-1">
+                        <div className="px-3 text-[11px] font-bold text-slate-400 dark:text-slate-500">
+                          {group.title}
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          {groupItems.map(renderNavButton)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </nav>
+              </>
+            ) : (
+              <nav className="flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
+                {navItems.map(renderNavButton)}
+                {isTeacher && (
+                  <Link
+                    to="/print"
+                    className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 lg:mt-2 lg:pt-3 lg:border-t lg:border-slate-100 lg:dark:border-slate-800 lg:rounded-t-none"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Printer className="w-4 h-4" />
+                      طلباتي للمطبعة
+                    </span>
+                  </Link>
+                )}
+              </nav>
+            )}
           </div>
 
-          <nav className="flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => setTab(item.id)}
-                className={`flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  tab === item.id
-                    ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-400'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  {item.icon}
-                  {item.label}
-                </span>
-                {item.badge !== undefined && item.badge > 0 && (
-                  <span className="font-mono tabular-nums text-[11px] opacity-80">{item.badge}</span>
-                )}
-              </button>
-            ))}
-          </nav>
-        </div>
-
-        <button
-          onClick={() => void loadAll()}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          تحديث البيانات
-        </button>
-      </aside>
+          <button
+            onClick={() => void loadAll()}
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            تحديث البيانات
+          </button>
+        </aside>
+      )}
 
       {/* Main Content */}
       <main className="flex-1 min-w-0 space-y-6">
+        {adminRole === 'viewer' && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50 dark:bg-amber-950/30 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+            <Eye className="w-4 h-4 shrink-0" />
+            أنت تتصفح لوحة الإدارة بوضع <span className="font-extrabold">عرض فقط (مشاهد)</span> — جميع أزرار التعديل والحذف معطّلة.
+          </div>
+        )}
+        {isLibrarian && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+            <div>
+              <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">{panelTitle}</h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                إدارة طلبات الطباعة، المنتجات والأسعار، رسائل العملاء، وبيانات مكتبة الطباعة.
+              </p>
+            </div>
+            <Link
+              to="/print"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Printer className="w-4 h-4" />
+              معاينة صفحة مركز الطباعة
+            </Link>
+          </div>
+        )}
+        {tab === 'teacher_home' && isTeacher && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">
+                أهلًا، {adminDisplayName || adminMember?.displayName || 'المعلم'}
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {adminMember?.specialty ? `${adminMember.specialty} · ` : ''}
+                {adminMember?.requireApproval === true
+                  ? 'امتحاناتك تخضع لمراجعة الإدارة قبل النشر'
+                  : 'نشر مباشر للطلاب'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">امتحاناتي</div>
+                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {exams.length}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">ملفاتي وملازمي</div>
+                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {libraryItems.length}
+                </div>
+              </div>
+              <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 p-4">
+                <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">بانتظار التصحيح</div>
+                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-amber-800 dark:text-amber-300">
+                  {pendingAttempts.length}
+                </div>
+              </div>
+              <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/40 dark:bg-red-950/20 p-4">
+                <div className="text-xs font-semibold text-red-700 dark:text-red-400">بلاغات الأسئلة المفتوحة</div>
+                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-red-800 dark:text-red-300">
+                  {openQuestionReports.length}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <button
+                type="button"
+                onClick={() => setTab('exams')}
+                className="flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] px-4 py-3 text-sm font-bold text-white hover:bg-[#0842A0] cursor-pointer"
+              >
+                <FileBarChart className="w-4 h-4" />
+                إدارة امتحاناتي
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('content')}
+                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <BookOpen className="w-4 h-4" />
+                رفع ملف أو ملزمة
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('results')}
+                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <ClipboardList className="w-4 h-4" />
+                مراجعة نتائج طلابي
+              </button>
+              {adminMember?.canLive !== false && (
+                <button
+                  type="button"
+                  onClick={() => setTab('live')}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Video className="w-4 h-4" />
+                  حصصي المباشرة
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTab('support')}
+                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <Flag className="w-4 h-4" />
+                بلاغات الأسئلة
+              </button>
+              <Link
+                to="/print"
+                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Printer className="w-4 h-4" />
+                طلباتي للمطبعة
+              </Link>
+            </div>
+          </div>
+        )}
         {tab === 'overview' && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1553,7 +1724,7 @@ export const AdminPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <BookOpen className="w-3.5 h-3.5" />
-                إدارة المكتبة
+                المناهج والملازم
               </button>
               <button
                 onClick={() => setTab('notifications')}

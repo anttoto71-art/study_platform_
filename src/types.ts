@@ -7,9 +7,9 @@ export type GradingStatus = 'graded' | 'grading_ai' | 'pending' | 'manual';
 
 export const ADMIN_ROLE_LABELS: Record<AdminRole, string> = {
   admin: 'مدير',
-  viewer: 'مشاهد',
+  viewer: 'مشاهد (عرض فقط)',
   teacher: 'معلم',
-  librarian: 'مكتبة',
+  librarian: 'مكتبة الطباعة',
 };
 
 export const isAdminOrViewerRole = (role?: AdminRole | null): boolean =>
