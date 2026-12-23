@@ -38,6 +38,22 @@
   </head>
   <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-100 selection:text-blue-900">
     <div id="root"></div>
+    <script>
+      (function () {
+        window.__pwaDeferredPrompt = null;
+        window.__pwaInstalled = false;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__pwaDeferredPrompt = e;
+          window.dispatchEvent(new CustomEvent('pwa-prompt-ready', {detail: e}));
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__pwaInstalled = true;
+          window.__pwaDeferredPrompt = null;
+          window.dispatchEvent(new CustomEvent('pwa-app-installed'));
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

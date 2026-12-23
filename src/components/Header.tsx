@@ -13,7 +13,8 @@ interface NavLinkItem {
 
 const STUDENT_NAV_LINKS: NavLinkItem[] = [
   {to: '/', label: 'الرئيسية'},
-  {to: '/library', label: 'المكتبة'},
+  {to: '/library', label: 'المناهج والملازم'},
+  {to: '/print', label: 'المكتبات'},
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص'},
   {to: '/results', label: 'نتائجي'},
@@ -22,7 +23,8 @@ const STUDENT_NAV_LINKS: NavLinkItem[] = [
 
 const TEACHER_NAV_LINKS: NavLinkItem[] = [
   {to: '/', label: 'الرئيسية'},
-  {to: '/library', label: 'المكتبة'},
+  {to: '/library', label: 'المناهج والملازم'},
+  {to: '/print', label: 'المكتبات'},
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص'},
   {to: '/services', label: 'خدماتنا'},
@@ -155,7 +157,7 @@ export const Header: React.FC = () => {
         </Link>
 
         {/* Zone 2: Role-tailored single-line navigation links */}
-        <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold min-w-0">
+        <nav className="hidden lg:flex items-center gap-4 xl:gap-6 text-sm font-semibold min-w-0">
           {navLinks.map((link) => (
             <Link
               key={link.to}
@@ -417,23 +419,7 @@ export const Header: React.FC = () => {
               >
                 لوحة الشرف
               </Link>
-              <Link
-                to="/print"
-                onClick={() => setMobileNavOpen(false)}
-                className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                مركز الطباعة
-              </Link>
             </div>
-          )}
-          {isTeacher && (
-            <Link
-              to="/print"
-              onClick={() => setMobileNavOpen(false)}
-              className="mt-1 pt-2 border-t border-slate-100 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              طلبات الطباعة
-            </Link>
           )}
           {isPendingStaff && (
             <div className="px-3 py-2 text-xs text-amber-700 dark:text-amber-300 font-medium">

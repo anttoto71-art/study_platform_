@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Download, Monitor, Share, Smartphone, WifiOff, X} from 'lucide-react';
+import {Check, Copy, Download, ExternalLink, Monitor, Share, Smartphone, WifiOff, X} from 'lucide-react';
 import {doc, getDoc, serverTimestamp, setDoc} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
@@ -9,6 +9,15 @@ interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{outcome: 'accepted' | 'dismissed'; platform: string}>;
 }
+
+declare global {
+  interface Window {
+    __pwaDeferredPrompt?: BeforeInstallPromptEvent | null;
+    __pwaInstalled?: boolean;
+  }
+}
+
+const PWA_OPEN_INSTALL_EVENT = 'pwa-open-install-modal';
 
 const PWA_DEVICE_ID_KEY = 'study_pwa_device_id';
 const PWA_EVER_INSTALLED_KEY = 'study_pwa_ever_installed';
@@ -40,6 +49,45 @@ function detectPlatform(): PwaPlatform {
   if (/android/.test(ua)) return 'android';
   if (/windows|macintosh|linux|cros/.test(ua) && !/mobile/.test(ua)) return 'desktop';
   return 'other';
+}
+
+function detectInAppBrowser(): {isInApp: boolean; name: string} {
+  if (typeof navigator === 'undefined') return {isInApp: false, name: ''};
+  const ua = navigator.userAgent || '';
+  if (/WhatsApp/i.test(ua)) return {isInApp: true, name: 'واتساب'};
+  if (/FBAN|FBAV|FB_IAB/i.test(ua)) return {isInApp: true, name: 'فيسبوك'};
+  if (/Messenger/i.test(ua)) return {isInApp: true, name: 'ماسنجر'};
+  if (/Instagram/i.test(ua)) return {isInApp: true, name: 'إنستجرام'};
+  if (/Telegram/i.test(ua)) return {isInApp: true, name: 'تليجرام'};
+  if (/Snapchat/i.test(ua)) return {isInApp: true, name: 'سناب شات'};
+  if (/BytedanceWebview|TikTok/i.test(ua)) return {isInApp: true, name: 'تيك توك'};
+  if (/; wv\)/i.test(ua)) return {isInApp: true, name: 'متصفح التطبيق'};
+  return {isInApp: false, name: ''};
+}
+
+function buildChromeIntentUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const {host, pathname, search, hash} = window.location;
+  const scheme = window.location.protocol === 'http:' ? 'http' : 'https';
+  return `intent://${host}${pathname}${search}${hash}#Intent;scheme=${scheme};package=com.android.chrome;end`;
+}
+
+function getInstallPromptEvent(): BeforeInstallPromptEvent | null {
+  if (sharedDeferredPrompt) return sharedDeferredPrompt;
+  if (typeof window !== 'undefined' && window.__pwaDeferredPrompt) {
+    sharedDeferredPrompt = window.__pwaDeferredPrompt;
+    return sharedDeferredPrompt;
+  }
+  return null;
+}
+
+function hasInstallQueryFlag(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('install') === '1';
+  } catch {
+    return false;
+  }
 }
 
 function checkIsStandalone(): boolean {
@@ -77,11 +125,15 @@ function writeLocal(key: string, value: string): void {
 }
 
 // Keep a global reference to the latest deferred beforeinstallprompt event so multiple consumers share it
-let sharedDeferredPrompt: BeforeInstallPromptEvent | null = null;
+let sharedDeferredPrompt: BeforeInstallPromptEvent | null =
+  typeof window !== 'undefined' && window.__pwaDeferredPrompt ? window.__pwaDeferredPrompt : null;
 const promptListeners = new Set<(e: BeforeInstallPromptEvent | null) => void>();
 
 function setSharedDeferredPrompt(e: BeforeInstallPromptEvent | null) {
   sharedDeferredPrompt = e;
+  if (typeof window !== 'undefined') {
+    window.__pwaDeferredPrompt = e;
+  }
   promptListeners.forEach((cb) => cb(e));
 }
 
@@ -90,24 +142,71 @@ if (typeof window !== 'undefined') {
     e.preventDefault();
     setSharedDeferredPrompt(e as BeforeInstallPromptEvent);
   });
+  window.addEventListener('pwa-prompt-ready', (e: Event) => {
+    const detail = (e as CustomEvent<BeforeInstallPromptEvent | undefined>).detail;
+    const candidate = detail || window.__pwaDeferredPrompt || null;
+    if (candidate) setSharedDeferredPrompt(candidate);
+  });
+  window.addEventListener('pwa-app-installed', () => {
+    setSharedDeferredPrompt(null);
+  });
+}
+
+function waitForDeferredPrompt(timeoutMs = 700): Promise<BeforeInstallPromptEvent | null> {
+  const existing = getInstallPromptEvent();
+  if (existing) return Promise.resolve(existing);
+  if (typeof window === 'undefined') return Promise.resolve(null);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ev: BeforeInstallPromptEvent | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      promptListeners.delete(onChange);
+      resolve(ev);
+    };
+    const onChange = (ev: BeforeInstallPromptEvent | null) => {
+      if (ev) finish(ev);
+    };
+    const timer = window.setTimeout(() => finish(getInstallPromptEvent()), timeoutMs);
+    promptListeners.add(onChange);
+  });
+}
+
+export function openPWAInstallModal(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PWA_OPEN_INSTALL_EVENT));
+  }
 }
 
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(sharedDeferredPrompt);
-  const [isInstalled, setIsInstalled] = useState<boolean>(() => checkIsStandalone());
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
+    getInstallPromptEvent(),
+  );
+  const [isInstalled, setIsInstalled] = useState<boolean>(
+    () => checkIsStandalone() || (typeof window !== 'undefined' && Boolean(window.__pwaInstalled)),
+  );
   const [isIOS, setIsIOS] = useState<boolean>(() => detectPlatform() === 'ios');
   const [platform, setPlatform] = useState<PwaPlatform>(() => detectPlatform());
+  const [inAppInfo, setInAppInfo] = useState<{isInApp: boolean; name: string}>(() =>
+    detectInAppBrowser(),
+  );
 
   useEffect(() => {
     const plat = detectPlatform();
     setPlatform(plat);
     setIsIOS(plat === 'ios');
-    setIsInstalled(checkIsStandalone());
+    setInAppInfo(detectInAppBrowser());
+    setIsInstalled(checkIsStandalone() || Boolean(window.__pwaInstalled));
+    const early = getInstallPromptEvent();
+    if (early) setDeferredPrompt(early);
 
     const listener = (e: BeforeInstallPromptEvent | null) => setDeferredPrompt(e);
     promptListeners.add(listener);
 
     const onInstalled = () => {
+      window.__pwaInstalled = true;
       setIsInstalled(true);
       setSharedDeferredPrompt(null);
       writeLocal(PWA_EVER_INSTALLED_KEY, '1');
@@ -121,17 +220,19 @@ export function usePWAInstall() {
     };
 
     window.addEventListener('appinstalled', onInstalled);
+    window.addEventListener('pwa-app-installed', onInstalled);
     media.addEventListener?.('change', onDisplayModeChange);
 
     return () => {
       promptListeners.delete(listener);
       window.removeEventListener('appinstalled', onInstalled);
+      window.removeEventListener('pwa-app-installed', onInstalled);
       media.removeEventListener?.('change', onDisplayModeChange);
     };
   }, []);
 
-  const install = useCallback(async () => {
-    const promptEvent = deferredPrompt || sharedDeferredPrompt;
+  const install = useCallback(async (directEvent?: BeforeInstallPromptEvent | null) => {
+    const promptEvent = directEvent || deferredPrompt || getInstallPromptEvent();
     if (!promptEvent) return false;
     try {
       await promptEvent.prompt();
@@ -151,60 +252,45 @@ export function usePWAInstall() {
     }
   }, [deferredPrompt]);
 
-  return {isInstallable: Boolean(deferredPrompt), isInstalled, isIOS, platform, install};
+  return {
+    isInstallable: Boolean(deferredPrompt || getInstallPromptEvent()),
+    isInstalled,
+    isIOS,
+    isInApp: inAppInfo.isInApp,
+    inAppName: inAppInfo.name,
+    platform,
+    install,
+  };
 }
 
 export const PWAInstallButton: React.FC = () => {
+  const {showToast} = useApp();
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
 
   if (isInstalled) return null;
 
-  if (isInstallable) {
-    return (
-      <button
-        onClick={() => void install()}
-        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-      >
-        <Download className="w-3.5 h-3.5" />
-        تثبيت التطبيق
-      </button>
-    );
-  }
+  const handleClick = async () => {
+    const promptEvent = getInstallPromptEvent();
+    if (promptEvent) {
+      const accepted = await install(promptEvent);
+      if (accepted) {
+        showToast('تم تثبيت منصة المذاكرة على جهازك بنجاح!', 'success');
+      }
+      return;
+    }
+    openPWAInstallModal();
+  };
 
-  if (isIOS) {
-    return (
-      <>
-        <button
-          onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5" />
-          تثبيت على آيفون
-        </button>
-        {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">تثبيت منصة المذاكرة على جهازك</h3>
-              <p className="mt-3 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                1. اضغط على زر المشاركة (Share) في شريط Safari.
-                <br />
-                2. اختر <strong>إضافة إلى الشاشة الرئيسية</strong>.
-              </p>
-              <button
-                onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full rounded-lg bg-[#0B57D0] py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer"
-              >
-                حسنًا
-              </button>
-            </div>
-          </div>
-        )}
-      </>
-    );
-  }
-
-  return null;
+  return (
+    <button
+      type="button"
+      onClick={() => void handleClick()}
+      className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+    >
+      <Download className="w-3.5 h-3.5" />
+      {isInstallable ? 'تثبيت التطبيق الآن' : isIOS ? 'تثبيت على آيفون' : 'تثبيت التطبيق'}
+    </button>
+  );
 };
 
 /**
@@ -224,12 +310,13 @@ export const PWAInstallModal: React.FC = () => {
     adminDisplayName,
     showToast,
   } = useApp();
-  const {isInstallable, isInstalled, isIOS, platform, install} = usePWAInstall();
+  const {isInstallable, isInstalled, isIOS, isInApp, inAppName, platform, install} = usePWAInstall();
 
   // In-memory only: intentionally NOT persisted to localStorage/sessionStorage
   const [dismissedForThisVisit, setDismissedForThisVisit] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [showManualSteps, setShowManualSteps] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const [visitNumber] = useState<number>(() => {
     const next = readLocalInt(PWA_VISIT_COUNT_KEY) + 1;
     writeLocal(PWA_VISIT_COUNT_KEY, String(next));
@@ -371,25 +458,54 @@ export const PWAInstallModal: React.FC = () => {
     return () => window.removeEventListener('appinstalled', onInstalled);
   }, [syncDeviceStatus]);
 
-  // Re-show the modal if the user leaves the app/tab and comes back without installing
+  // Re-show the modal if requested explicitly (footer button / ?install=1 link) or on tab return
   useEffect(() => {
     if (isInstalled) return;
+    if (hasInstallQueryFlag()) {
+      setDismissedForThisVisit(false);
+    }
+    const onOpenModal = () => {
+      if (!checkIsStandalone()) setDismissedForThisVisit(false);
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible' && !checkIsStandalone()) {
         setDismissedForThisVisit(false);
       }
     };
+    window.addEventListener(PWA_OPEN_INSTALL_EVENT, onOpenModal);
     document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener(PWA_OPEN_INSTALL_EVENT, onOpenModal);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [isInstalled]);
+
+  // Clear fallback steps as soon as the native prompt becomes ready
+  useEffect(() => {
+    if (isInstallable) {
+      setShowManualSteps(false);
+    }
+  }, [isInstallable]);
 
   if (isInstalled || dismissedForThisVisit) return null;
 
+  const handleCopyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin);
+      setCopiedUrl(true);
+      showToast('تم نسخ رابط المنصة — افتحه في Chrome أو Safari للتثبيت.', 'success');
+      window.setTimeout(() => setCopiedUrl(false), 2200);
+    } catch {
+      showToast('انسخ رابط المنصة من شريط العنوان وافتحه في المتصفح.', 'info');
+    }
+  };
+
   const handleInstallClick = async () => {
-    if (isInstallable) {
+    const immediateEvent = getInstallPromptEvent();
+    if (immediateEvent) {
       setInstalling(true);
       try {
-        const accepted = await install();
+        const accepted = await install(immediateEvent);
         if (accepted) {
           showToast('تم تثبيت منصة المذاكرة على جهازك بنجاح!', 'success');
           void syncDeviceStatus('installed');
@@ -400,7 +516,32 @@ export const PWAInstallModal: React.FC = () => {
       }
       return;
     }
-    setShowManualSteps(true);
+
+    if (isIOS || isInApp) {
+      setShowManualSteps(true);
+      return;
+    }
+
+    // Give Chromium a brief window in case beforeinstallprompt fires right after interaction
+    setInstalling(true);
+    try {
+      if ('serviceWorker' in navigator) {
+        void navigator.serviceWorker.getRegistration().then((reg) => reg?.update()).catch(() => {});
+      }
+      const delayedEvent = await waitForDeferredPrompt(700);
+      if (delayedEvent) {
+        const accepted = await install(delayedEvent);
+        if (accepted) {
+          showToast('تم تثبيت منصة المذاكرة على جهازك بنجاح!', 'success');
+          void syncDeviceStatus('installed');
+          setDismissedForThisVisit(true);
+        }
+        return;
+      }
+      setShowManualSteps(true);
+    } finally {
+      setInstalling(false);
+    }
   };
 
   return (
@@ -447,15 +588,25 @@ export const PWAInstallModal: React.FC = () => {
             لأسرع تصفح وتجربة كاملة بدون متصفح واستقبال إشعارات الامتحانات والحصص المباشرة فورًا، ثبّت التطبيق على جهازك الآن.
           </p>
 
-          {(showManualSteps || isIOS) && !isInstallable && (
+          {(showManualSteps || isIOS || isInApp) && !isInstallable && (
             <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-3.5 text-xs text-slate-700 dark:text-slate-200 leading-relaxed space-y-1.5">
-              {isIOS ? (
+              {isInApp ? (
+                <>
+                  <p className="font-bold text-[#0B57D0] dark:text-blue-400">
+                    أنت تفتح المنصة داخل {inAppName || 'متصفح تطبيق'}
+                  </p>
+                  <p>
+                    متصفحات التطبيقات تمنع التثبيت المباشر. افتح الرابط في{' '}
+                    <strong>{isIOS ? 'Safari' : 'Chrome'}</strong> لتثبيت التطبيق فورًا.
+                  </p>
+                </>
+              ) : isIOS ? (
                 <>
                   <p className="font-bold text-[#0B57D0] dark:text-blue-400 flex items-center gap-1.5">
                     <Share className="w-3.5 h-3.5 shrink-0" />
-                    طريقة التثبيت على آيفون / آيباد:
+                    التثبيت على آيفون / آيباد (Safari):
                   </p>
-                  <p>1. اضغط على زر المشاركة (Share) أسفل أو أعلى Safari.</p>
+                  <p>1. اضغط على زر المشاركة (Share) في شريط Safari.</p>
                   <p>
                     2. اختر <strong>«إضافة إلى الشاشة الرئيسية»</strong> (Add to Home Screen).
                   </p>
@@ -482,15 +633,56 @@ export const PWAInstallModal: React.FC = () => {
           )}
 
           <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={() => void handleInstallClick()}
-              disabled={installing}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-60 px-4 py-2.5 text-sm font-bold text-white transition-colors cursor-pointer"
-            >
-              <Download className="w-4 h-4 shrink-0" />
-              {installing ? 'جاري التثبيت...' : 'تثبيت منصة المذاكرة'}
-            </button>
+            {(!isIOS && !isInApp) || isInstallable ? (
+              <button
+                type="button"
+                onClick={() => void handleInstallClick()}
+                disabled={installing}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-60 px-4 py-2.5 text-sm font-bold text-white transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                {installing
+                  ? 'جاري فتح نافذة التثبيت...'
+                  : isInstallable
+                    ? 'تثبيت منصة المذاكرة فورًا'
+                    : 'تثبيت منصة المذاكرة'}
+              </button>
+            ) : isInApp && platform === 'android' ? (
+              <>
+                <a
+                  href={buildChromeIntentUrl()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] px-4 py-2.5 text-sm font-bold text-white transition-colors"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  فتح في Chrome للتثبيت الفوري
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUrl()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                >
+                  {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
+                  {copiedUrl ? 'تم نسخ رابط المنصة' : 'نسخ رابط المنصة'}
+                </button>
+              </>
+            ) : isInApp ? (
+              <button
+                type="button"
+                onClick={() => void handleCopyUrl()}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] px-4 py-2.5 text-sm font-bold text-white transition-colors cursor-pointer"
+              >
+                {copiedUrl ? <Check className="w-4 h-4 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
+                {copiedUrl ? 'تم نسخ رابط المنصة' : 'نسخ رابط المنصة'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDismissedForThisVisit(true)}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] px-4 py-2.5 text-sm font-bold text-white transition-colors cursor-pointer"
+              >
+                حسنًا، فهمت الطريقة
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setDismissedForThisVisit(true)}

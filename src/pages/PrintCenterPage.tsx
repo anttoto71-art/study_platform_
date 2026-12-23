@@ -248,7 +248,7 @@ export const PrintCenterPage: React.FC = () => {
   }, [libraries, routeLibraryUid]);
 
   useSEO({
-    title: selectedLibrary ? `${selectedLibrary.name} — الطباعة والمنتجات` : 'الطباعة والمنتجات — دليل المكتبات',
+    title: selectedLibrary ? `${selectedLibrary.name} — المكتبات` : 'المكتبات — كل المكتبات المتاحة',
     description: selectedLibrary
       ? `تصفح منتجات ${selectedLibrary.name} وأرسل ملفاتك للطباعة مباشرة وتواصل عبر الهاتف أو المحادثة المباشرة.`
       : 'دليل مكتبات الطباعة المعتمدة: تصفح كل المكتبات ببياناتها الأساسية ووسائل التواصل واضغط على أي مكتبة لرفع ملفاتك وعرض منتجاتها.',
@@ -828,10 +828,10 @@ export const PrintCenterPage: React.FC = () => {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="space-y-1.5">
             <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">
-              الطباعة والمنتجات
+              المكتبات
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              اختر أي مكتبة من القائمة بالأسفل لفتح صفحتها الكاملة، رفع ملفاتك للطباعة، وتصفح منتجاتها.
+              جميع المكتبات المتاحة على المنصة — اختر أي مكتبة لفتح صفحتها الكاملة، رفع ملفاتك للطباعة، وتصفح منتجاتها.
             </p>
           </div>
           {isLibrarian && (

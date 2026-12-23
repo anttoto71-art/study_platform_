@@ -1,12 +1,11 @@
 import React from 'react';
 import {Link} from 'react-router-dom';
-import {MessageCircle, Moon, Phone, Sun} from 'lucide-react';
+import {MessageCircle, Moon, Sun} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
 import {PWAInstallButton} from './PWAInstallButton';
 
 export const Footer: React.FC = () => {
-  const {theme, toggleTheme, isStaff, isTeacher, isLibrarian, libraryInfo} = useApp();
-  const cleanLibPhone = (libraryInfo.phone || '').replace(/[^\d+]/g, '');
+  const {theme, toggleTheme, isStaff, isTeacher, isLibrarian} = useApp();
   const panelLabel = isTeacher
     ? 'الدخول إلى لوحة المعلم'
     : isLibrarian
@@ -37,7 +36,7 @@ export const Footer: React.FC = () => {
               </>
             )}
             <Link to="/print" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
-              مركز الطباعة والمنتجات
+              المكتبات
             </Link>
             <Link to="/services" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
               خدماتنا
@@ -66,20 +65,6 @@ export const Footer: React.FC = () => {
                 {theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
               </button>
             </div>
-            {cleanLibPhone && (
-              <a
-                href={`tel:${cleanLibPhone}`}
-                dir="ltr"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-mono font-bold text-[#0B57D0] hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
-                title={libraryInfo.libraryName || 'رقم المكتبة'}
-              >
-                <Phone className="w-3.5 h-3.5" />
-                {libraryInfo.phone}
-                <span className="font-sans text-[11px] font-semibold mr-1" dir="rtl">
-                  {libraryInfo.libraryName || 'المكتبة'}
-                </span>
-              </a>
-            )}
             {isStaff && (
               <Link to="/admin" className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline">
                 {panelLabel}
