@@ -2197,6 +2197,100 @@ export function createApiApp(): express.Express {
     }
   });
 
+  function extractOrderDriveFileIds(orderFields: Record<string, unknown>): Set<string> {
+    const ids = new Set<string>();
+    const top = (orderFields.driveFileId as {stringValue?: string} | undefined)?.stringValue;
+    if (top) ids.add(top);
+    const filesArr = (
+      orderFields.files as {
+        arrayValue?: {
+          values?: Array<{mapValue?: {fields?: Record<string, {stringValue?: string}>}}>;
+        };
+      } | undefined
+    )?.arrayValue?.values;
+    if (Array.isArray(filesArr)) {
+      for (const entry of filesArr) {
+        const id = entry?.mapValue?.fields?.driveFileId?.stringValue;
+        if (id) ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  app.get('/api/print/drive/stream/:fileId', requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    const idToken = req.rawIdToken!;
+    const fileId = String(req.params.fileId || '').trim();
+    const orderId = String(req.query.orderId || '').trim();
+
+    if (!/^[a-zA-Z0-9_-]{10,128}$/.test(fileId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(orderId)) {
+      res.status(400).json({ok: false, error: 'بيانات الملف غير صالحة.'});
+      return;
+    }
+
+    const staff = await getCallerStaffRole(req.decodedToken!, idToken);
+    const isAdmin = Boolean(staff && staff.isActive && staff.role === 'admin');
+    const isActiveLib = Boolean(staff && staff.isActive && staff.role === 'librarian');
+
+    const orderFields = await readFirestoreDocRest(`printOrders/${encodeURIComponent(orderId)}`, idToken);
+    if (!orderFields) {
+      res.status(404).json({ok: false, error: 'الطلب غير موجود.'});
+      return;
+    }
+
+    const orderRequesterUid = orderFields.requesterUid?.stringValue || '';
+    const orderLibraryUid = orderFields.libraryUid?.stringValue || '';
+    const allowed =
+      isAdmin ||
+      orderRequesterUid === uid ||
+      (isActiveLib && (!orderLibraryUid || orderLibraryUid === uid || orderLibraryUid === 'main'));
+    if (!allowed) {
+      res.status(403).json({ok: false, error: 'غير مصرح بفتح هذا الملف.'});
+      return;
+    }
+
+    const driveIds = extractOrderDriveFileIds(orderFields as Record<string, unknown>);
+    if (!driveIds.has(fileId)) {
+      res.status(403).json({ok: false, error: 'هذا الملف غير مرتبط بهذا الطلب.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({ok: false, configured: false, error: 'خدمة البث المباشر من Google Drive غير مفعّلة على الخادم.'});
+      return;
+    }
+
+    try {
+      const driveResp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+        {
+          headers: {Authorization: `Bearer ${creds.token}`},
+          signal: AbortSignal.timeout(45_000),
+        },
+      );
+      if (!driveResp.ok) {
+        res.status(driveResp.status === 404 ? 404 : 502).json({
+          ok: false,
+          error: 'تعذر جلب الملف من Google Drive.',
+        });
+        return;
+      }
+
+      const contentType = driveResp.headers.get('content-type') || 'application/octet-stream';
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Cache-Control', 'private, no-store');
+      const arrayBuf = await driveResp.arrayBuffer();
+      res.send(Buffer.from(arrayBuf));
+    } catch (err) {
+      console.error('Drive stream error:', err instanceof Error ? err.message : err);
+      if (!res.headersSent) {
+        res.status(502).json({ok: false, error: 'تعذر الاتصال بخدمة Google Drive لعرض الملف.'});
+      }
+    }
+  });
+
   app.post('/api/print/drive/delete', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
     const uid = req.decodedToken!.uid;
     const idToken = req.rawIdToken!;
@@ -2227,8 +2321,8 @@ export function createApiApp(): express.Express {
       res.status(403).json({ok: false, error: 'هذا الطلب لا يخص مكتبتك.'});
       return;
     }
-    const orderDriveFileId = orderFields.driveFileId?.stringValue || '';
-    if (orderDriveFileId && orderDriveFileId !== fileId) {
+    const driveIds = extractOrderDriveFileIds(orderFields as Record<string, unknown>);
+    if (driveIds.size > 0 && !driveIds.has(fileId)) {
       res.status(400).json({ok: false, error: 'معرّف الملف لا يطابق الطلب.'});
       return;
     }

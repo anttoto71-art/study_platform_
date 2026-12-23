@@ -235,6 +235,22 @@
         "fileMimeType": { "type": "string", "maxLength": 120 },
         "fileSizeBytes": { "type": "integer" },
         "hasStoredFile": { "type": "boolean" },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 128 },
+              "fileName": { "type": "string", "maxLength": 180 },
+              "fileUrl": { "type": "string", "maxLength": 1000 },
+              "driveFileId": { "type": "string", "maxLength": 128 },
+              "fileMimeType": { "type": "string", "maxLength": 120 },
+              "fileSizeBytes": { "type": "integer" },
+              "hasStoredFile": { "type": "boolean" }
+            },
+            "required": ["id", "fileName", "hasStoredFile"]
+          }
+        },
         "libraryUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "libraryName": { "type": "string", "maxLength": 120 },
         "driveFileId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },

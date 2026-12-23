@@ -257,6 +257,16 @@ export const PRINT_STATUS_LABELS: Record<PrintOrderStatus, string> = {
   cancelled: 'ملغي',
 };
 
+export interface PrintOrderFileItem {
+  id: string;
+  fileName: string;
+  fileUrl?: string;
+  driveFileId?: string;
+  fileMimeType?: string;
+  fileSizeBytes?: number;
+  hasStoredFile: boolean;
+}
+
 export interface PrintOrder {
   id: string;
   requesterUid: string;
@@ -270,6 +280,7 @@ export interface PrintOrder {
   fileMimeType?: string;
   fileSizeBytes?: number;
   hasStoredFile: boolean;
+  files?: PrintOrderFileItem[];
   libraryUid?: string;
   libraryName?: string;
   driveFileId?: string;

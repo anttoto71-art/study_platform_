@@ -45,11 +45,13 @@ import {
   type PrintColorMode,
   type PrintOrder,
   type PrintOrderFile,
+  type PrintOrderFileItem,
   type PrintOrderStatus,
   type PrintPaperSize,
   type PrintSides,
   type UserRoleTag,
 } from '../types';
+import {getFileTypeLabel, getOrderFiles} from '../utils/printFiles';
 import {LibraryChatDrawer, type ChatTargetLibrary} from '../components/LibraryChatDrawer';
 import {formatArabicDate, normalizeArabicSearch} from '../utils/arabic';
 import {triggerPushForPrintOrder} from '../utils/browserNotifications';
@@ -269,9 +271,9 @@ export const PrintCenterPage: React.FC = () => {
   const [myChats, setMyChats] = useState<LibraryChatThread[]>([]);
   const [activeChatLibrary, setActiveChatLibrary] = useState<ChatTargetLibrary | null>(null);
 
-  // Upload-only print order form state
+  // Upload-only print order form state (supports multiple files per order)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [fileName, setFileName] = useState('');
   const [copies, setCopies] = useState(1);
   const [colorMode, setColorMode] = useState<PrintColorMode>('bw');
@@ -282,6 +284,7 @@ export const PrintCenterPage: React.FC = () => {
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadFileStatus, setUploadFileStatus] = useState<string>('');
 
   useEffect(() => {
     setDetailTab(isLibrarian ? 'products' : 'upload');
@@ -470,11 +473,45 @@ export const PrintCenterPage: React.FC = () => {
     [targetDrivePathSegments],
   );
 
+  const MAX_ORDER_FILES = 15;
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] ?? null;
-    if (!file) return;
-    setSelectedFile(file);
-    setFileName(file.name.slice(0, 180));
+    const incomingList = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (incomingList.length === 0) return;
+
+    setSelectedFiles((prev) => {
+      const merged = [...prev];
+      for (const f of incomingList) {
+        if (merged.length >= MAX_ORDER_FILES) break;
+        const dup = merged.some(
+          (x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified,
+        );
+        if (!dup) merged.push(f);
+      }
+      if (prev.length + incomingList.length > MAX_ORDER_FILES) {
+        showToast(`يمكن رفع حتى ${MAX_ORDER_FILES} ملفًا في الطلب الواحد.`, 'info');
+      }
+      if (!fileName.trim() && merged.length > 0) {
+        setFileName(
+          merged.length === 1
+            ? merged[0].name.slice(0, 180)
+            : `${merged[0].name} (+${merged.length - 1} ملفات)`.slice(0, 180),
+        );
+      }
+      return merged;
+    });
+  };
+
+  const handleRemoveSelectedFile = (idx: number) => {
+    setSelectedFiles((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      if (next.length === 0) {
+        setFileName('');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      }
+      return next;
+    });
   };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -488,11 +525,16 @@ export const PrintCenterPage: React.FC = () => {
       showToast('استقبال طلبات الطباعة متوقف مؤقتًا من هذه المكتبة.', 'error');
       return;
     }
-    if (!selectedFile) {
-      showToast('يرجى اختيار ملف من جهازك لرفعه للطباعة.', 'error');
+    if (selectedFiles.length === 0) {
+      showToast('يرجى اختيار ملف واحد على الأقل من جهازك لرفعه للطباعة.', 'error');
       return;
     }
-    const cleanFileName = (fileName.trim() || selectedFile.name).slice(0, 180);
+    const cleanOrderTitle = (
+      fileName.trim() ||
+      (selectedFiles.length === 1
+        ? selectedFiles[0].name
+        : `${selectedFiles[0].name} (+${selectedFiles.length - 1} ملفات)`)
+    ).slice(0, 180);
     const pickupMs = new Date(pickupValue).getTime();
     if (!Number.isFinite(pickupMs) || pickupMs < Date.now() - 5 * 60 * 1000) {
       showToast('اختر موعد استلام صحيحًا في المستقبل.', 'error');
@@ -501,6 +543,7 @@ export const PrintCenterPage: React.FC = () => {
 
     setSubmitting(true);
     setUploadProgress(null);
+    setUploadFileStatus('');
 
     try {
       const orderRef = doc(collection(db, 'printOrders'));
@@ -514,105 +557,152 @@ export const PrintCenterPage: React.FC = () => {
         .slice(0, 120);
       const pickupLabel = formatPickupArabic(pickupMs).slice(0, 120);
 
-      let uploadedDriveFile: {
-        fileId: string;
-        viewUrl: string;
-        sizeBytes: number;
-        mimeType: string;
-        drivePathLabel: string;
-      } | null = null;
-      let preparedLocalFile: {dataUrl: string; mimeType: string; sizeBytes: number} | null = null;
+      const uploadedItems: PrintOrderFileItem[] = [];
+      let drivePathForOrder = targetDrivePathLabel;
+      let anyDriveUploaded = false;
+      const totalFiles = selectedFiles.length;
 
-      // 1) If browser has an active Google Drive token, upload directly (resumable for > 4 MB => any size)
-      const activeDriveToken = getDriveAccessToken();
-      if (activeDriveToken) {
-        try {
-          setUploadProgress(5);
-          const driveRes = await uploadFileToDrive({
-            file: selectedFile,
-            folderSegments: targetDrivePathSegments,
-            accessToken: activeDriveToken,
-            onProgress: (pct) => setUploadProgress(pct),
-          });
-          uploadedDriveFile = {
-            fileId: driveRes.fileId,
-            viewUrl: driveRes.viewUrl,
-            sizeBytes: selectedFile.size,
-            mimeType: driveRes.mimeType,
-            drivePathLabel: `static data / ${driveRes.drivePathLabel}`,
-          };
-        } catch (driveErr) {
-          if (driveErr instanceof DriveAuthExpiredError) {
-            showToast('انتهت جلسة Google Drive. سيتم استخدام الرفع التلقائي السحابي.', 'info');
-          } else {
-            throw driveErr;
-          }
-        }
-      }
+      let activeDriveToken = getDriveAccessToken();
+      let serverIdToken: string | null = null;
 
-      // 2) Otherwise use server-authorized resumable upload to Google Drive (supports arbitrary file sizes!)
-      if (!uploadedDriveFile) {
-        try {
-          const idToken = await user.getIdToken();
-          setUploadProgress(3);
-          const serverDriveRes = await uploadPrintFileViaServerResumable({
-            file: selectedFile,
-            libraryName: selectedLibrary.name,
-            idToken,
-            onProgress: (pct) => setUploadProgress(pct),
-          });
-          if (serverDriveRes) {
-            uploadedDriveFile = {
-              fileId: serverDriveRes.fileId,
-              viewUrl: serverDriveRes.viewUrl,
-              sizeBytes: selectedFile.size,
-              mimeType: serverDriveRes.mimeType,
-              drivePathLabel: serverDriveRes.drivePathLabel,
-            };
-          } else {
-            setUploadProgress(null);
-          }
-        } catch (srvErr) {
-          setUploadProgress(null);
-          // Only fall back to Firestore if the file is small enough; otherwise surface the real Drive error
-          if (!selectedFile.type.startsWith('image/') && selectedFile.size > MAX_DIRECT_BYTES) {
-            throw srvErr;
-          }
-        }
-      }
+      for (let i = 0; i < totalFiles; i++) {
+        const currentFile = selectedFiles[i];
+        const itemDocId = i === 0 ? orderRef.id : `${orderRef.id}__${i}`;
+        const itemCleanName = (totalFiles === 1 ? cleanOrderTitle : currentFile.name).slice(0, 180);
 
-      // 3) Fallback for small files when server Drive service account is not configured yet
-      if (!uploadedDriveFile) {
-        if (selectedFile.type.startsWith('image/')) {
-          preparedLocalFile = await compressImageIfNeeded(selectedFile);
+        if (totalFiles > 1) {
+          setUploadFileStatus(`جاري رفع الملف ${i + 1} من ${totalFiles}: ${currentFile.name}`);
         } else {
-          if (selectedFile.size > MAX_DIRECT_BYTES) {
-            showToast(
-              'خدمة رفع الملفات الكبيرة إلى Google Drive غير مفعّلة على الخادم بعد. يرجى تفعيل GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON أو رفع ملف أصغر من 650 KB مؤقتًا.',
-              'error',
-            );
-            setSubmitting(false);
-            setUploadProgress(null);
-            return;
-          }
-          const dataUrl = await readFileAsDataUrl(selectedFile);
-          preparedLocalFile = {
-            dataUrl,
-            mimeType: selectedFile.type || 'application/octet-stream',
-            sizeBytes: selectedFile.size,
-          };
+          setUploadFileStatus(`جاري رفع: ${currentFile.name}`);
         }
 
-        await setDoc(doc(db, 'printOrderFiles', orderRef.id), {
-          orderId: orderRef.id,
-          requesterUid: user.uid,
-          fileName: cleanFileName,
-          mimeType: preparedLocalFile.mimeType.slice(0, 120),
-          dataUrl: preparedLocalFile.dataUrl,
-          sizeBytes: preparedLocalFile.sizeBytes,
-          createdAt: serverTimestamp(),
-        });
+        let uploadedDriveFile: {
+          fileId: string;
+          viewUrl: string;
+          sizeBytes: number;
+          mimeType: string;
+          drivePathLabel: string;
+        } | null = null;
+        let preparedLocalFile: {dataUrl: string; mimeType: string; sizeBytes: number} | null = null;
+
+        // 1) If browser has an active Google Drive token, upload directly (resumable for > 4 MB => any size)
+        if (activeDriveToken) {
+          try {
+            setUploadProgress(5);
+            const driveRes = await uploadFileToDrive({
+              file: currentFile,
+              folderSegments: targetDrivePathSegments,
+              accessToken: activeDriveToken,
+              onProgress: (pct) => setUploadProgress(pct),
+            });
+            uploadedDriveFile = {
+              fileId: driveRes.fileId,
+              viewUrl: driveRes.viewUrl,
+              sizeBytes: currentFile.size,
+              mimeType: driveRes.mimeType,
+              drivePathLabel: `static data / ${driveRes.drivePathLabel}`,
+            };
+          } catch (driveErr) {
+            if (driveErr instanceof DriveAuthExpiredError) {
+              activeDriveToken = null;
+              showToast('انتهت جلسة Google Drive. سيتم استخدام الرفع التلقائي السحابي.', 'info');
+            } else {
+              throw driveErr;
+            }
+          }
+        }
+
+        // 2) Otherwise use server-authorized resumable upload to Google Drive (supports arbitrary file sizes!)
+        if (!uploadedDriveFile) {
+          try {
+            if (!serverIdToken) serverIdToken = await user.getIdToken();
+            setUploadProgress(3);
+            const serverDriveRes = await uploadPrintFileViaServerResumable({
+              file: currentFile,
+              libraryName: selectedLibrary.name,
+              idToken: serverIdToken,
+              onProgress: (pct) => setUploadProgress(pct),
+            });
+            if (serverDriveRes) {
+              uploadedDriveFile = {
+                fileId: serverDriveRes.fileId,
+                viewUrl: serverDriveRes.viewUrl,
+                sizeBytes: currentFile.size,
+                mimeType: serverDriveRes.mimeType,
+                drivePathLabel: serverDriveRes.drivePathLabel,
+              };
+            } else {
+              setUploadProgress(null);
+            }
+          } catch (srvErr) {
+            setUploadProgress(null);
+            if (!currentFile.type.startsWith('image/') && currentFile.size > MAX_DIRECT_BYTES) {
+              throw srvErr;
+            }
+          }
+        }
+
+        // 3) Fallback for small files when server Drive service account is not configured yet
+        if (!uploadedDriveFile) {
+          if (currentFile.type.startsWith('image/')) {
+            preparedLocalFile = await compressImageIfNeeded(currentFile);
+          } else {
+            if (currentFile.size > MAX_DIRECT_BYTES) {
+              showToast(
+                isFullAdmin
+                  ? `الملف «${currentFile.name}» كبير على الرفع المباشر. اربط Google Drive بالأعلى أو فعّل حساب الخدمة على الخادم.`
+                  : `حجم الملف «${currentFile.name}» كبير للرفع حاليًا. يرجى اختيار ملف أصغر من 650 KB أو الانتظار حتى تفعيل خدمة الرفع السحابي.`,
+                'error',
+              );
+              setSubmitting(false);
+              setUploadProgress(null);
+              setUploadFileStatus('');
+              return;
+            }
+            const dataUrl = await readFileAsDataUrl(currentFile);
+            preparedLocalFile = {
+              dataUrl,
+              mimeType: currentFile.type || 'application/octet-stream',
+              sizeBytes: currentFile.size,
+            };
+          }
+
+          await setDoc(doc(db, 'printOrderFiles', itemDocId), {
+            orderId: orderRef.id,
+            requesterUid: user.uid,
+            fileName: itemCleanName,
+            mimeType: preparedLocalFile.mimeType.slice(0, 120),
+            dataUrl: preparedLocalFile.dataUrl,
+            sizeBytes: preparedLocalFile.sizeBytes,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        if (uploadedDriveFile) {
+          anyDriveUploaded = true;
+          drivePathForOrder = uploadedDriveFile.drivePathLabel;
+          uploadedItems.push({
+            id: itemDocId,
+            fileName: itemCleanName,
+            fileUrl: uploadedDriveFile.viewUrl.slice(0, 1000),
+            driveFileId: uploadedDriveFile.fileId.slice(0, 128),
+            fileMimeType: uploadedDriveFile.mimeType.slice(0, 120),
+            fileSizeBytes: uploadedDriveFile.sizeBytes,
+            hasStoredFile: false,
+          });
+        } else if (preparedLocalFile) {
+          uploadedItems.push({
+            id: itemDocId,
+            fileName: itemCleanName,
+            fileMimeType: preparedLocalFile.mimeType.slice(0, 120),
+            fileSizeBytes: preparedLocalFile.sizeBytes,
+            hasStoredFile: true,
+          });
+        }
       }
+
+      const firstItem = uploadedItems[0];
+      const totalBytes = uploadedItems.reduce((acc, f) => acc + (f.fileSizeBytes || 0), 0);
 
       const orderPayload: Record<string, unknown> = {
         requesterUid: user.uid,
@@ -620,10 +710,11 @@ export const PrintCenterPage: React.FC = () => {
         requesterRole,
         libraryUid: selectedLibrary.uid,
         libraryName: selectedLibrary.name.slice(0, 120),
-        fileName: cleanFileName,
+        fileName: cleanOrderTitle,
         fileSource: 'upload',
-        hasStoredFile: Boolean(preparedLocalFile),
-        drivePath: (uploadedDriveFile?.drivePathLabel || targetDrivePathLabel).slice(0, 300),
+        hasStoredFile: Boolean(firstItem?.hasStoredFile),
+        files: uploadedItems,
+        drivePath: (drivePathForOrder || targetDrivePathLabel).slice(0, 300),
         copies: Math.max(1, Math.min(200, Math.round(copies))),
         colorMode,
         sides,
@@ -638,49 +729,46 @@ export const PrintCenterPage: React.FC = () => {
       if (!adminRole && profile?.gradeId && profile.gradeId >= 4 && profile.gradeId <= 9) {
         orderPayload.gradeId = profile.gradeId;
       }
-      if (uploadedDriveFile) {
-        orderPayload.fileUrl = uploadedDriveFile.viewUrl.slice(0, 1000);
-        orderPayload.driveFileId = uploadedDriveFile.fileId.slice(0, 128);
-        orderPayload.fileMimeType = uploadedDriveFile.mimeType.slice(0, 120);
-        orderPayload.fileSizeBytes = uploadedDriveFile.sizeBytes;
-      } else if (preparedLocalFile) {
-        orderPayload.fileMimeType = preparedLocalFile.mimeType.slice(0, 120);
-        orderPayload.fileSizeBytes = preparedLocalFile.sizeBytes;
-      }
+      if (firstItem?.fileUrl) orderPayload.fileUrl = firstItem.fileUrl.slice(0, 1000);
+      if (firstItem?.driveFileId) orderPayload.driveFileId = firstItem.driveFileId.slice(0, 128);
+      if (firstItem?.fileMimeType) orderPayload.fileMimeType = firstItem.fileMimeType.slice(0, 120);
+      if (totalBytes > 0) orderPayload.fileSizeBytes = Math.round(totalBytes);
       if (notes.trim()) orderPayload.notes = notes.trim().slice(0, 500);
 
       await setDoc(orderRef, orderPayload);
 
+      const filesCountNote = uploadedItems.length > 1 ? ` · ${uploadedItems.length} ملفات` : '';
       triggerPushForPrintOrder({
         direction: 'to_library',
         title: `طلب طباعة جديد إلى ${selectedLibrary.name}`,
-        body: `من ${requesterName} — الملف: ${cleanFileName} (${copies} نسخة · ${paperSize})`,
+        body: `من ${requesterName} — ${cleanOrderTitle}${filesCountNote} (${copies} نسخة · ${paperSize})`,
         url: '/admin?tab=print',
         tag: `print-new-${orderRef.id}`,
       });
 
-      setSelectedFile(null);
+      setSelectedFiles([]);
       setFileName('');
       setCopies(1);
       setNotes('');
       setPickupValue(defaultPickupInput());
       if (fileInputRef.current) fileInputRef.current.value = '';
       showToast(
-        uploadedDriveFile && isFullAdmin
-          ? `تم رفع الملف وحفظه تلقائيًا داخل ${uploadedDriveFile.drivePathLabel} وإرسال الطلب للمكتبة!`
-          : 'تم رفع الملف وإرسال طلب الطباعة للمكتبة بنجاح!',
+        anyDriveUploaded && isFullAdmin
+          ? `تم رفع ${uploadedItems.length > 1 ? `${uploadedItems.length} ملفات` : 'الملف'} وحفظها داخل ${drivePathForOrder} وإرسال الطلب للمكتبة!`
+          : `تم رفع ${uploadedItems.length > 1 ? `${uploadedItems.length} ملفات` : 'الملف'} وإرسال طلب الطباعة للمكتبة بنجاح!`,
         'success',
       );
       setDetailTab('orders');
     } catch (err) {
       console.error('Submit print order error:', err);
       showToast(
-        err instanceof Error ? err.message : 'تعذر رفع الملف وإرسال الطلب. حاول مرة أخرى.',
+        err instanceof Error ? err.message : 'تعذر رفع الملفات وإرسال الطلب. حاول مرة أخرى.',
         'error',
       );
     } finally {
       setSubmitting(false);
       setUploadProgress(null);
+      setUploadFileStatus('');
     }
   };
 
@@ -1159,15 +1247,16 @@ export const PrintCenterPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Direct File Upload Dropzone — UPLOAD ONLY */}
+              {/* Direct File Upload Dropzone — UPLOAD ONLY (Multi-file supported) */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
-                  اختر الملف من جهازك (PDF أو Word أو صورة)
+                  اختر ملفًا أو أكثر من جهازك (PDF أو Word أو صور — حتى {MAX_ORDER_FILES} ملفًا)
                 </label>
-                <div className="rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40 p-5 text-center space-y-2.5">
+                <div className="rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40 p-5 text-center space-y-3">
                   <input
                     ref={fileInputRef}
                     type="file"
+                    multiple
                     accept=".pdf,.doc,.docx,image/*"
                     onChange={handleFileChange}
                     className="hidden"
@@ -1178,42 +1267,74 @@ export const PrintCenterPage: React.FC = () => {
                     className="inline-flex items-center gap-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shadow-xs"
                   >
                     <FileUp className="w-4 h-4 text-[#0B57D0]" />
-                    {selectedFile ? 'تغيير الملف المختار' : 'اختيار ملف للرفع'}
+                    {selectedFiles.length > 0 ? 'إضافة ملفات أخرى' : 'اختيار ملف أو أكثر للرفع'}
                   </label>
 
-                  {selectedFile ? (
-                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                      <span className="truncate max-w-[280px]">{selectedFile.name}</span>
-                      <span className="font-mono">({formatBytes(selectedFile.size)})</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFile(null);
-                          setFileName('');
-                          if (fileInputRef.current) fileInputRef.current.value = '';
-                        }}
-                        className="text-red-500 cursor-pointer"
-                        aria-label="إزالة الملف"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                  {selectedFiles.length > 0 ? (
+                    <div className="space-y-2 text-right max-w-xl mx-auto">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-300 px-1">
+                        <span>تم اختيار {selectedFiles.length} {selectedFiles.length === 1 ? 'ملف' : 'ملفات'}</span>
+                        <span className="font-mono">
+                          الإجمالي: {formatBytes(selectedFiles.reduce((s, f) => s + f.size, 0))}
+                        </span>
+                      </div>
+                      <ul className="space-y-1.5 max-h-48 overflow-y-auto">
+                        {selectedFiles.map((f, idx) => (
+                          <li
+                            key={`${f.name}-${f.size}-${f.lastModified}-${idx}`}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold font-mono text-slate-600 dark:text-slate-300">
+                                {idx + 1}
+                              </span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                {f.name}
+                              </span>
+                              <span className="shrink-0 rounded bg-blue-50 dark:bg-blue-950/50 px-1.5 py-0.5 text-[10px] font-bold text-[#0B57D0] dark:text-blue-300">
+                                {getFileTypeLabel(f.type, f.name)}
+                              </span>
+                              <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                                {formatBytes(f.size)}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSelectedFile(idx)}
+                              className="text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded p-1 cursor-pointer shrink-0"
+                              aria-label="إزالة الملف"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   ) : (
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {driveConnected
-                        ? 'Google Drive متصل — يُرفع الملف مباشرة (حتى 25 MB) ويُحفظ تلقائيًا في مجلد المكتبة.'
-                        : 'الصور تُضغط تلقائيًا. الملفات حتى 650 KB تُرفع مباشرة، وتستطيع المكتبة حفظها في مجلدها على Google Drive بضغطة واحدة.'}
+                        ? 'Google Drive متصل — يمكنك رفع ملف واحد أو عدة ملفات مهما كان حجمها.'
+                        : 'يمكنك اختيار ملف واحد أو أكثر. الملفات الكبيرة تُرفع سحابيًا عند التفعيل، والصور تُضغط تلقائيًا.'}
                     </p>
                   )}
 
-                  {uploadProgress !== null && (
+                  {(uploadProgress !== null || uploadFileStatus) && (
                     <div className="max-w-xs mx-auto space-y-1 pt-1">
-                      <progress
-                        value={uploadProgress}
-                        max={100}
-                        className="w-full h-2 rounded-full overflow-hidden accent-[#0B57D0]"
-                      />
-                      <div className="text-[11px] font-mono text-slate-500">{uploadProgress}%</div>
+                      {uploadFileStatus && (
+                        <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
+                          {uploadFileStatus}
+                        </div>
+                      )}
+                      {uploadProgress !== null && (
+                        <>
+                          <progress
+                            value={uploadProgress}
+                            max={100}
+                            className="w-full h-2 rounded-full overflow-hidden accent-[#0B57D0]"
+                          />
+                          <div className="text-[11px] font-mono text-slate-500">{uploadProgress}%</div>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1336,11 +1457,15 @@ export const PrintCenterPage: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={submitting || !selectedLibrary.printEnabled || !selectedFile}
+                disabled={submitting || !selectedLibrary.printEnabled || selectedFiles.length === 0}
                 className="inline-flex items-center justify-center gap-2 w-full sm:w-auto rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
               >
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
-                {submitting ? 'جاري رفع الملف وإرسال الطلب...' : `إرسال الطلب إلى ${selectedLibrary.name}`}
+                {submitting
+                  ? 'جاري رفع الملفات وإرسال الطلب...'
+                  : selectedFiles.length > 1
+                    ? `إرسال ${selectedFiles.length} ملفات إلى ${selectedLibrary.name}`
+                    : `إرسال الطلب إلى ${selectedLibrary.name}`}
               </button>
             </form>
           )}
@@ -1511,9 +1636,16 @@ export const PrintCenterPage: React.FC = () => {
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
-                      <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white break-words">
-                        {order.fileName}
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white break-words">
+                          {order.fileName}
+                        </h3>
+                        {getOrderFiles(order).length > 1 && (
+                          <span className="inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 px-2 py-0.5 text-[11px] font-bold text-[#0B57D0] dark:text-blue-300">
+                            {getOrderFiles(order).length} ملفات
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                         <span>{order.copies} نسخة</span>
                         <span>· {order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'}</span>
@@ -1523,6 +1655,22 @@ export const PrintCenterPage: React.FC = () => {
                           <span className="font-mono">· {formatBytes(order.fileSizeBytes)}</span>
                         ) : null}
                       </div>
+                      {getOrderFiles(order).length > 1 && (
+                        <ul className="flex flex-wrap gap-1.5 pt-1">
+                          {getOrderFiles(order).map((f, idx) => (
+                            <li
+                              key={f.id || idx}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-2 py-0.5 text-[11px] text-slate-700 dark:text-slate-200 max-w-full"
+                            >
+                              <span className="font-mono text-slate-400">{idx + 1}.</span>
+                              <span className="truncate max-w-[180px]">{f.fileName}</span>
+                              <span className="text-[10px] font-bold text-[#0B57D0] dark:text-blue-400">
+                                {getFileTypeLabel(f.fileMimeType, f.fileName)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                       {isFullAdmin && order.drivePath && (
                         <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                           <FolderOpen className="w-3 h-3 text-[#0B57D0] shrink-0" />

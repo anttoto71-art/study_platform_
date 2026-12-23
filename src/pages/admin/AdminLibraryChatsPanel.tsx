@@ -29,6 +29,7 @@ interface Props {
   actorName: string;
   isFullAdmin: boolean;
   canReply: boolean;
+  initialThreadId?: string | null;
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -50,6 +51,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   actorName,
   isFullAdmin,
   canReply,
+  initialThreadId,
   showToast,
 }) => {
   const sortedThreads = useMemo(
@@ -61,8 +63,14 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   );
 
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(
-    () => sortedThreads[0]?.threadId ?? null,
+    () => initialThreadId ?? sortedThreads[0]?.threadId ?? null,
   );
+
+  useEffect(() => {
+    if (initialThreadId) {
+      setSelectedThreadId(initialThreadId);
+    }
+  }, [initialThreadId]);
   const [messages, setMessages] = useState<LibraryChatMessage[]>([]);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [replyText, setReplyText] = useState('');

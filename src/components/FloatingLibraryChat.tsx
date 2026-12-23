@@ -1,15 +1,17 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {MessageCircle, X} from 'lucide-react';
-import {collection, limit, onSnapshot, query, where} from 'firebase/firestore';
+import {collection, doc, getDoc, limit, onSnapshot, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import type {LibraryChatThread} from '../types';
 import {AdminLibraryChatsPanel} from '../pages/admin/AdminLibraryChatsPanel';
+import {OPEN_LIBRARY_CHAT_EVENT, type OpenLibraryChatEventDetail} from '../utils/printFiles';
 
 export const FloatingLibraryChat: React.FC = () => {
   const {user, isLibrarian, isFullAdmin, adminDisplayName, showToast} = useApp();
   const [open, setOpen] = useState(false);
   const [threads, setThreads] = useState<LibraryChatThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user || !isLibrarian || isFullAdmin) {
@@ -30,6 +32,45 @@ export const FloatingLibraryChat: React.FC = () => {
     );
     return unsub;
   }, [user, isLibrarian, isFullAdmin]);
+
+  // Open direct chat with a specific sender when triggered from a print order card
+  useEffect(() => {
+    if (!user || !isLibrarian || isFullAdmin) return;
+    const handleOpen = async (ev: Event) => {
+      const detail = (ev as CustomEvent<OpenLibraryChatEventDetail>).detail;
+      if (!detail || !detail.threadId || !detail.userUid) return;
+      setOpen(true);
+      setActiveThreadId(detail.threadId);
+      try {
+        const ref = doc(db, 'libraryChatThreads', detail.threadId);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+          const payload: Record<string, unknown> = {
+            threadId: detail.threadId,
+            libraryUid: detail.libraryUid || user.uid,
+            libraryName: (detail.libraryName || adminDisplayName || user.displayName || 'المكتبة').slice(0, 120),
+            userUid: detail.userUid,
+            userName: (detail.userName || 'مستخدم').slice(0, 120),
+            userRole: detail.userRole || 'student',
+            lastMessageText: '',
+            lastSenderUid: user.uid,
+            lastSenderName: (adminDisplayName || user.displayName || 'المكتبة').slice(0, 120),
+            unreadForLibrary: 0,
+            unreadForUser: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (detail.userPhone) payload.userPhone = detail.userPhone.slice(0, 30);
+          await setDoc(ref, payload);
+        }
+      } catch (err) {
+        console.error('Open library chat thread error:', err);
+        showToast('تعذر فتح المحادثة المباشرة حاليًا.', 'error');
+      }
+    };
+    window.addEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpen);
+    return () => window.removeEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpen);
+  }, [user, isLibrarian, isFullAdmin, adminDisplayName, showToast]);
 
   const unreadCount = useMemo(
     () => threads.reduce((sum, t) => sum + (t.unreadForLibrary || 0), 0),
@@ -75,6 +116,7 @@ export const FloatingLibraryChat: React.FC = () => {
               actorName={adminDisplayName || user.displayName || 'المكتبة'}
               isFullAdmin={false}
               canReply={true}
+              initialThreadId={activeThreadId}
               showToast={showToast}
             />
           </div>

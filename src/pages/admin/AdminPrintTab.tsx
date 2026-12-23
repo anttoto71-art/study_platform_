@@ -2,10 +2,12 @@ import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   CloudUpload,
-  Download,
-  ExternalLink,
+  Eye,
+  FileText,
   FolderOpen,
   ImagePlus,
   Loader2,
@@ -38,6 +40,7 @@ import {useApp} from '../../contexts/AppContext';
 import {
   ADMIN_ROLE_LABELS,
   PRINT_STATUS_LABELS,
+  getGradeName,
   type AdminRole,
   type LibraryChatThread,
   type LibraryProduct,
@@ -46,6 +49,7 @@ import {
   type LibraryProfileImage,
   type PrintOrder,
   type PrintOrderFile,
+  type PrintOrderFileItem,
   type PrintOrderStatus,
 } from '../../types';
 import {formatArabicDate} from '../../utils/arabic';
@@ -54,12 +58,19 @@ import {compressImageToDataUrl} from '../../utils/imageCompress';
 import {buildResolvedLibraries, doesProductBelongToLibrary} from '../../utils/libraries';
 import {
   deletePrintDriveFileViaServer,
-  getDriveDirectDownloadUrl,
   getDrivePreviewUrl,
   getLibraryPrintDrivePath,
   trashDriveFile,
   uploadFileToDrive,
 } from '../../utils/googleDrive';
+import {
+  buildLibraryChatThreadId,
+  dispatchOpenLibraryChat,
+  formatFileSize,
+  getFileTypeLabel,
+  getOrderFileDocId,
+  getOrderFiles,
+} from '../../utils/printFiles';
 import {AdminLibraryChatsPanel} from './AdminLibraryChatsPanel';
 
 interface Props {
@@ -264,17 +275,27 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
 
   // Direct chat threads state
   const [chatThreads, setChatThreads] = useState<LibraryChatThread[]>([]);
+  const [adminActiveChatThreadId, setAdminActiveChatThreadId] = useState<string | null>(null);
 
   // Print orders state
   const [orders, setOrders] = useState<PrintOrder[]>([]);
   const [orderFilter, setOrderFilter] = useState<'all' | PrintOrderStatus>('all');
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [selectedFileIdxByOrder, setSelectedFileIdxByOrder] = useState<Record<string, number>>({});
+  const [busyFileActionKey, setBusyFileActionKey] = useState<string | null>(null);
   const [archivingDriveId, setArchivingDriveId] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
-  const [previewOrder, setPreviewOrder] = useState<PrintOrder | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    order: PrintOrder;
+    fileIndex: number;
+    url: string;
+    mimeType: string;
+    isBlobUrl: boolean;
+    isDriveEmbed: boolean;
+    printHint: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -641,26 +662,251 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     }
   };
 
-  const handleDownloadOrderFile = async (order: PrintOrder) => {
-    if (!order.hasStoredFile) return;
-    setDownloadingId(order.id);
-    try {
-      const snap = await getDoc(doc(db, 'printOrderFiles', order.id));
+  const closePreview = useCallback(() => {
+    setPreviewState((prev) => {
+      if (prev?.isBlobUrl && prev.url.startsWith('blob:')) {
+        URL.revokeObjectURL(prev.url);
+      }
+      return null;
+    });
+  }, []);
+
+  const resolveFileForPreviewOrPrint = async (
+    order: PrintOrder,
+    fileItem: PrintOrderFileItem,
+    fileIndex: number,
+  ): Promise<{
+    url: string;
+    mimeType: string;
+    isBlobUrl: boolean;
+    isDriveEmbed: boolean;
+    directPrintable: boolean;
+  }> => {
+    // 1) Stored in Firestore printOrderFiles (same-origin dataUrl => native preview & direct print!)
+    if (fileItem.hasStoredFile) {
+      const docId = getOrderFileDocId(order.id, fileItem, fileIndex);
+      const snap = await getDoc(doc(db, 'printOrderFiles', docId));
       if (!snap.exists()) {
-        showToast('لم يُعثر على الملف المرفق.', 'error');
-        return;
+        throw new Error('لم يُعثر على بيانات الملف المرفق.');
       }
       const data = snap.data() as PrintOrderFile;
-      const a = document.createElement('a');
-      a.href = data.dataUrl;
-      a.download = data.fileName || order.fileName || 'file';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } catch {
-      showToast('تعذر تحميل الملف.', 'error');
+      const blobResp = await fetch(data.dataUrl);
+      const blob = await blobResp.blob();
+      const mimeType = data.mimeType || blob.type || fileItem.fileMimeType || 'application/octet-stream';
+      const blobUrl = URL.createObjectURL(new Blob([blob], {type: mimeType}));
+      return {url: blobUrl, mimeType, isBlobUrl: true, isDriveEmbed: false, directPrintable: true};
+    }
+
+    // 2) Stored in Google Drive: prefer authenticated same-origin stream proxy for clean native printing (no download button!)
+    if (fileItem.driveFileId) {
+      if (user) {
+        try {
+          const idToken = await user.getIdToken();
+          const resp = await fetch(
+            `/api/print/drive/stream/${encodeURIComponent(fileItem.driveFileId)}?orderId=${encodeURIComponent(order.id)}`,
+            {headers: {Authorization: `Bearer ${idToken}`}},
+          );
+          if (resp.ok) {
+            const blob = await resp.blob();
+            const mimeType = resp.headers.get('content-type') || fileItem.fileMimeType || blob.type || 'application/pdf';
+            const blobUrl = URL.createObjectURL(new Blob([blob], {type: mimeType}));
+            return {url: blobUrl, mimeType, isBlobUrl: true, isDriveEmbed: false, directPrintable: true};
+          }
+          if (resp.status !== 503) {
+            const errJson = (await resp.json().catch(() => ({}))) as {error?: string};
+            console.warn('Drive stream failed:', errJson.error || resp.status);
+          }
+        } catch (err) {
+          console.warn('Drive stream error:', err);
+        }
+      }
+      // Fallback to Drive embed preview when server stream isn't configured
+      return {
+        url: getDrivePreviewUrl(fileItem.driveFileId),
+        mimeType: fileItem.fileMimeType || 'application/pdf',
+        isBlobUrl: false,
+        isDriveEmbed: true,
+        directPrintable: false,
+      };
+    }
+
+    // 3) Legacy URL fallback
+    if (fileItem.fileUrl) {
+      return {
+        url: fileItem.fileUrl,
+        mimeType: fileItem.fileMimeType || 'application/octet-stream',
+        isBlobUrl: false,
+        isDriveEmbed: true,
+        directPrintable: false,
+      };
+    }
+
+    throw new Error('لا يوجد ملف متاح للعرض أو الطباعة في هذا الطلب.');
+  };
+
+  const printResolvedBlob = (url: string, mimeType: string, title: string, revokeAfter: boolean) => {
+    const isImage = mimeType.toLowerCase().startsWith('image/');
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.left = '-9999px';
+    iframe.style.top = '0';
+    iframe.style.width = '1px';
+    iframe.style.height = '1px';
+    iframe.style.border = '0';
+
+    const cleanup = () => {
+      window.setTimeout(() => {
+        try {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        } catch {
+          // ignore
+        }
+        if (revokeAfter && url.startsWith('blob:')) {
+          URL.revokeObjectURL(url);
+        }
+      }, 60_000);
+    };
+
+    document.body.appendChild(iframe);
+
+    if (isImage) {
+      const safeTitle = title.replace(/[<>&"']/g, '');
+      iframe.srcdoc = `<!doctype html><html dir="rtl"><head><title>${safeTitle}</title><style>@page{margin:8mm;}body{margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;}img{max-width:100%;max-height:100vh;object-fit:contain;}</style></head><body><img src="${url}" onload="setTimeout(function(){window.focus();window.print();},150);" /></body></html>`;
+      cleanup();
+      return;
+    }
+
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        showToast('تعذر فتح نافذة الطباعة مباشرة لهذا النوع من الملفات.', 'error');
+      } finally {
+        cleanup();
+      }
+    };
+    iframe.src = url;
+  };
+
+  const handleOpenPreview = async (order: PrintOrder, fileIndex: number, showPrintHint = false) => {
+    const files = getOrderFiles(order);
+    const safeIdx = Math.max(0, Math.min(files.length - 1, fileIndex));
+    const fileItem = files[safeIdx];
+    if (!fileItem) return;
+
+    const actionKey = `${order.id}:preview:${safeIdx}`;
+    setBusyFileActionKey(actionKey);
+    try {
+      const resolved = await resolveFileForPreviewOrPrint(order, fileItem, safeIdx);
+      setPreviewState((prev) => {
+        if (prev?.isBlobUrl && prev.url.startsWith('blob:')) {
+          URL.revokeObjectURL(prev.url);
+        }
+        return {
+          order,
+          fileIndex: safeIdx,
+          url: resolved.url,
+          mimeType: resolved.mimeType,
+          isBlobUrl: resolved.isBlobUrl,
+          isDriveEmbed: resolved.isDriveEmbed,
+          printHint: showPrintHint || (!resolved.directPrintable && showPrintHint),
+        };
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر فتح ومعاينة الملف.', 'error');
     } finally {
-      setDownloadingId(null);
+      setBusyFileActionKey(null);
+    }
+  };
+
+  const handlePrintFile = async (order: PrintOrder, fileIndex: number) => {
+    const files = getOrderFiles(order);
+    const safeIdx = Math.max(0, Math.min(files.length - 1, fileIndex));
+    const fileItem = files[safeIdx];
+    if (!fileItem) return;
+
+    const actionKey = `${order.id}:print:${safeIdx}`;
+    setBusyFileActionKey(actionKey);
+    try {
+      const resolved = await resolveFileForPreviewOrPrint(order, fileItem, safeIdx);
+      if (resolved.directPrintable) {
+        printResolvedBlob(resolved.url, resolved.mimeType, fileItem.fileName, resolved.isBlobUrl);
+      } else {
+        // Cross-origin Drive embed cannot be invoked via contentWindow.print(); open viewer with print hint (still NO download button)
+        setPreviewState((prev) => {
+          if (prev?.isBlobUrl && prev.url.startsWith('blob:')) {
+            URL.revokeObjectURL(prev.url);
+          }
+          return {
+            order,
+            fileIndex: safeIdx,
+            url: resolved.url,
+            mimeType: resolved.mimeType,
+            isBlobUrl: false,
+            isDriveEmbed: true,
+            printHint: true,
+          };
+        });
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر طباعة الملف.', 'error');
+    } finally {
+      setBusyFileActionKey(null);
+    }
+  };
+
+  const handleOpenChatWithSender = async (order: PrintOrder) => {
+    const libUid = order.libraryUid || (isFullAdmin ? activeLibrary.uid : actorUid);
+    const libName =
+      order.libraryName ||
+      allLibraries.find((l) => l.uid === libUid)?.name ||
+      activeLibrary.name ||
+      actorName ||
+      'المكتبة';
+    const threadId = buildLibraryChatThreadId(libUid, order.requesterUid);
+
+    if (!isFullAdmin) {
+      dispatchOpenLibraryChat({
+        threadId,
+        libraryUid: libUid,
+        libraryName: libName,
+        userUid: order.requesterUid,
+        userName: order.requesterName,
+        userRole: order.requesterRole,
+        userPhone: order.requesterPhone,
+      });
+      return;
+    }
+
+    // Full admin: ensure thread doc exists, select it, and switch to messages tab
+    try {
+      const ref = doc(db, 'libraryChatThreads', threadId);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        const payload: Record<string, unknown> = {
+          threadId,
+          libraryUid: libUid,
+          libraryName: libName.slice(0, 120),
+          userUid: order.requesterUid,
+          userName: (order.requesterName || 'مستخدم').slice(0, 120),
+          userRole: order.requesterRole || 'student',
+          lastMessageText: '',
+          lastSenderUid: actorUid,
+          lastSenderName: (actorName || 'الإدارة').slice(0, 120),
+          unreadForLibrary: 0,
+          unreadForUser: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (order.requesterPhone) payload.userPhone = order.requesterPhone.slice(0, 30);
+        await setDoc(ref, payload);
+      }
+      setAdminActiveChatThreadId(threadId);
+      setInnerTab('messages');
+    } catch (err) {
+      console.error('Open chat from order error:', err);
+      showToast('تعذر فتح المحادثة مع المرسل.', 'error');
     }
   };
 
@@ -740,38 +986,64 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       if (nextStatus === 'delivered') {
         patch.deliveredAt = serverTimestamp();
 
-        // Automatically remove the print file from Google Drive and/or Firestore on delivery confirmation
-        if (order.driveFileId) {
-          try {
-            let removed = false;
-            if (user) {
-              const idToken = await user.getIdToken();
-              removed = await deletePrintDriveFileViaServer({
-                orderId: order.id,
-                fileId: order.driveFileId,
-                idToken,
-              });
-            }
-            if (!removed) {
-              const browserToken = getDriveAccessToken();
-              if (browserToken) {
-                await trashDriveFile(order.driveFileId, browserToken);
+        const orderFiles = getOrderFiles(order);
+        const serverIdToken = user ? await user.getIdToken().catch(() => null) : null;
+        const browserToken = getDriveAccessToken();
+        const updatedFilesList: PrintOrderFileItem[] = [];
+        let topFileCleared = false;
+
+        for (let idx = 0; idx < orderFiles.length; idx++) {
+          const item = orderFiles[idx];
+          let nextItem: PrintOrderFileItem = {...item};
+
+          // Delete from Google Drive if stored there
+          if (item.driveFileId) {
+            try {
+              let removed = false;
+              if (serverIdToken) {
+                removed = await deletePrintDriveFileViaServer({
+                  orderId: order.id,
+                  fileId: item.driveFileId,
+                  idToken: serverIdToken,
+                });
+              }
+              if (!removed && browserToken) {
+                await trashDriveFile(item.driveFileId, browserToken);
                 removed = true;
               }
+              if (removed) {
+                nextItem = {...nextItem, fileUrl: '', driveFileId: ''};
+                deletedFromStorage = true;
+                if (idx === 0) topFileCleared = true;
+              }
+            } catch (delErr) {
+              console.warn('Auto-delete Drive file on delivery failed:', delErr);
             }
-            if (removed) {
-              patch.fileUrl = '';
-              patch.driveFileId = '';
-              deletedFromStorage = true;
-            }
-          } catch (delErr) {
-            console.warn('Auto-delete Drive file on delivery failed:', delErr);
           }
+
+          // Delete from Firestore printOrderFiles if stored there
+          if (item.hasStoredFile) {
+            const fileDocId = getOrderFileDocId(order.id, item, idx);
+            await deleteDoc(doc(db, 'printOrderFiles', fileDocId)).catch(() => {});
+            nextItem = {...nextItem, hasStoredFile: false};
+            deletedFromStorage = true;
+            if (idx === 0) patch.hasStoredFile = false;
+          }
+
+          updatedFilesList.push(nextItem);
         }
-        if (order.hasStoredFile) {
+
+        if (order.driveFileId && topFileCleared) {
+          patch.fileUrl = '';
+          patch.driveFileId = '';
+        }
+        if (order.hasStoredFile && !updatedFilesList[0]?.hasStoredFile) {
           await deleteDoc(doc(db, 'printOrderFiles', order.id)).catch(() => {});
           patch.hasStoredFile = false;
           deletedFromStorage = true;
+        }
+        if (Array.isArray(order.files) && order.files.length > 0) {
+          patch.files = updatedFilesList;
         }
       }
 
@@ -845,8 +1117,14 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const handleDeleteOrder = async (order: PrintOrder) => {
     if (!isFullAdmin) return;
     try {
-      await deleteDoc(doc(db, 'printOrders', order.id));
+      const orderFiles = getOrderFiles(order);
+      await Promise.allSettled(
+        orderFiles.map((f, idx) =>
+          deleteDoc(doc(db, 'printOrderFiles', getOrderFileDocId(order.id, f, idx))),
+        ),
+      );
       await deleteDoc(doc(db, 'printOrderFiles', order.id)).catch(() => {});
+      await deleteDoc(doc(db, 'printOrders', order.id));
       setConfirmDeleteOrderId(null);
       await onAudit('delete_print_order', 'printOrder', order.id, `حذف طلب طباعة "${order.fileName}"`);
       showToast('تم حذف طلب الطباعة.', 'info');
@@ -977,45 +1255,196 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                     ? 'طالب'
                     : ADMIN_ROLE_LABELS[order.requesterRole as AdminRole] || 'مستخدم';
                 const busy = updatingOrderId === order.id;
+                const orderFiles = getOrderFiles(order);
+                const hasMultipleFiles = orderFiles.length > 1;
+                const activeFileIdx = Math.max(
+                  0,
+                  Math.min(orderFiles.length - 1, selectedFileIdxByOrder[order.id] ?? 0),
+                );
+                const activeFile = orderFiles[activeFileIdx];
+                const activeFileHasPayload = Boolean(
+                  activeFile?.driveFileId || activeFile?.hasStoredFile || activeFile?.fileUrl,
+                );
+                const anyFileHasPayload = orderFiles.some(
+                  (f) => f.driveFileId || f.hasStoredFile || f.fileUrl,
+                );
+                const previewBusy = busyFileActionKey === `${order.id}:preview:${activeFileIdx}`;
+                const printBusy = busyFileActionKey === `${order.id}:print:${activeFileIdx}`;
+
                 return (
                   <div
                     key={order.id}
                     className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
                   >
+                    {/* Header: Order Title + Status Badge */}
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-extrabold text-sm text-slate-900 dark:text-white break-words">
+                          <span className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white break-words">
                             {order.fileName}
                           </span>
-                          <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 dark:text-slate-300">
-                            {roleLabel}
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-600 dark:text-slate-300">
-                          المرسل: <span className="font-bold">{order.requesterName}</span>
-                          {order.requesterPhone ? (
-                            <span dir="ltr" className="font-mono ms-2">
-                              ({order.requesterPhone})
+                          {hasMultipleFiles && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 px-2 py-0.5 text-[11px] font-bold text-[#0B57D0] dark:text-blue-300">
+                              <FileText className="w-3 h-3" />
+                              عدد الملفات: {orderFiles.length}
                             </span>
-                          ) : null}
-                          <span className="text-slate-400 ms-2">{formatArabicDate(order.createdAt)}</span>
+                          )}
                         </div>
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
-                          <span>{order.copies} نسخة</span>
-                          <span>· {order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'}</span>
-                          <span>· {order.sides === 'double' ? 'وش وظهر' : 'وش واحد'}</span>
-                          <span>· {order.paperSize}</span>
-                          <span className="font-bold text-[#0B57D0] dark:text-blue-400">
-                            · الاستلام: {order.pickupLabel}
-                          </span>
+
+                        {/* Full Sender Details + Small Direct Chat Icon */}
+                        <div className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2.5 space-y-1.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-slate-500">المرسل:</span>
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {order.requesterName}
+                            </span>
+                            <span className="rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 dark:text-slate-300">
+                              {roleLabel}
+                            </span>
+                            {order.gradeId ? (
+                              <span className="rounded bg-indigo-50 dark:bg-indigo-950/50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                                {getGradeName(order.gradeId)}
+                              </span>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenChatWithSender(order)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#0B57D0]/10 text-[#0B57D0] hover:bg-[#0B57D0] hover:text-white dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-600 dark:hover:text-white transition-colors cursor-pointer ms-auto sm:ms-1"
+                              title="محادثة مباشرة مع المرسل"
+                              aria-label="محادثة مباشرة مع المرسل"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                            {order.requesterPhone ? (
+                              <a
+                                href={`tel:${order.requesterPhone.replace(/\s+/g, '')}`}
+                                dir="ltr"
+                                className="inline-flex items-center gap-1 font-mono font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                              >
+                                <Phone className="w-3 h-3" />
+                                {order.requesterPhone}
+                              </a>
+                            ) : (
+                              <span className="text-slate-400">رقم الهاتف: غير مسجل</span>
+                            )}
+                            <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                              <Clock className="w-3 h-3" />
+                              وقت الطلب: {formatArabicDate(order.createdAt)}
+                            </span>
+                            <span className="font-bold text-[#0B57D0] dark:text-blue-400">
+                              موعد الاستلام: {order.pickupLabel}
+                            </span>
+                          </div>
                         </div>
+
+                        {/* Multi-file switcher + Active file details */}
+                        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2">
+                          {hasMultipleFiles && (
+                            <div className="space-y-1.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                                  التحكم في الملفات ({activeFileIdx + 1} من {orderFiles.length})
+                                </span>
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={activeFileIdx <= 0}
+                                    onClick={() =>
+                                      setSelectedFileIdxByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: Math.max(0, activeFileIdx - 1),
+                                      }))
+                                    }
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                                    aria-label="الملف السابق"
+                                    title="الملف السابق"
+                                  >
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={activeFileIdx >= orderFiles.length - 1}
+                                    onClick={() =>
+                                      setSelectedFileIdxByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: Math.min(orderFiles.length - 1, activeFileIdx + 1),
+                                      }))
+                                    }
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                                    aria-label="الملف التالي"
+                                    title="الملف التالي"
+                                  >
+                                    <ChevronLeft className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {orderFiles.map((f, idx) => {
+                                  const selected = idx === activeFileIdx;
+                                  return (
+                                    <button
+                                      key={f.id || idx}
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedFileIdxByOrder((prev) => ({
+                                          ...prev,
+                                          [order.id]: idx,
+                                        }))
+                                      }
+                                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer max-w-full ${
+                                        selected
+                                          ? 'border-[#0B57D0] bg-[#0B57D0] text-white'
+                                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                                      }`}
+                                    >
+                                      <span className="font-mono text-[10px] opacity-80">{idx + 1}.</span>
+                                      <span className="truncate max-w-[160px]">{f.fileName}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Active file metadata */}
+                          {activeFile && (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                              <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 dark:text-white min-w-0">
+                                <FileText className="w-3.5 h-3.5 text-[#0B57D0] shrink-0" />
+                                <span className="truncate max-w-[260px] sm:max-w-[380px]">
+                                  {activeFile.fileName}
+                                </span>
+                              </span>
+                              <span className="rounded bg-blue-50 dark:bg-blue-950/50 px-1.5 py-0.5 text-[10px] font-bold text-[#0B57D0] dark:text-blue-300">
+                                {getFileTypeLabel(activeFile.fileMimeType, activeFile.fileName)}
+                              </span>
+                              {activeFile.fileSizeBytes ? (
+                                <span className="font-mono text-[11px] text-slate-500">
+                                  {formatFileSize(activeFile.fileSizeBytes)}
+                                </span>
+                              ) : null}
+                            </div>
+                          )}
+
+                          {/* Print specifications */}
+                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300 pt-0.5">
+                            <span className="font-semibold">عدد النسخ: {order.copies}</span>
+                            <span>· الألوان: {order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'}</span>
+                            <span>· الوجه: {order.sides === 'double' ? 'وش وظهر' : 'وش واحد'}</span>
+                            <span>· المقاس: {order.paperSize}</span>
+                          </div>
+                        </div>
+
                         {order.notes && (
-                          <div className="text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/60 rounded-lg px-2.5 py-1.5">
-                            ملاحظة المرسل: {order.notes}
+                          <div className="text-xs text-slate-700 dark:text-slate-300 bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-900/50 rounded-lg px-2.5 py-1.5">
+                            <span className="font-bold">ملاحظة المرسل:</span> {order.notes}
                           </div>
                         )}
                       </div>
+
                       <span
                         className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold shrink-0 ${getStatusBadgeClass(
                           order.status,
@@ -1030,7 +1459,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                       </span>
                     </div>
 
-                    {/* Actions row */}
+                    {/* File Actions Row — STRICTLY 2 buttons ONLY: فتح ومعاينة + طباعة (NO download button) */}
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                       {order.libraryName && isFullAdmin && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200">
@@ -1045,53 +1474,45 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                           {order.driveFileId && ' ✓'}
                         </span>
                       )}
-                      {order.status !== 'delivered' && (order.driveFileId || order.fileUrl) && (
+
+                      {order.status !== 'delivered' && activeFileHasPayload && (
                         <>
                           <button
                             type="button"
-                            onClick={() => setPreviewOrder(order)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] cursor-pointer"
+                            disabled={previewBusy || printBusy}
+                            onClick={() => void handleOpenPreview(order, activeFileIdx)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B57D0] bg-white dark:bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer disabled:opacity-60"
                           >
-                            <Printer className="w-3.5 h-3.5" />
-                            معاينة وطباعة
+                            {previewBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                            فتح ومعاينة
                           </button>
-                          <a
-                            href={order.driveFileId ? getDriveDirectDownloadUrl(order.driveFileId) : order.fileUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
+                          <button
+                            type="button"
+                            disabled={printBusy || previewBusy}
+                            onClick={() => void handlePrintFile(order, activeFileIdx)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] cursor-pointer disabled:opacity-60"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            تحميل الملف
-                          </a>
-                          <a
-                            href={order.fileUrl || (order.driveFileId ? getDrivePreviewUrl(order.driveFileId) : '#')}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            فتح خارجيًا
-                          </a>
+                            {printBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Printer className="w-3.5 h-3.5" />
+                            )}
+                            طباعة
+                          </button>
                         </>
                       )}
-                      {order.status !== 'delivered' && order.hasStoredFile && (
-                        <button
-                          type="button"
-                          disabled={downloadingId === order.id}
-                          onClick={() => void handleDownloadOrderFile(order)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          {downloadingId === order.id ? 'جاري التحميل...' : 'تحميل الملف'}
-                        </button>
-                      )}
-                      {order.status === 'delivered' && !order.driveFileId && !order.hasStoredFile && !order.fileUrl && (
+
+                      {order.status === 'delivered' && !anyFileHasPayload && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                           <Trash2 className="w-3 h-3" />
                           تم حذف الملف تلقائيًا بعد التسليم
                         </span>
                       )}
+
                       {isFullAdmin && order.status !== 'delivered' && order.hasStoredFile && !order.driveFileId && (
                         <button
                           type="button"
@@ -1477,6 +1898,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           actorName={actorName}
           isFullAdmin={isFullAdmin}
           canReply={canEdit}
+          initialThreadId={adminActiveChatThreadId}
           showToast={showToast}
         />
       )}
@@ -1646,54 +2068,117 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           )}
         </form>
       )}
-      {/* In-app Print Preview & Download Modal */}
-      {previewOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-[2px] p-3 sm:p-6">
-          <div className="w-full max-w-4xl h-[88vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
-              <div className="min-w-0">
-                <h3 className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
-                  {previewOrder.fileName}
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {previewOrder.copies} نسخة · {previewOrder.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'} · {previewOrder.sides === 'double' ? 'وش وظهر' : 'وش واحد'} · {previewOrder.paperSize}
-                </p>
+      {/* In-app Print Preview & Direct Print Modal — NO download button */}
+      {previewState && (() => {
+        const modalFiles = getOrderFiles(previewState.order);
+        const modalFile = modalFiles[previewState.fileIndex] ?? modalFiles[0];
+        const hasPrev = previewState.fileIndex > 0;
+        const hasNext = previewState.fileIndex < modalFiles.length - 1;
+        const isImg = previewState.mimeType.toLowerCase().startsWith('image/');
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-[2px] p-3 sm:p-6">
+            <div className="w-full max-w-4xl h-[88vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h3 className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
+                      {modalFile?.fileName || previewState.order.fileName}
+                    </h3>
+                    {modalFiles.length > 1 && (
+                      <span className="shrink-0 rounded bg-blue-50 dark:bg-blue-950/50 px-1.5 py-0.5 text-[10px] font-bold text-[#0B57D0] dark:text-blue-300 font-mono">
+                        {previewState.fileIndex + 1}/{modalFiles.length}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {previewState.order.requesterName} · {previewState.order.copies} نسخة ·{' '}
+                    {previewState.order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'} ·{' '}
+                    {previewState.order.sides === 'double' ? 'وش وظهر' : 'وش واحد'} ·{' '}
+                    {previewState.order.paperSize}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {modalFiles.length > 1 && (
+                    <div className="inline-flex items-center gap-1 me-1">
+                      <button
+                        type="button"
+                        disabled={!hasPrev || Boolean(busyFileActionKey)}
+                        onClick={() => void handleOpenPreview(previewState.order, previewState.fileIndex - 1)}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                        aria-label="الملف السابق"
+                        title="الملف السابق"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!hasNext || Boolean(busyFileActionKey)}
+                        onClick={() => void handleOpenPreview(previewState.order, previewState.fileIndex + 1)}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                        aria-label="الملف التالي"
+                        title="الملف التالي"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
+                  {!previewState.isDriveEmbed && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        printResolvedBlob(
+                          previewState.url,
+                          previewState.mimeType,
+                          modalFile?.fileName || previewState.order.fileName,
+                          false,
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      طباعة
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={closePreview}
+                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    aria-label="إغلاق المعاينة"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={previewOrder.driveFileId ? getDriveDirectDownloadUrl(previewOrder.driveFileId) : previewOrder.fileUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0]"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  تحميل مباشر
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setPreviewOrder(null)}
-                  className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  aria-label="إغلاق المعاينة"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+              {previewState.printHint && previewState.isDriveEmbed && (
+                <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/60 text-xs font-semibold text-amber-800 dark:text-amber-300 shrink-0">
+                  اضغط على أيقونة الطباعة داخل عارض الملف بالأعلى أو اضغط Ctrl+P للطباعة مباشرة.
+                </div>
+              )}
+
+              <div className="flex-1 bg-slate-100 dark:bg-slate-950 min-h-0 flex items-center justify-center overflow-auto">
+                {isImg && !previewState.isDriveEmbed ? (
+                  <img
+                    src={previewState.url}
+                    alt={modalFile?.fileName || previewState.order.fileName}
+                    className="max-w-full max-h-full object-contain"
+                  />
+                ) : (
+                  <iframe
+                    title={modalFile?.fileName || previewState.order.fileName}
+                    src={previewState.url}
+                    className="w-full h-full border-0"
+                    allow="autoplay"
+                  />
+                )}
               </div>
-            </div>
-            <div className="flex-1 bg-slate-100 dark:bg-slate-950 min-h-0">
-              <iframe
-                title={previewOrder.fileName}
-                src={
-                  previewOrder.driveFileId
-                    ? getDrivePreviewUrl(previewOrder.driveFileId)
-                    : previewOrder.fileUrl
-                }
-                className="w-full h-full border-0"
-                allow="autoplay"
-              />
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };
