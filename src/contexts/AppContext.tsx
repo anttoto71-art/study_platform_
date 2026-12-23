@@ -50,6 +50,7 @@ import {
   type NotificationActivityItem,
   type PlatformSettings,
   type PublicStaffMember,
+  type StaffRequest,
   type StudentProfile,
   type SubjectItem,
   type UserRoleTag,
@@ -140,7 +141,9 @@ interface AppContextValue {
   isLibrarian: boolean;
   isStaff: boolean;
   isStaffSuspended: boolean;
+  staffRequest: StaffRequest | null;
   libraryInfo: LibraryInfoSettings;
+  libraryLogoUrl: string;
   publicStaff: PublicStaffMember[];
   settings: PlatformSettings;
   theme: 'light' | 'dark';
@@ -177,7 +180,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const [adminMember, setAdminMember] = useState<AdminMember | null>(null);
   const [adminDisplayName, setAdminDisplayName] = useState('');
   const [adminPhotoURL, setAdminPhotoURL] = useState('');
+  const [staffRequest, setStaffRequest] = useState<StaffRequest | null>(null);
   const [libraryInfo, setLibraryInfo] = useState<LibraryInfoSettings>(DEFAULT_LIBRARY_INFO);
+  const [libraryLogoUrl, setLibraryLogoUrl] = useState('');
   const [publicStaff, setPublicStaff] = useState<PublicStaffMember[]>([]);
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => getStoredTheme());
@@ -459,6 +464,17 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
             role: null,
           });
         }
+        // Also fetch any pending/rejected self-service teacher/library request
+        if (firebaseUser.emailVerified) {
+          try {
+            const reqSnap = await getDoc(doc(db, 'staffRequests', firebaseUser.uid));
+            setStaffRequest(reqSnap.exists() ? (reqSnap.data() as StaffRequest) : null);
+          } catch {
+            setStaffRequest(null);
+          }
+        } else {
+          setStaffRequest(null);
+        }
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, `students/${firebaseUser.uid}`);
       } finally {
@@ -516,6 +532,26 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return unsub;
   }, []);
 
+  // Live real-time listener for public library logo/photo only when hasImage is true
+  useEffect(() => {
+    if (!libraryInfo.hasImage) {
+      setLibraryLogoUrl('');
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'libraryLogo'),
+      (snap) => {
+        if (snap.exists()) {
+          setLibraryLogoUrl(String(snap.data().dataUrl || ''));
+        } else {
+          setLibraryLogoUrl('');
+        }
+      },
+      () => setLibraryLogoUrl(''),
+    );
+    return unsub;
+  }, [libraryInfo.hasImage]);
+
   // Live real-time listener for public staff directory (teachers' specialization visible to everyone)
   useEffect(() => {
     const unsub = onSnapshot(
@@ -569,6 +605,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           setAdminMember(null);
           setAdminDisplayName('');
           setAdminPhotoURL('');
+          setStaffRequest(null);
           setUnreadCount(0);
           setProfileReady(true);
           updateHint(null);
@@ -597,6 +634,30 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const isActiveStaffAccount = isAdminAccount || isTeacherFlag || isLibrarianFlag;
   const studentGradeForBadge = profile?.gradeId ?? null;
   const hasProfile = Boolean(profile);
+
+  // Live listener for non-staff user's pending/approved/rejected teacher or library join request
+  useEffect(() => {
+    if (!authReady || !userUid || !userEmailVerified || isAnyStaffAccount) {
+      if (isAnyStaffAccount) setStaffRequest(null);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'staffRequests', userUid),
+      (snap) => {
+        if (snap.exists()) {
+          const reqData = snap.data() as StaffRequest;
+          setStaffRequest(reqData);
+          if (reqData.status === 'approved' && auth.currentUser) {
+            void loadUserRecords(auth.currentUser);
+          }
+        } else {
+          setStaffRequest(null);
+        }
+      },
+      () => {},
+    );
+    return unsub;
+  }, [authReady, userUid, userEmailVerified, isAnyStaffAccount, loadUserRecords]);
 
   // Live real-time listener for non-staff student profile (keeps name, photo & grade synced everywhere)
   useEffect(() => {
@@ -1261,11 +1322,18 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const isStaff = isAdmin || isTeacher || isLibrarian;
   const isStaffSuspended = isStaffSuspendedFlag;
 
+  const hasActiveStaffRequest = Boolean(
+    !isAnyStaffAccount &&
+      staffRequest &&
+      (staffRequest.status === 'pending' || staffRequest.status === 'rejected'),
+  );
+
   const needsProfileCompletion = Boolean(
     authReady &&
       profileReady &&
       user &&
       !isAnyStaffAccount &&
+      !hasActiveStaffRequest &&
       (!profile ||
         !profile.phone ||
         !/^01[0-9]{9}$/.test(profile.phone) ||
@@ -1294,7 +1362,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         isLibrarian,
         isStaff,
         isStaffSuspended,
+        staffRequest,
         libraryInfo,
+        libraryLogoUrl,
         publicStaff,
         settings,
         theme,
@@ -1327,6 +1397,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           email={user.email || ''}
           photoURL={user.photoURL || ''}
           initialProfile={profile}
+          availableSubjects={activeSubjectNames}
           onCompleted={refreshProfile}
           onLogout={logout}
           showToast={showToast}

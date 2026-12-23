@@ -51,11 +51,67 @@
         "address": { "type": "string", "maxLength": 240 },
         "workingHours": { "type": "string", "maxLength": 160 },
         "printEnabled": { "type": "boolean" },
+        "hasImage": { "type": "boolean" },
         "notes": { "type": "string", "maxLength": 400 },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["libraryName", "phone", "printEnabled", "updatedAt"]
+    },
+    "LibraryLogo": {
+      "title": "LibraryLogo",
+      "description": "Publicly readable compressed photo or logo for the library.",
+      "type": "object",
+      "properties": {
+        "dataUrl": { "type": "string", "maxLength": 280000 },
+        "mimeType": { "type": "string", "maxLength": 60 },
+        "sizeBytes": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dataUrl", "mimeType", "sizeBytes", "updatedAt"]
+    },
+    "StaffRequest": {
+      "title": "StaffRequest",
+      "description": "Self-service registration request submitted by a teacher or library awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "accountType": { "type": "string", "enum": ["teacher", "librarian"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 25 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "requestedSubjects": { "type": "array" },
+        "requestedGrades": { "type": "array" },
+        "libraryName": { "type": "string", "maxLength": 120 },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "workingHours": { "type": "string", "maxLength": 160 },
+        "hasLibraryImage": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "accountType", "status", "displayName", "phone", "createdAt", "updatedAt"]
+    },
+    "StaffRequestImage": {
+      "title": "StaffRequestImage",
+      "description": "Isolated compressed photo/logo uploaded by a library while awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dataUrl": { "type": "string", "maxLength": 280000 },
+        "mimeType": { "type": "string", "maxLength": 60 },
+        "sizeBytes": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "dataUrl", "mimeType", "sizeBytes", "updatedAt"]
     },
     "LibraryProduct": {
       "title": "LibraryProduct",
@@ -906,6 +962,18 @@
     "/settings/libraryInfo": {
       "schema": { "$ref": "#/entities/LibraryInfoSettings" },
       "description": "Public library phone number, WhatsApp, working hours, and print toggle."
+    },
+    "/settings/libraryLogo": {
+      "schema": { "$ref": "#/entities/LibraryLogo" },
+      "description": "Public library photo/logo stored separately to keep settings/libraryInfo compact."
+    },
+    "/staffRequests/{uid}": {
+      "schema": { "$ref": "#/entities/StaffRequest" },
+      "description": "Self-service teacher and library join requests awaiting admin approval."
+    },
+    "/staffRequestImages/{uid}": {
+      "schema": { "$ref": "#/entities/StaffRequestImage" },
+      "description": "Isolated uploaded library image payload for pending registration requests."
     },
     "/libraryProducts/{productId}": {
       "schema": { "$ref": "#/entities/LibraryProduct" },

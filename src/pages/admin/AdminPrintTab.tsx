@@ -4,6 +4,7 @@ import {
   Clock,
   Download,
   ExternalLink,
+  ImagePlus,
   Loader2,
   Pencil,
   Phone,
@@ -40,6 +41,7 @@ import {
 } from '../../types';
 import {formatArabicDate} from '../../utils/arabic';
 import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
+import {compressImageToDataUrl} from '../../utils/imageCompress';
 
 interface Props {
   canEdit: boolean;
@@ -67,7 +69,7 @@ function getStatusBadgeClass(status: PrintOrderStatus): string {
 }
 
 export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, onAudit, showToast}) => {
-  const {libraryInfo, isFullAdmin} = useApp();
+  const {libraryInfo, libraryLogoUrl, isFullAdmin} = useApp();
   const [innerTab, setInnerTab] = useState<InnerTab>('orders');
 
   // Library Info state
@@ -78,6 +80,9 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [libHours, setLibHours] = useState(libraryInfo.workingHours || '');
   const [libPrintEnabled, setLibPrintEnabled] = useState(libraryInfo.printEnabled);
   const [libNotes, setLibNotes] = useState(libraryInfo.notes || '');
+  const [libLogoDraft, setLibLogoDraft] = useState<string>(libraryLogoUrl || '');
+  const [libLogoDirty, setLibLogoDirty] = useState(false);
+  const [compressingLogo, setCompressingLogo] = useState(false);
   const [savingInfo, setSavingInfo] = useState(false);
 
   useEffect(() => {
@@ -89,6 +94,29 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     setLibPrintEnabled(libraryInfo.printEnabled);
     setLibNotes(libraryInfo.notes || '');
   }, [libraryInfo]);
+
+  useEffect(() => {
+    if (!libLogoDirty) {
+      setLibLogoDraft(libraryLogoUrl || '');
+    }
+  }, [libraryLogoUrl, libLogoDirty]);
+
+  const handleSelectLibraryLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCompressingLogo(true);
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      setLibLogoDraft(compressed.dataUrl);
+      setLibLogoDirty(true);
+      showToast('تم تجهيز الصورة. اضغط «حفظ ونشر بيانات المكتبة» لاعتمادها.', 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر قراءة الصورة.', 'error');
+    } finally {
+      setCompressingLogo(false);
+    }
+  };
 
   // Products state
   const [products, setProducts] = useState<LibraryProduct[]>([]);
@@ -167,6 +195,20 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     }
     setSavingInfo(true);
     try {
+      const nextHasImage = Boolean(libLogoDirty ? libLogoDraft : libraryLogoUrl || libraryInfo.hasImage);
+      if (libLogoDirty) {
+        if (libLogoDraft) {
+          await setDoc(doc(db, 'settings', 'libraryLogo'), {
+            dataUrl: libLogoDraft,
+            mimeType: 'image/jpeg',
+            sizeBytes: Math.min(280000, Math.max(1, libLogoDraft.length)),
+            updatedBy: actorUid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await deleteDoc(doc(db, 'settings', 'libraryLogo')).catch(() => {});
+        }
+      }
       await setDoc(doc(db, 'settings', 'libraryInfo'), {
         libraryName: libName.trim().slice(0, 120),
         phone: libPhone.trim().slice(0, 30),
@@ -175,11 +217,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         workingHours: libHours.trim().slice(0, 160),
         printEnabled: libPrintEnabled,
         notes: libNotes.trim().slice(0, 400),
+        hasImage: nextHasImage,
         updatedBy: actorUid,
         updatedAt: serverTimestamp(),
       });
-      await onAudit('update_library_info', 'settings', 'libraryInfo', `تحديث بيانات ورقم المكتبة: ${libPhone.trim()}`);
-      showToast('تم حفظ بيانات ورقم المكتبة وأصبح ظاهرًا للجميع.', 'success');
+      setLibLogoDirty(false);
+      await onAudit('update_library_info', 'settings', 'libraryInfo', `تحديث بيانات وصورة المكتبة: ${libPhone.trim()}`);
+      showToast('تم حفظ بيانات وصورة المكتبة وأصبحت ظاهرة للجميع.', 'success');
     } catch {
       showToast('تعذر حفظ بيانات المكتبة.', 'error');
     } finally {
@@ -859,8 +903,55 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           <div>
             <h3 className="text-base font-extrabold text-slate-900 dark:text-white">بيانات ورقم المكتبة (ظاهرة للجميع)</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              سيظهر رقم المكتبة ومواعيد العمل لجميع الطلاب والمعلمين والزوار في صفحات المكتبة والطباعة والتذييل.
+              سيظهر اسم وصورة ورقم المكتبة ومواعيد العمل لجميع الطلاب والمعلمين والزوار في صفحات المكتبة والطباعة والتذييل.
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4">
+            {libLogoDraft ? (
+              <img
+                src={libLogoDraft}
+                alt={libName || 'صورة المكتبة'}
+                className="h-16 w-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+              />
+            ) : (
+              <div className="h-16 w-16 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">
+                <Printer className="h-6 w-6" />
+              </div>
+            )}
+            <div className="space-y-1.5 min-w-0 flex-1">
+              <div className="text-xs font-bold text-slate-800 dark:text-slate-200">صورة أو شعار المكتبة (اختياري)</div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                تظهر بجانب اسم المكتبة في الصفحة الرئيسية والمكتبة والطباعة. تُضغط تلقائيًا لتناسب العرض السريع.
+              </p>
+              {canEdit && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                    {compressingLogo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5 text-[#0B57D0] dark:text-blue-400" />}
+                    {libLogoDraft ? 'تغيير الصورة' : 'رفع صورة للمكتبة'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      disabled={compressingLogo}
+                      onChange={(e) => void handleSelectLibraryLogo(e)}
+                    />
+                  </label>
+                  {libLogoDraft && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLibLogoDraft('');
+                        setLibLogoDirty(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900 px-2.5 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      إزالة الصورة
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>

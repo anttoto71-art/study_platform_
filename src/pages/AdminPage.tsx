@@ -82,6 +82,7 @@ import {
   type PwaDeviceDoc,
   type PwaInstallStatus,
   type QuestionReport,
+  type StaffRequest,
   type StudentProfile,
   type SupportRequest,
   type SystemAlert,
@@ -107,6 +108,7 @@ import {AdminSubjectsTab} from './admin/AdminSubjectsTab';
 import {AdminMonitorTab} from './admin/AdminMonitorTab';
 import {AdminLiveTab} from './admin/AdminLiveTab';
 import {AdminPrintTab} from './admin/AdminPrintTab';
+import {AdminStaffRequestsPanel} from './admin/AdminStaffRequestsPanel';
 import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 
@@ -247,6 +249,7 @@ export const AdminPage: React.FC = () => {
   const [aiLogs, setAiLogs] = useState<AiUsageLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAudit[]>([]);
   const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
+  const [staffRequests, setStaffRequests] = useState<StaffRequest[]>([]);
   const [adminMembers, setAdminMembers] = useState<AdminMember[]>([]);
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceDoc>>({});
   const [pwaDevices, setPwaDevices] = useState<PwaDeviceDoc[]>([]);
@@ -472,6 +475,13 @@ export const AdminPage: React.FC = () => {
           (err) => console.error('Admin live admins error:', err),
         ),
         onSnapshot(
+          query(collection(db, 'staffRequests'), limit(80)),
+          (snap) => {
+            setStaffRequests(snap.docs.map((d) => ({uid: d.id, ...(d.data() as Omit<StaffRequest, 'uid'>)})));
+          },
+          (err) => console.error('Admin live staffRequests error:', err),
+        ),
+        onSnapshot(
           query(collection(db, 'presence'), limit(300)),
           (snap) => {
             const next: Record<string, PresenceDoc> = {};
@@ -632,6 +642,10 @@ export const AdminPage: React.FC = () => {
 
   const openAlerts = useMemo(() => alerts.filter((a) => a.status === 'open'), [alerts]);
   const pendingSupport = useMemo(() => supportRequests.filter((r) => r.status === 'pending'), [supportRequests]);
+  const pendingStaffReqCount = useMemo(
+    () => staffRequests.filter((r) => r.status === 'pending').length,
+    [staffRequests],
+  );
 
   const gradeChartData = useMemo(
     () =>
@@ -1372,7 +1386,12 @@ export const AdminPage: React.FC = () => {
       badge: (isAdmin ? pendingSupport.length : 0) + openQuestionReports.length || undefined,
     },
     {id: 'settings', label: 'الإعدادات', icon: <Settings className="w-4 h-4" />},
-    {id: 'admins', label: 'الإدارة والمعلمون والمكتبة', icon: <Shield className="w-4 h-4" />},
+    {
+      id: 'admins',
+      label: 'الإدارة والمعلمون والمكتبة',
+      icon: <Shield className="w-4 h-4" />,
+      badge: pendingStaffReqCount || undefined,
+    },
   ];
   const navItems = allNavItems.filter((item) => allowedTabIds.includes(item.id));
 
@@ -3034,6 +3053,15 @@ export const AdminPage: React.FC = () => {
 
         {tab === 'admins' && (
           <div className="space-y-6">
+            {isAdmin && (
+              <AdminStaffRequestsPanel
+                requests={staffRequests}
+                isFullAdmin={isFullAdmin}
+                adminUid={user.uid}
+                onAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
             {isFullAdmin && (
               <form onSubmit={(e) => void handleAddAdmin(e)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
                 <div>

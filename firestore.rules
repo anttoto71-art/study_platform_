@@ -162,15 +162,64 @@ service cloud.firestore {
 
     function isValidLibraryInfo(data) {
       return data.keys().hasAll(['libraryName', 'phone', 'printEnabled', 'updatedAt']) &&
-        data.keys().hasOnly(['libraryName', 'phone', 'whatsapp', 'address', 'workingHours', 'printEnabled', 'notes', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['libraryName', 'phone', 'whatsapp', 'address', 'workingHours', 'printEnabled', 'hasImage', 'notes', 'updatedBy', 'updatedAt']) &&
         data.libraryName is string && data.libraryName.size() >= 2 && data.libraryName.size() <= 120 &&
         isOptString(data.phone, 30) &&
         (!('whatsapp' in data) || isOptString(data.whatsapp, 30)) &&
         (!('address' in data) || isOptString(data.address, 240)) &&
         (!('workingHours' in data) || isOptString(data.workingHours, 160)) &&
         data.printEnabled is bool &&
+        (!('hasImage' in data) || data.hasImage is bool) &&
         (!('notes' in data) || isOptString(data.notes, 400)) &&
         (!('updatedBy' in data) || isOptString(data.updatedBy, 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryLogo(data) {
+      return data.keys().hasAll(['dataUrl', 'mimeType', 'sizeBytes', 'updatedAt']) &&
+        data.keys().hasOnly(['dataUrl', 'mimeType', 'sizeBytes', 'updatedBy', 'updatedAt']) &&
+        data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 280000 &&
+        data.dataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
+        isOptString(data.mimeType, 60) &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 280000 &&
+        (!('updatedBy' in data) || isOptString(data.updatedBy, 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffRequest(data) {
+      return data.keys().hasAll(['uid', 'email', 'accountType', 'status', 'displayName', 'phone', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'accountType', 'status', 'displayName', 'phone', 'photoURL', 'specialty', 'requestedSubjects', 'requestedGrades', 'libraryName', 'whatsapp', 'address', 'workingHours', 'hasLibraryImage', 'notes', 'adminNote', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.accountType in ['teacher', 'librarian'] &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 25 &&
+        (!('photoURL' in data) || isOptString(data.photoURL, 500)) &&
+        (!('specialty' in data) || isOptString(data.specialty, 120)) &&
+        (!('requestedSubjects' in data) || (data.requestedSubjects is list && data.requestedSubjects.size() <= 30)) &&
+        (!('requestedGrades' in data) || (data.requestedGrades is list && data.requestedGrades.size() <= 10)) &&
+        (!('libraryName' in data) || isOptString(data.libraryName, 120)) &&
+        (!('whatsapp' in data) || isOptString(data.whatsapp, 30)) &&
+        (!('address' in data) || isOptString(data.address, 240)) &&
+        (!('workingHours' in data) || isOptString(data.workingHours, 160)) &&
+        (!('hasLibraryImage' in data) || data.hasLibraryImage is bool) &&
+        (!('notes' in data) || isOptString(data.notes, 500)) &&
+        (!('adminNote' in data) || isOptString(data.adminNote, 300)) &&
+        (!('reviewedBy' in data) || isOptString(data.reviewedBy, 128)) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffRequestImage(data) {
+      return data.keys().hasAll(['uid', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 280000 &&
+        data.dataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
+        isOptString(data.mimeType, 60) &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 280000 &&
         data.updatedAt is timestamp;
     }
 
@@ -807,6 +856,25 @@ service cloud.firestore {
       allow delete: if isFullAdmin() && isValidId(uid);
     }
 
+    match /staffRequests/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isViewerOrAdmin());
+      allow list: if isViewerOrAdmin();
+      allow create: if isVerifiedUser() && !isStaff() && isValidId(uid) && isOwner(uid) && isValidStaffRequest(incoming()) && incoming().uid == uid && incoming().status == 'pending' && !('adminNote' in incoming()) && !('reviewedBy' in incoming()) && !('reviewedAt' in incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(uid) && isValidStaffRequest(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        (isFullAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'reviewedAt', 'updatedAt'])) ||
+        (isOwner(uid) && !isStaff() && existing().status != 'approved' && incoming().status == 'pending' && incoming().diff(existing()).affectedKeys().hasOnly(['accountType', 'status', 'displayName', 'phone', 'photoURL', 'specialty', 'requestedSubjects', 'requestedGrades', 'libraryName', 'whatsapp', 'address', 'workingHours', 'hasLibraryImage', 'notes', 'updatedAt']))
+      );
+      allow delete: if isValidId(uid) && (isFullAdmin() || (isOwner(uid) && existing().status != 'approved'));
+    }
+
+    match /staffRequestImages/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isViewerOrAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser() && !isStaff() && isValidId(uid) && isOwner(uid) && isValidStaffRequestImage(incoming()) && incoming().uid == uid && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(uid) && isValidStaffRequestImage(incoming()) && incoming().uid == existing().uid && incoming().updatedAt == request.time && (isFullAdmin() || (isOwner(uid) && !isStaff()));
+      allow delete: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isFullAdmin());
+    }
+
     match /libraryProducts/{productId} {
       allow get: if isValidId(productId);
       allow list: if true;
@@ -1089,10 +1157,16 @@ service cloud.firestore {
       allow create, update: if (isFullAdmin() || isActiveLibrarian()) && isValidLibraryInfo(incoming()) && incoming().updatedAt == request.time;
     }
 
+    match /settings/libraryLogo {
+      allow get: if true;
+      allow create, update: if (isFullAdmin() || isActiveLibrarian()) && isValidLibraryLogo(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isFullAdmin() || isActiveLibrarian();
+    }
+
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo']);
-      allow create: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']);
+      allow get: if isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']);
+      allow create: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']);
     }
 
     match /liveProviderUsage/{periodId} {

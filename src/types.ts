@@ -107,8 +107,51 @@ export interface LibraryInfoSettings {
   address?: string;
   workingHours?: string;
   printEnabled: boolean;
+  hasImage?: boolean;
   notes?: string;
   updatedBy?: string;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface LibraryLogoData {
+  dataUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  updatedBy?: string;
+  updatedAt?: TimestampLike | null;
+}
+
+export type StaffRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface StaffRequest {
+  uid: string;
+  email: string;
+  accountType: 'teacher' | 'librarian';
+  status: StaffRequestStatus;
+  displayName: string;
+  phone: string;
+  photoURL?: string;
+  specialty?: string;
+  requestedSubjects?: string[];
+  requestedGrades?: number[];
+  libraryName?: string;
+  whatsapp?: string;
+  address?: string;
+  workingHours?: string;
+  hasLibraryImage?: boolean;
+  notes?: string;
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: TimestampLike | null;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface StaffRequestImage {
+  uid: string;
+  dataUrl: string;
+  mimeType: string;
+  sizeBytes: number;
   updatedAt?: TimestampLike | null;
 }
 

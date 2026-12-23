@@ -1,5 +1,6 @@
+import React from 'react';
 import {BrowserRouter, Route, Routes} from 'react-router-dom';
-import {AppProvider} from './contexts/AppContext';
+import {AppProvider, useApp} from './contexts/AppContext';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {Header} from './components/Header';
 import {Footer} from './components/Footer';
@@ -7,6 +8,7 @@ import {OfflineIndicator, PWAInstallModal} from './components/PWAInstallButton';
 import {AppUpdateBanner} from './components/AppUpdateBanner';
 import {FloatingSupportChat} from './components/FloatingSupportChat';
 import {TimedExamBanner} from './components/TimedExamBanner';
+import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
 import {HomePage} from './pages/HomePage';
 import {LibraryPage} from './pages/LibraryPage';
 import {ExamsPage} from './pages/ExamsPage';
@@ -22,40 +24,58 @@ import {PrintCenterPage} from './pages/PrintCenterPage';
 import {PrivacyPage} from './pages/PrivacyPage';
 import {NotFoundPage} from './pages/NotFoundPage';
 
+const AppShell: React.FC = () => {
+  const {user, isStaff, staffRequest} = useApp();
+  const showPendingStaff = Boolean(
+    user &&
+      !isStaff &&
+      staffRequest &&
+      (staffRequest.status === 'pending' || staffRequest.status === 'rejected'),
+  );
+
+  return (
+    <div className="min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <Header />
+      {!showPendingStaff && <TimedExamBanner />}
+      <div className="flex-1 min-w-0">
+        {showPendingStaff && staffRequest ? (
+          <PendingStaffApprovalScreen request={staffRequest} />
+        ) : (
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/library" element={<LibraryPage />} />
+            <Route path="/library/:category" element={<LibraryPage />} />
+            <Route path="/exams" element={<ExamsPage />} />
+            <Route path="/exams/:examId" element={<ExamRunnerPage />} />
+            <Route path="/practice" element={<PracticePage />} />
+            <Route path="/results" element={<ResultsPage />} />
+            <Route path="/results/:attemptId" element={<ResultsPage />} />
+            <Route path="/leaderboard" element={<LeaderboardPage />} />
+            <Route path="/notifications" element={<NotificationsPage />} />
+            <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/admin" element={<AdminPage />} />
+            <Route path="/live" element={<LiveClassesPage />} />
+            <Route path="/print" element={<PrintCenterPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        )}
+      </div>
+      <Footer />
+      <OfflineIndicator />
+      <PWAInstallModal />
+      <AppUpdateBanner />
+      {!showPendingStaff && <FloatingSupportChat />}
+    </div>
+  );
+};
+
 export default function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
         <BrowserRouter>
-          <div className="min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-            <Header />
-            <TimedExamBanner />
-            <div className="flex-1 min-w-0">
-              <Routes>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/library" element={<LibraryPage />} />
-                <Route path="/library/:category" element={<LibraryPage />} />
-                <Route path="/exams" element={<ExamsPage />} />
-                <Route path="/exams/:examId" element={<ExamRunnerPage />} />
-                <Route path="/practice" element={<PracticePage />} />
-                <Route path="/results" element={<ResultsPage />} />
-                <Route path="/results/:attemptId" element={<ResultsPage />} />
-                <Route path="/leaderboard" element={<LeaderboardPage />} />
-                <Route path="/notifications" element={<NotificationsPage />} />
-                <Route path="/profile" element={<ProfilePage />} />
-                <Route path="/admin" element={<AdminPage />} />
-                <Route path="/live" element={<LiveClassesPage />} />
-                <Route path="/print" element={<PrintCenterPage />} />
-                <Route path="/privacy" element={<PrivacyPage />} />
-                <Route path="*" element={<NotFoundPage />} />
-              </Routes>
-            </div>
-            <Footer />
-            <OfflineIndicator />
-            <PWAInstallModal />
-            <AppUpdateBanner />
-            <FloatingSupportChat />
-          </div>
+          <AppShell />
         </BrowserRouter>
       </AppProvider>
     </ErrorBoundary>

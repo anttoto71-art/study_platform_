@@ -27,6 +27,7 @@ export const Header: React.FC = () => {
     isTeacher,
     isLibrarian,
     isStaff,
+    staffRequest,
     adminRole,
     adminMember,
     adminDisplayName,
@@ -53,11 +54,18 @@ export const Header: React.FC = () => {
     return 'حساب فريق المنصة';
   })();
 
+  const isPendingStaff = Boolean(
+    user && !isStaff && staffRequest && (staffRequest.status === 'pending' || staffRequest.status === 'rejected'),
+  );
+
   const displayName = (() => {
     if (!authReady) return cachedUiHint?.displayName || '';
     if (!user) return '';
     if (isStaff) {
       return adminDisplayName || (cachedUiHint?.uid === user.uid ? cachedUiHint.displayName : '') || (isTeacher ? 'المعلم' : isLibrarian ? 'المكتبة' : 'الإدارة');
+    }
+    if (isPendingStaff) {
+      return staffRequest?.displayName || 'طلب قيد المراجعة';
     }
     // Never flash Google's email displayName for students — only platform profile name or cached hint
     if (profile?.displayName) return profile.displayName;
@@ -72,7 +80,7 @@ export const Header: React.FC = () => {
     return profile?.photoURL || user.photoURL || (cachedUiHint?.uid === user.uid ? cachedUiHint.photoURL : '') || '';
   })();
 
-  const showStudentUnread = !effectiveIsStaff && unreadCount > 0;
+  const showStudentUnread = !effectiveIsStaff && !isPendingStaff && unreadCount > 0;
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
@@ -188,7 +196,7 @@ export const Header: React.FC = () => {
                         </span>
                       )}
                     </Link>
-                    {!isStaff && (
+                    {!isStaff && !isPendingStaff && (
                       <Link
                         to="/practice"
                         onClick={() => setMenuOpen(false)}

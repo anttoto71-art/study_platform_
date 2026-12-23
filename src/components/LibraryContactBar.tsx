@@ -16,13 +16,13 @@ interface Props {
 }
 
 export const LibraryContactBar: React.FC<Props> = ({showPrintCta = false, compact = false}) => {
-  const {libraryInfo, isFullAdmin, isLibrarian} = useApp();
+  const {libraryInfo, libraryLogoUrl, isFullAdmin, isLibrarian} = useApp();
   const phone = (libraryInfo.phone || '').trim();
   const whatsappRaw = (libraryInfo.whatsapp || phone || '').trim();
   const waUrl = formatWhatsAppUrl(whatsappRaw);
   const canManage = isFullAdmin || isLibrarian;
 
-  if (!phone && !libraryInfo.address && !libraryInfo.workingHours && !canManage && !showPrintCta) {
+  if (!phone && !libraryInfo.address && !libraryInfo.workingHours && !libraryLogoUrl && !canManage && !showPrintCta) {
     return null;
   }
 
@@ -34,10 +34,18 @@ export const LibraryContactBar: React.FC<Props> = ({showPrintCta = false, compac
     >
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0B57D0]/10 text-[#0B57D0] dark:bg-blue-500/15 dark:text-blue-400 shrink-0">
-              <Printer className="h-4 w-4" />
-            </span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {libraryLogoUrl ? (
+              <img
+                src={libraryLogoUrl}
+                alt={libraryInfo.libraryName || 'صورة المكتبة'}
+                className="h-12 w-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+              />
+            ) : (
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0B57D0]/10 text-[#0B57D0] dark:bg-blue-500/15 dark:text-blue-400 shrink-0">
+                <Printer className="h-4 w-4" />
+              </span>
+            )}
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
               {libraryInfo.libraryName || 'مكتبة منصة المذاكرة'}
             </h2>
