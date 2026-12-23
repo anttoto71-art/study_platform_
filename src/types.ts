@@ -121,6 +121,29 @@ export interface LibraryLogoData {
   updatedAt?: TimestampLike | null;
 }
 
+export interface LibraryProfileDoc {
+  libraryUid: string;
+  libraryName: string;
+  phone: string;
+  whatsapp?: string;
+  address?: string;
+  workingHours?: string;
+  printEnabled: boolean;
+  hasImage?: boolean;
+  notes?: string;
+  updatedBy?: string;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface LibraryProfileImage {
+  libraryUid: string;
+  dataUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  updatedBy?: string;
+  updatedAt?: TimestampLike | null;
+}
+
 export type StaffRequestStatus = 'pending' | 'approved' | 'rejected';
 
 export interface StaffRequest {
@@ -176,6 +199,8 @@ export interface LibraryProduct {
   hasImage?: boolean;
   isAvailable: boolean;
   orderIndex: number;
+  libraryUid?: string;
+  libraryName?: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
@@ -243,6 +268,10 @@ export interface PrintOrder {
   fileMimeType?: string;
   fileSizeBytes?: number;
   hasStoredFile: boolean;
+  libraryUid?: string;
+  libraryName?: string;
+  driveFileId?: string;
+  drivePath?: string;
   copies: number;
   colorMode: PrintColorMode;
   sides: PrintSides;

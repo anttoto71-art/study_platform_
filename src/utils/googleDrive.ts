@@ -29,6 +29,7 @@ export const DRIVE_LIBRARY_FOLDER_MAP: Record<LibraryCategory, string> = {
 };
 
 export const DRIVE_EXAMS_ROOT_FOLDER = 'الامتحانات';
+export const DRIVE_LIBRARIES_ROOT_FOLDER = 'المكتبات';
 
 export const DRIVE_EXAM_TYPE_FOLDER_MAP: Record<ExamType, string> = {
   lesson: 'اختبارات_الدروس_01',
@@ -97,6 +98,15 @@ export function getExamDrivePath(
     return [subjectFolder, safeDriveFolderName(cleanTeacher), gradeFolder, DRIVE_EXAMS_ROOT_FOLDER, typeFolder];
   }
   return [subjectFolder, gradeFolder, DRIVE_EXAMS_ROOT_FOLDER, typeFolder];
+}
+
+/**
+ * Print library upload folder inside "static data":
+ * static data / المكتبات / {libraryName}
+ */
+export function getLibraryPrintDrivePath(libraryName: string): string[] {
+  const cleanLib = (libraryName || '').replace(/[\\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return [DRIVE_LIBRARIES_ROOT_FOLDER, cleanLib || 'مكتبة عامة'];
 }
 
 function escapeDriveQueryValue(val: string): string {
@@ -510,7 +520,11 @@ export async function scanLibraryFilesInDrive(params: {
 
   params.onStatus?.('جاري قراءة مجلدات المواد داخل static data...');
   const rootChildren = await listChildFolders(accessToken, rootFolderId);
-  const subjectFolders = rootChildren.filter((f) => !gradeFolderToId.has(normalizeFolderMatch(f.name)));
+  const libsNorm = normalizeFolderMatch(DRIVE_LIBRARIES_ROOT_FOLDER);
+  const subjectFolders = rootChildren.filter((f) => {
+    const norm = normalizeFolderMatch(f.name);
+    return !gradeFolderToId.has(norm) && norm !== libsNorm;
+  });
 
   for (const subjectFolder of subjectFolders) {
     const subjectName = subjectFolder.name.trim();
@@ -633,7 +647,11 @@ export async function scanExamFilesInDrive(params: {
 
   params.onStatus?.('جاري قراءة مجلدات المواد داخل static data...');
   const rootChildren = await listChildFolders(accessToken, rootFolderId);
-  const subjectFolders = rootChildren.filter((f) => !gradeFolderToId.has(normalizeFolderMatch(f.name)));
+  const libsNorm = normalizeFolderMatch(DRIVE_LIBRARIES_ROOT_FOLDER);
+  const subjectFolders = rootChildren.filter((f) => {
+    const norm = normalizeFolderMatch(f.name);
+    return !gradeFolderToId.has(norm) && norm !== libsNorm;
+  });
 
   for (const subjectFolder of subjectFolders) {
     const subjectName = subjectFolder.name.trim();

@@ -57,6 +57,7 @@ const AppShell: React.FC = () => {
             <Route path="/admin" element={<AdminPage />} />
             <Route path="/live" element={isLibrarian ? libRedirect : <LiveClassesPage />} />
             <Route path="/print" element={<PrintCenterPage />} />
+            <Route path="/print/:libraryUid" element={<PrintCenterPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="*" element={isLibrarian ? libRedirect : <NotFoundPage />} />
           </Routes>

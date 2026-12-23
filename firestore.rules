@@ -186,6 +186,34 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidLibraryProfile(data) {
+      return data.keys().hasAll(['libraryUid', 'libraryName', 'phone', 'printEnabled', 'updatedAt']) &&
+        data.keys().hasOnly(['libraryUid', 'libraryName', 'phone', 'whatsapp', 'address', 'workingHours', 'printEnabled', 'hasImage', 'notes', 'updatedBy', 'updatedAt']) &&
+        isValidId(data.libraryUid) &&
+        data.libraryName is string && data.libraryName.size() >= 2 && data.libraryName.size() <= 120 &&
+        isOptString(data.phone, 30) &&
+        (!('whatsapp' in data) || isOptString(data.whatsapp, 30)) &&
+        (!('address' in data) || isOptString(data.address, 240)) &&
+        (!('workingHours' in data) || isOptString(data.workingHours, 160)) &&
+        data.printEnabled is bool &&
+        (!('hasImage' in data) || data.hasImage is bool) &&
+        (!('notes' in data) || isOptString(data.notes, 400)) &&
+        (!('updatedBy' in data) || isOptString(data.updatedBy, 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryProfileImage(data) {
+      return data.keys().hasAll(['libraryUid', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedAt']) &&
+        data.keys().hasOnly(['libraryUid', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedBy', 'updatedAt']) &&
+        isValidId(data.libraryUid) &&
+        data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 280000 &&
+        data.dataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
+        isOptString(data.mimeType, 60) &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 280000 &&
+        (!('updatedBy' in data) || isOptString(data.updatedBy, 128)) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidStaffRequest(data) {
       return data.keys().hasAll(['uid', 'email', 'accountType', 'status', 'displayName', 'phone', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'email', 'accountType', 'status', 'displayName', 'phone', 'photoURL', 'specialty', 'requestedSubjects', 'requestedGrades', 'libraryName', 'whatsapp', 'address', 'workingHours', 'hasLibraryImage', 'notes', 'adminNote', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt']) &&
@@ -225,7 +253,7 @@ service cloud.firestore {
 
     function isValidLibraryProduct(data) {
       return data.keys().hasAll(['title', 'category', 'price', 'currencyLabel', 'isAvailable', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'orderIndex', 'libraryUid', 'libraryName', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
         data.price is number && data.price >= 0 && data.price <= 1000000 &&
@@ -235,6 +263,8 @@ service cloud.firestore {
         (!('hasImage' in data) || data.hasImage is bool) &&
         data.isAvailable is bool &&
         data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 10000 &&
+        (!('libraryUid' in data) || isValidId(data.libraryUid)) &&
+        (!('libraryName' in data) || isOptString(data.libraryName, 120)) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -293,7 +323,7 @@ service cloud.firestore {
 
     function isValidPrintOrder(data) {
       return data.keys().hasAll(['requesterUid', 'requesterName', 'requesterRole', 'fileName', 'fileSource', 'hasStoredFile', 'copies', 'colorMode', 'sides', 'paperSize', 'pickupAtMs', 'pickupLabel', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['requesterUid', 'requesterName', 'requesterRole', 'requesterPhone', 'gradeId', 'fileName', 'fileSource', 'fileUrl', 'fileMimeType', 'fileSizeBytes', 'hasStoredFile', 'copies', 'colorMode', 'sides', 'paperSize', 'pickupAtMs', 'pickupLabel', 'notes', 'status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['requesterUid', 'requesterName', 'requesterRole', 'requesterPhone', 'gradeId', 'fileName', 'fileSource', 'fileUrl', 'fileMimeType', 'fileSizeBytes', 'hasStoredFile', 'libraryUid', 'libraryName', 'driveFileId', 'drivePath', 'copies', 'colorMode', 'sides', 'paperSize', 'pickupAtMs', 'pickupLabel', 'notes', 'status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'createdAt', 'updatedAt']) &&
         isValidId(data.requesterUid) &&
         data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120 &&
         isValidRoleTag(data.requesterRole) &&
@@ -305,6 +335,10 @@ service cloud.firestore {
         (!('fileMimeType' in data) || isOptString(data.fileMimeType, 120)) &&
         (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 200000000)) &&
         data.hasStoredFile is bool &&
+        (!('libraryUid' in data) || isValidId(data.libraryUid)) &&
+        (!('libraryName' in data) || isOptString(data.libraryName, 120)) &&
+        (!('driveFileId' in data) || isValidId(data.driveFileId)) &&
+        (!('drivePath' in data) || isOptString(data.drivePath, 300)) &&
         data.copies is int && data.copies >= 1 && data.copies <= 200 &&
         data.colorMode in ['bw', 'color'] &&
         data.sides in ['single', 'double'] &&
@@ -935,12 +969,41 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isFullAdmin());
     }
 
+    match /libraryProfiles/{libraryUid} {
+      allow get: if isValidId(libraryUid);
+      allow list: if true;
+      allow create, update: if isValidId(libraryUid) && isValidLibraryProfile(incoming()) && incoming().libraryUid == libraryUid && incoming().updatedAt == request.time && (
+        isFullAdmin() ||
+        (isActiveLibrarian() && isOwner(libraryUid))
+      );
+      allow delete: if isFullAdmin() && isValidId(libraryUid);
+    }
+
+    match /libraryProfileImages/{libraryUid} {
+      allow get: if isValidId(libraryUid);
+      allow list: if false;
+      allow create, update: if isValidId(libraryUid) && isValidLibraryProfileImage(incoming()) && incoming().libraryUid == libraryUid && incoming().updatedAt == request.time && (
+        isFullAdmin() ||
+        (isActiveLibrarian() && isOwner(libraryUid))
+      );
+      allow delete: if isValidId(libraryUid) && (isFullAdmin() || (isActiveLibrarian() && isOwner(libraryUid)));
+    }
+
     match /libraryProducts/{productId} {
       allow get: if isValidId(productId);
       allow list: if true;
-      allow create: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'orderIndex', 'updatedAt']);
-      allow delete: if (isFullAdmin() || isActiveLibrarian()) && isValidId(productId);
+      allow create: if isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+        isFullAdmin() ||
+        (isActiveLibrarian() && (!('libraryUid' in incoming()) || incoming().libraryUid == request.auth.uid))
+      );
+      allow update: if isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'orderIndex', 'libraryUid', 'libraryName', 'updatedAt']) && (
+        isFullAdmin() ||
+        (isActiveLibrarian() && (existing().createdBy == request.auth.uid || ('libraryUid' in existing() && existing().libraryUid == request.auth.uid)))
+      );
+      allow delete: if isValidId(productId) && (
+        isFullAdmin() ||
+        (isActiveLibrarian() && (existing().createdBy == request.auth.uid || ('libraryUid' in existing() && existing().libraryUid == request.auth.uid)))
+      );
     }
 
     match /libraryProductImages/{productId} {
@@ -984,17 +1047,17 @@ service cloud.firestore {
     match /printOrders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (
         isViewerOrAdmin() ||
-        isActiveLibrarian() ||
-        resource.data.requesterUid == request.auth.uid
+        resource.data.requesterUid == request.auth.uid ||
+        (isActiveLibrarian() && (!('libraryUid' in resource.data) || resource.data.libraryUid == request.auth.uid || resource.data.libraryUid == 'main'))
       );
       allow list: if isSignedIn() && (
         isViewerOrAdmin() ||
-        isActiveLibrarian() ||
-        resource.data.requesterUid == request.auth.uid
+        resource.data.requesterUid == request.auth.uid ||
+        (isActiveLibrarian() && (!('libraryUid' in resource.data) || resource.data.libraryUid == request.auth.uid || resource.data.libraryUid == 'main'))
       );
       allow create: if isVerifiedUser() && !isActiveLibrarian() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == existing().requesterUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
-        ((isFullAdmin() || isActiveLibrarian()) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'updatedAt'])) ||
+      allow update: if isVerifiedUser() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == existing().requesterUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (!('libraryUid' in existing()) || incoming().libraryUid == existing().libraryUid) && (
+        ((isFullAdmin() || (isActiveLibrarian() && (!('libraryUid' in existing()) || existing().libraryUid == request.auth.uid || existing().libraryUid == 'main'))) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'fileUrl', 'driveFileId', 'drivePath', 'updatedAt'])) ||
         (existing().requesterUid == request.auth.uid && existing().status == 'pending' && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
       );
       allow delete: if isFullAdmin() && isValidId(orderId);

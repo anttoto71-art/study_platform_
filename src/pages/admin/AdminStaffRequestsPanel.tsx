@@ -189,8 +189,8 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
       if (req.photoURL) publicDoc.photoURL = req.photoURL;
       await setDoc(doc(db, 'publicStaff', req.uid), publicDoc);
 
-      // 3) If librarian and admin kept "applyLibraryInfo", update public library info & photo
-      if (!isTeacherReq && opts.applyLibraryInfo) {
+      // 3) Create per-library directory profile & photo (and optionally update legacy settings/libraryInfo)
+      if (!isTeacherReq) {
         let libraryImgUrl = imageMap[req.uid] || '';
         if (!libraryImgUrl && req.hasLibraryImage) {
           const imgSnap = await getDoc(doc(db, 'staffRequestImages', req.uid)).catch(() => null);
@@ -198,8 +198,10 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
             libraryImgUrl = ((imgSnap.data() as StaffRequestImage).dataUrl || '').trim();
           }
         }
+        const libName = (req.libraryName || displayName || 'مكتبة منصة المذاكرة').trim().slice(0, 120);
         if (libraryImgUrl) {
-          await setDoc(doc(db, 'settings', 'libraryLogo'), {
+          await setDoc(doc(db, 'libraryProfileImages', req.uid), {
+            libraryUid: req.uid,
             dataUrl: libraryImgUrl,
             mimeType: 'image/jpeg',
             sizeBytes: Math.min(280000, Math.max(1, libraryImgUrl.length)),
@@ -208,20 +210,49 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
           });
         }
         await setDoc(
-          doc(db, 'settings', 'libraryInfo'),
+          doc(db, 'libraryProfiles', req.uid),
           {
-            libraryName: (req.libraryName || displayName || 'مكتبة منصة المذاكرة').trim().slice(0, 120),
+            libraryUid: req.uid,
+            libraryName: libName,
             phone: (req.phone || '').trim().slice(0, 30),
             whatsapp: (req.whatsapp || req.phone || '').trim().slice(0, 30),
             address: (req.address || '').trim().slice(0, 240),
             workingHours: (req.workingHours || '').trim().slice(0, 160),
             printEnabled: true,
             ...(libraryImgUrl ? {hasImage: true} : {}),
+            ...(req.notes ? {notes: req.notes.trim().slice(0, 400)} : {}),
             updatedBy: adminUid,
             updatedAt: serverTimestamp(),
           },
           {merge: true},
         );
+
+        if (opts.applyLibraryInfo) {
+          if (libraryImgUrl) {
+            await setDoc(doc(db, 'settings', 'libraryLogo'), {
+              dataUrl: libraryImgUrl,
+              mimeType: 'image/jpeg',
+              sizeBytes: Math.min(280000, Math.max(1, libraryImgUrl.length)),
+              updatedBy: adminUid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await setDoc(
+            doc(db, 'settings', 'libraryInfo'),
+            {
+              libraryName: libName,
+              phone: (req.phone || '').trim().slice(0, 30),
+              whatsapp: (req.whatsapp || req.phone || '').trim().slice(0, 30),
+              address: (req.address || '').trim().slice(0, 240),
+              workingHours: (req.workingHours || '').trim().slice(0, 160),
+              printEnabled: true,
+              ...(libraryImgUrl ? {hasImage: true} : {}),
+              updatedBy: adminUid,
+              updatedAt: serverTimestamp(),
+            },
+            {merge: true},
+          );
+        }
       }
 
       // 4) Mark request approved

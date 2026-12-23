@@ -24,7 +24,6 @@ import {
 } from '../utils/offlineFiles';
 import {ProtectedPdfModal} from '../components/ProtectedPdfModal';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
-import {LibraryContactBar} from '../components/LibraryContactBar';
 
 export const LibraryPage: React.FC = () => {
   const {category} = useParams<{category?: string}>();
@@ -274,9 +273,6 @@ export const LibraryPage: React.FC = () => {
           الكتب والملازم والملخصات مرتّبة طبيعيًا حسب المادة والمجلدات والصف الدراسي. لا تُحمَّل الملفات إلا عند فتحها لتوفير الإنترنت.
         </p>
       </div>
-
-      {/* Public Library Phone, Hours & Print Center Link */}
-      <LibraryContactBar showPrintCta />
 
       {/* Subject Separation Bar */}
       <SubjectBar

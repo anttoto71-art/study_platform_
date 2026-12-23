@@ -1,19 +1,23 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Link} from 'react-router-dom';
+import {Link, useParams} from 'react-router-dom';
 import {
+  ArrowRight,
   CheckCircle2,
+  ChevronLeft,
   Clock,
+  CloudUpload,
   Download,
   ExternalLink,
   FileUp,
-  Link as LinkIcon,
+  FolderOpen,
   Loader2,
+  MapPin,
   MessageCircle,
   Package,
+  Phone,
   Printer,
   ShoppingBag,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -29,13 +33,15 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import {db} from '../lib/firebase';
+import {db, getDriveAccessToken} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
   PRINT_STATUS_LABELS,
   type LibraryChatThread,
   type LibraryProduct,
   type LibraryProductImage,
+  type LibraryProfileDoc,
+  type LibraryProfileImage,
   type PrintColorMode,
   type PrintOrder,
   type PrintOrderFile,
@@ -44,16 +50,27 @@ import {
   type PrintSides,
   type UserRoleTag,
 } from '../types';
-import {LibraryContactBar} from '../components/LibraryContactBar';
 import {LibraryChatDrawer, type ChatTargetLibrary} from '../components/LibraryChatDrawer';
-import {UserAvatar} from '../components/UserAvatar';
 import {formatArabicDate, normalizeArabicSearch} from '../utils/arabic';
 import {triggerPushForPrintOrder} from '../utils/browserNotifications';
+import {
+  buildResolvedLibraries,
+  doesProductBelongToLibrary,
+  formatTelUrl,
+  formatWhatsAppUrl,
+  type ResolvedLibrary,
+} from '../utils/libraries';
+import {
+  DriveAuthExpiredError,
+  getLibraryPrintDrivePath,
+  uploadFileToDrive,
+} from '../utils/googleDrive';
 import {useSEO} from '../utils/seo';
 
-type PageTab = 'products' | 'new_order' | 'my_orders' | 'my_chats';
+type DetailTab = 'upload' | 'products' | 'orders';
 
 const MAX_DIRECT_BYTES = 650 * 1024; // ~650 KB raw file => < 890 KB base64 inside 1 MB Firestore doc
+const MAX_DRIVE_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB direct Drive upload limit
 
 function defaultPickupInput(): string {
   const d = new Date(Date.now() + 3 * 60 * 60 * 1000);
@@ -89,12 +106,13 @@ function readFileAsDataUrl(file: Blob): Promise<string> {
   });
 }
 
-async function compressImageIfNeeded(file: File): Promise<{dataUrl: string; mimeType: string; sizeBytes: number}> {
+async function compressImageIfNeeded(
+  file: File,
+): Promise<{dataUrl: string; mimeType: string; sizeBytes: number}> {
   if (file.size <= MAX_DIRECT_BYTES) {
     const dataUrl = await readFileAsDataUrl(file);
     return {dataUrl, mimeType: file.type || 'image/jpeg', sizeBytes: file.size};
   }
-  // Compress image via canvas down to fit under MAX_DIRECT_BYTES
   const rawUrl = await readFileAsDataUrl(file);
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
@@ -146,30 +164,101 @@ function getStatusBadgeClass(status: PrintOrderStatus): string {
 }
 
 export const PrintCenterPage: React.FC = () => {
+  const {libraryUid: routeLibraryUid} = useParams<{libraryUid?: string}>();
   const {
     user,
     authReady,
     profile,
     adminRole,
     isLibrarian,
+    isFullAdmin,
     publicStaff,
     adminDisplayName,
     libraryInfo,
     libraryLogoUrl,
+    driveConnected,
+    connectGoogleDrive,
     loginWithGoogle,
     showToast,
   } = useApp();
 
+  // Per-library directory data
+  const [libraryProfiles, setLibraryProfiles] = useState<LibraryProfileDoc[]>([]);
+  const [libraryImages, setLibraryImages] = useState<Record<string, string>>({});
+  const [loadingProfiles, setLoadingProfiles] = useState(true);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'libraryProfiles'), limit(100)),
+      (snap) => {
+        setLibraryProfiles(snap.docs.map((d) => d.data() as LibraryProfileDoc));
+        setLoadingProfiles(false);
+      },
+      () => {
+        setLibraryProfiles([]);
+        setLoadingProfiles(false);
+      },
+    );
+    return unsub;
+  }, []);
+
+  // Lazy-load isolated library logos/photos
+  useEffect(() => {
+    let active = true;
+    const toFetch = libraryProfiles.filter((lp) => lp.hasImage && !libraryImages[lp.libraryUid]);
+    if (toFetch.length === 0) return;
+    void Promise.all(
+      toFetch.map(async (lp) => {
+        try {
+          const snap = await getDoc(doc(db, 'libraryProfileImages', lp.libraryUid));
+          if (snap.exists() && active) {
+            const data = snap.data() as LibraryProfileImage;
+            if (data.dataUrl) {
+              setLibraryImages((prev) =>
+                prev[lp.libraryUid] ? prev : {...prev, [lp.libraryUid]: data.dataUrl},
+              );
+            }
+          }
+        } catch {
+          // Non-blocking logo fetch
+        }
+      }),
+    );
+    return () => {
+      active = false;
+    };
+  }, [libraryProfiles, libraryImages]);
+
+  const libraries = useMemo<ResolvedLibrary[]>(
+    () =>
+      buildResolvedLibraries({
+        publicStaff,
+        libraryProfiles,
+        libraryImages,
+        fallbackInfo: libraryInfo,
+        fallbackLogoUrl: libraryLogoUrl,
+      }),
+    [publicStaff, libraryProfiles, libraryImages, libraryInfo, libraryLogoUrl],
+  );
+
+  const selectedLibrary = useMemo<ResolvedLibrary | null>(() => {
+    if (!routeLibraryUid) return null;
+    return libraries.find((l) => l.uid === routeLibraryUid) || null;
+  }, [libraries, routeLibraryUid]);
+
   useSEO({
-    title: 'منتجات المكتبة وطباعة الملفات',
-    description: 'تصفح منتجات المكتبة وأسعارها وارفع ملفك للطباعة مع تحديد موعد الاستلام ومتابعة حالة الطلب لحظيًا.',
-    path: '/print',
+    title: selectedLibrary ? `${selectedLibrary.name} — الطباعة والمنتجات` : 'الطباعة والمنتجات — دليل المكتبات',
+    description: selectedLibrary
+      ? `تصفح منتجات ${selectedLibrary.name} وأرسل ملفاتك للطباعة مباشرة وتواصل عبر الهاتف أو الواتساب أو المحادثة.`
+      : 'دليل مكتبات الطباعة المعتمدة: تصفح كل المكتبات ببياناتها الأساسية ووسائل التواصل واضغط على أي مكتبة لرفع ملفاتك وعرض منتجاتها.',
+    path: selectedLibrary ? `/print/${selectedLibrary.uid}` : '/print',
   });
 
-  const [tab, setTab] = useState<PageTab>('products');
+  // Detail page state
+  const [detailTab, setDetailTab] = useState<DetailTab>(isLibrarian ? 'products' : 'upload');
   const [products, setProducts] = useState<LibraryProduct[]>([]);
   const [productImageMap, setProductImageMap] = useState<Record<string, string>>({});
-  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingProducts, setLoadingProducts] = useState(false);
   const [productSearch, setProductSearch] = useState('');
   const [productCategory, setProductCategory] = useState('all');
 
@@ -181,12 +270,10 @@ export const PrintCenterPage: React.FC = () => {
   const [myChats, setMyChats] = useState<LibraryChatThread[]>([]);
   const [activeChatLibrary, setActiveChatLibrary] = useState<ChatTargetLibrary | null>(null);
 
-  // Print order form state
+  // Upload-only print order form state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [fileSource, setFileSource] = useState<'upload' | 'link'>('upload');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState('');
-  const [fileLink, setFileLink] = useState('');
   const [copies, setCopies] = useState(1);
   const [colorMode, setColorMode] = useState<PrintColorMode>('bw');
   const [sides, setSides] = useState<PrintSides>('single');
@@ -195,6 +282,13 @@ export const PrintCenterPage: React.FC = () => {
   const [requesterPhone, setRequesterPhone] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+
+  useEffect(() => {
+    setDetailTab(isLibrarian ? 'products' : 'upload');
+    setProductSearch('');
+    setProductCategory('all');
+  }, [routeLibraryUid, isLibrarian]);
 
   useEffect(() => {
     if (profile?.phone && !requesterPhone) {
@@ -202,10 +296,16 @@ export const PrintCenterPage: React.FC = () => {
     }
   }, [profile?.phone, requesterPhone]);
 
-  // Live products catalog (publicly readable)
+  // Fetch products only on the library detail view
   useEffect(() => {
+    if (!routeLibraryUid) {
+      setProducts([]);
+      setLoadingProducts(false);
+      return;
+    }
+    setLoadingProducts(true);
     const unsub = onSnapshot(
-      query(collection(db, 'libraryProducts'), limit(120)),
+      query(collection(db, 'libraryProducts'), limit(150)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({id: d.id, ...(d.data() as Omit<LibraryProduct, 'id'>)}))
@@ -219,12 +319,20 @@ export const PrintCenterPage: React.FC = () => {
       },
     );
     return unsub;
-  }, []);
+  }, [routeLibraryUid]);
 
-  // Lazy-load uploaded product photos when hasImage === true
+  const libraryProducts = useMemo(() => {
+    if (!routeLibraryUid) return [];
+    return products.filter((p) =>
+      doesProductBelongToLibrary(p, routeLibraryUid, libraries.length),
+    );
+  }, [products, routeLibraryUid, libraries.length]);
+
+  // Lazy-load product images only for products shown inside the selected library
   useEffect(() => {
+    if (!routeLibraryUid) return;
     let active = true;
-    const toFetch = products.filter((p) => p.hasImage && !productImageMap[p.id]);
+    const toFetch = libraryProducts.filter((p) => p.hasImage && !productImageMap[p.id]);
     if (toFetch.length === 0) return;
     void Promise.all(
       toFetch.map(async (p) => {
@@ -244,9 +352,9 @@ export const PrintCenterPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [products, productImageMap]);
+  }, [routeLibraryUid, libraryProducts, productImageMap]);
 
-  // Live user print orders (skip for librarians — libraries receive orders, never submit them)
+  // Live user orders (used for badge count + detail page orders tab)
   const userUid = user?.uid ?? null;
   useEffect(() => {
     if (!authReady || !userUid || isLibrarian) {
@@ -259,7 +367,7 @@ export const PrintCenterPage: React.FC = () => {
       collection(db, 'printOrders'),
       where('requesterUid', '==', userUid),
       orderBy('createdAt', 'desc'),
-      limit(50),
+      limit(60),
     );
     const unsub = onSnapshot(
       q,
@@ -268,9 +376,8 @@ export const PrintCenterPage: React.FC = () => {
         setLoadingOrders(false);
       },
       () => {
-        // Fallback query without orderBy in case index is still building
         const fallbackUnsub = onSnapshot(
-          query(collection(db, 'printOrders'), where('requesterUid', '==', userUid), limit(50)),
+          query(collection(db, 'printOrders'), where('requesterUid', '==', userUid), limit(60)),
           (snap) => {
             const list = snap.docs
               .map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)}))
@@ -287,19 +394,54 @@ export const PrintCenterPage: React.FC = () => {
       },
     );
     return unsub;
-  }, [authReady, userUid]);
+  }, [authReady, userUid, isLibrarian]);
+
+  // Live user chats (for unread badge)
+  useEffect(() => {
+    if (!authReady || !userUid || isLibrarian) {
+      setMyChats([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'libraryChatThreads'), where('userUid', '==', userUid), limit(50)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as LibraryChatThread)
+          .sort((a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0));
+        setMyChats(list);
+      },
+      () => setMyChats([]),
+    );
+    return unsub;
+  }, [authReady, userUid, isLibrarian]);
+
+  const libraryOrders = useMemo(() => {
+    if (!routeLibraryUid) return myOrders;
+    return myOrders.filter((o) => {
+      if (o.libraryUid) return o.libraryUid === routeLibraryUid;
+      return routeLibraryUid === 'main' || libraries.length <= 1;
+    });
+  }, [myOrders, routeLibraryUid, libraries.length]);
+
+  const activeOrderCountForLibrary = useMemo(
+    () =>
+      libraryOrders.filter(
+        (o) => o.status === 'pending' || o.status === 'received' || o.status === 'ready',
+      ).length,
+    [libraryOrders],
+  );
 
   const productCategories = useMemo(() => {
     const set = new Set<string>();
-    for (const p of products) {
+    for (const p of libraryProducts) {
       if (p.category?.trim()) set.add(p.category.trim());
     }
     return Array.from(set);
-  }, [products]);
+  }, [libraryProducts]);
 
   const filteredProducts = useMemo(() => {
     const q = normalizeArabicSearch(productSearch);
-    return products.filter((p) => {
+    return libraryProducts.filter((p) => {
       if (productCategory !== 'all' && p.category.trim() !== productCategory) return false;
       if (q) {
         const hay = normalizeArabicSearch(`${p.title} ${p.category} ${p.description || ''}`);
@@ -307,25 +449,41 @@ export const PrintCenterPage: React.FC = () => {
       }
       return true;
     });
-  }, [products, productCategory, productSearch]);
+  }, [libraryProducts, productCategory, productSearch]);
 
-  const activeOrderCount = useMemo(
-    () => myOrders.filter((o) => o.status === 'pending' || o.status === 'received' || o.status === 'ready').length,
-    [myOrders],
+  const unreadByLibrary = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of myChats) {
+      map.set(t.libraryUid, (map.get(t.libraryUid) || 0) + (t.unreadForUser || 0));
+    }
+    return map;
+  }, [myChats]);
+
+  const targetDrivePathSegments = useMemo(
+    () => (selectedLibrary ? getLibraryPrintDrivePath(selectedLibrary.name) : []),
+    [selectedLibrary],
+  );
+  const targetDrivePathLabel = useMemo(
+    () =>
+      targetDrivePathSegments.length > 0
+        ? `static data / ${targetDrivePathSegments.join(' / ')}`
+        : '',
+    [targetDrivePathSegments],
   );
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
     if (!file) return;
     setSelectedFile(file);
-    if (!fileName.trim()) {
-      setFileName(file.name.slice(0, 180));
-    } else {
-      setFileName(file.name.slice(0, 180));
-    }
-    if (!file.type.startsWith('image/') && file.size > MAX_DIRECT_BYTES) {
+    setFileName(file.name.slice(0, 180));
+    const hasDriveToken = Boolean(getDriveAccessToken());
+    if (hasDriveToken) {
+      if (file.size > MAX_DRIVE_UPLOAD_BYTES) {
+        showToast('حجم الملف يتجاوز 25 MB. يرجى اختيار ملف أصغر.', 'error');
+      }
+    } else if (!file.type.startsWith('image/') && file.size > MAX_DIRECT_BYTES) {
       showToast(
-        'حجم الملف أكبر من 650 كيلوبايت. للطباعة المباشرة ارفع ملفًا أصغر أو ضع رابط Google Drive.',
+        'حجم الملف أكبر من 650 كيلوبايت. للرفع المباشر في الجلسة الحالية اختر ملفًا أصغر أو اربط Google Drive (للإدارة/المكتبات).',
         'info',
       );
     }
@@ -333,83 +491,125 @@ export const PrintCenterPage: React.FC = () => {
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedLibrary) return;
     if (!user) {
       await loginWithGoogle();
       return;
     }
-    if (!libraryInfo.printEnabled) {
-      showToast('استقبال طلبات الطباعة متوقف مؤقتًا من إدارة المكتبة.', 'error');
+    if (!selectedLibrary.printEnabled) {
+      showToast('استقبال طلبات الطباعة متوقف مؤقتًا من هذه المكتبة.', 'error');
       return;
     }
-    const cleanFileName = fileName.trim().slice(0, 180);
-    if (!cleanFileName) {
-      showToast('أدخل اسم الملف المطلوب طباعته.', 'error');
+    if (!selectedFile) {
+      showToast('يرجى اختيار ملف من جهازك لرفعه للطباعة.', 'error');
       return;
     }
+    const cleanFileName = (fileName.trim() || selectedFile.name).slice(0, 180);
     const pickupMs = new Date(pickupValue).getTime();
     if (!Number.isFinite(pickupMs) || pickupMs < Date.now() - 5 * 60 * 1000) {
       showToast('اختر موعد استلام صحيحًا في المستقبل.', 'error');
       return;
     }
 
-    let preparedFile: {dataUrl: string; mimeType: string; sizeBytes: number} | null = null;
-    let cleanUrl = '';
-    if (fileSource === 'upload') {
-      if (!selectedFile) {
-        showToast('اختر الملف من جهازك أو بدّل إلى خيار رابط الملف.', 'error');
-        return;
-      }
-      setSubmitting(true);
-      try {
-        if (selectedFile.type.startsWith('image/')) {
-          preparedFile = await compressImageIfNeeded(selectedFile);
-        } else {
-          if (selectedFile.size > MAX_DIRECT_BYTES) {
-            showToast(
-              'حجم ملف PDF/Word يتجاوز 650 KB للرفع المباشر. ارفعه على Google Drive وضع الرابط هنا.',
-              'error',
-            );
-            setSubmitting(false);
-            return;
-          }
-          const dataUrl = await readFileAsDataUrl(selectedFile);
-          preparedFile = {
-            dataUrl,
-            mimeType: selectedFile.type || 'application/octet-stream',
-            sizeBytes: selectedFile.size,
-          };
-        }
-      } catch {
-        showToast('تعذر تجهيز الملف للرفع. جرّب ملفًا أصغر أو استخدم رابط Google Drive.', 'error');
-        setSubmitting(false);
-        return;
-      }
-    } else {
-      cleanUrl = fileLink.trim();
-      if (!cleanUrl.startsWith('https://') && !cleanUrl.startsWith('http://')) {
-        showToast('أدخل رابطًا صالحًا يبدأ بـ https:// (مثل Google Drive).', 'error');
-        return;
-      }
-      setSubmitting(true);
-    }
+    setSubmitting(true);
+    setUploadProgress(null);
 
     try {
       const orderRef = doc(collection(db, 'printOrders'));
       const requesterRole: UserRoleTag = adminRole ?? 'student';
       const requesterName = (
-        adminRole ? adminDisplayName || user.displayName || 'مستخدم' : profile?.displayName || user.displayName || 'طالب'
+        adminRole
+          ? adminDisplayName || user.displayName || 'مستخدم'
+          : profile?.displayName || user.displayName || 'طالب'
       )
         .trim()
         .slice(0, 120);
       const pickupLabel = formatPickupArabic(pickupMs).slice(0, 120);
 
+      let uploadedDriveFile: {
+        fileId: string;
+        viewUrl: string;
+        sizeBytes: number;
+        mimeType: string;
+        drivePathLabel: string;
+      } | null = null;
+      let preparedLocalFile: {dataUrl: string; mimeType: string; sizeBytes: number} | null = null;
+
+      // 1) If Google Drive token is active, upload directly to static data / المكتبات / {libraryName}
+      const activeDriveToken = getDriveAccessToken();
+      if (activeDriveToken) {
+        if (selectedFile.size > MAX_DRIVE_UPLOAD_BYTES) {
+          showToast('حجم الملف يتجاوز 25 MB.', 'error');
+          setSubmitting(false);
+          return;
+        }
+        try {
+          setUploadProgress(5);
+          const driveRes = await uploadFileToDrive({
+            file: selectedFile,
+            folderSegments: targetDrivePathSegments,
+            accessToken: activeDriveToken,
+            onProgress: (pct) => setUploadProgress(pct),
+          });
+          uploadedDriveFile = {
+            fileId: driveRes.fileId,
+            viewUrl: driveRes.viewUrl,
+            sizeBytes: selectedFile.size,
+            mimeType: driveRes.mimeType,
+            drivePathLabel: `static data / ${driveRes.drivePathLabel}`,
+          };
+        } catch (driveErr) {
+          if (driveErr instanceof DriveAuthExpiredError) {
+            showToast('انتهت جلسة Google Drive. سيتم محاولة حفظ الملف داخل الطلب مباشرة.', 'info');
+          } else {
+            throw driveErr;
+          }
+        }
+      }
+
+      // 2) Otherwise store compressed/direct file in printOrderFiles so students can upload without Drive login
+      if (!uploadedDriveFile) {
+        if (selectedFile.type.startsWith('image/')) {
+          preparedLocalFile = await compressImageIfNeeded(selectedFile);
+        } else {
+          if (selectedFile.size > MAX_DIRECT_BYTES) {
+            showToast(
+              'حجم ملف PDF/Word يتجاوز 650 KB للرفع المباشر من المتصفح حاليًا. اضغط الملف ليكون أصغر من 650 KB أو تواصل مع المكتبة عبر الواتساب/المحادثة.',
+              'error',
+            );
+            setSubmitting(false);
+            setUploadProgress(null);
+            return;
+          }
+          const dataUrl = await readFileAsDataUrl(selectedFile);
+          preparedLocalFile = {
+            dataUrl,
+            mimeType: selectedFile.type || 'application/octet-stream',
+            sizeBytes: selectedFile.size,
+          };
+        }
+
+        await setDoc(doc(db, 'printOrderFiles', orderRef.id), {
+          orderId: orderRef.id,
+          requesterUid: user.uid,
+          fileName: cleanFileName,
+          mimeType: preparedLocalFile.mimeType.slice(0, 120),
+          dataUrl: preparedLocalFile.dataUrl,
+          sizeBytes: preparedLocalFile.sizeBytes,
+          createdAt: serverTimestamp(),
+        });
+      }
+
       const orderPayload: Record<string, unknown> = {
         requesterUid: user.uid,
         requesterName,
         requesterRole,
+        libraryUid: selectedLibrary.uid,
+        libraryName: selectedLibrary.name.slice(0, 120),
         fileName: cleanFileName,
-        fileSource,
-        hasStoredFile: Boolean(preparedFile),
+        fileSource: 'upload',
+        hasStoredFile: Boolean(preparedLocalFile),
+        drivePath: (uploadedDriveFile?.drivePathLabel || targetDrivePathLabel).slice(0, 300),
         copies: Math.max(1, Math.min(200, Math.round(copies))),
         colorMode,
         sides,
@@ -424,49 +624,49 @@ export const PrintCenterPage: React.FC = () => {
       if (!adminRole && profile?.gradeId && profile.gradeId >= 4 && profile.gradeId <= 9) {
         orderPayload.gradeId = profile.gradeId;
       }
-      if (cleanUrl) orderPayload.fileUrl = cleanUrl.slice(0, 1000);
-      if (preparedFile) {
-        orderPayload.fileMimeType = preparedFile.mimeType.slice(0, 120);
-        orderPayload.fileSizeBytes = preparedFile.sizeBytes;
+      if (uploadedDriveFile) {
+        orderPayload.fileUrl = uploadedDriveFile.viewUrl.slice(0, 1000);
+        orderPayload.driveFileId = uploadedDriveFile.fileId.slice(0, 128);
+        orderPayload.fileMimeType = uploadedDriveFile.mimeType.slice(0, 120);
+        orderPayload.fileSizeBytes = uploadedDriveFile.sizeBytes;
+      } else if (preparedLocalFile) {
+        orderPayload.fileMimeType = preparedLocalFile.mimeType.slice(0, 120);
+        orderPayload.fileSizeBytes = preparedLocalFile.sizeBytes;
       }
       if (notes.trim()) orderPayload.notes = notes.trim().slice(0, 500);
-
-      if (preparedFile) {
-        await setDoc(doc(db, 'printOrderFiles', orderRef.id), {
-          orderId: orderRef.id,
-          requesterUid: user.uid,
-          fileName: cleanFileName,
-          mimeType: preparedFile.mimeType.slice(0, 120),
-          dataUrl: preparedFile.dataUrl,
-          sizeBytes: preparedFile.sizeBytes,
-          createdAt: serverTimestamp(),
-        });
-      }
 
       await setDoc(orderRef, orderPayload);
 
       triggerPushForPrintOrder({
         direction: 'to_library',
-        title: `طلب طباعة جديد من ${requesterName}`,
-        body: `الملف: ${cleanFileName} (${copies} نسخة · ${paperSize}) — الاستلام: ${pickupLabel}`,
+        title: `طلب طباعة جديد إلى ${selectedLibrary.name}`,
+        body: `من ${requesterName} — الملف: ${cleanFileName} (${copies} نسخة · ${paperSize})`,
         url: '/admin?tab=print',
         tag: `print-new-${orderRef.id}`,
       });
 
       setSelectedFile(null);
       setFileName('');
-      setFileLink('');
       setCopies(1);
       setNotes('');
       setPickupValue(defaultPickupInput());
       if (fileInputRef.current) fileInputRef.current.value = '';
-      showToast('تم إرسال طلب الطباعة للمكتبة بنجاح!', 'success');
-      setTab('my_orders');
+      showToast(
+        uploadedDriveFile
+          ? `تم رفع الملف وحفظه تلقائيًا داخل ${uploadedDriveFile.drivePathLabel} وإرسال الطلب للمكتبة!`
+          : 'تم رفع الملف وإرسال طلب الطباعة للمكتبة بنجاح!',
+        'success',
+      );
+      setDetailTab('orders');
     } catch (err) {
       console.error('Submit print order error:', err);
-      showToast('تعذر إرسال طلب الطباعة. تأكد من تسجيل الدخول وحجم الملف.', 'error');
+      showToast(
+        err instanceof Error ? err.message : 'تعذر رفع الملف وإرسال الطلب. حاول مرة أخرى.',
+        'error',
+      );
     } finally {
       setSubmitting(false);
+      setUploadProgress(null);
     }
   };
 
@@ -509,74 +709,240 @@ export const PrintCenterPage: React.FC = () => {
     }
   };
 
-  const availableLibraries = useMemo<ChatTargetLibrary[]>(() => {
-    const libs = publicStaff
-      .filter((s) => s.role === 'librarian' && s.isActive)
-      .map((s) => ({
-        uid: s.uid,
-        name: s.specialty || s.displayName || 'المكتبة',
-        photoURL: s.photoURL || libraryLogoUrl || undefined,
-      }));
-    if (libs.length > 0) return libs;
-    return [
-      {
-        uid: 'main',
-        name: libraryInfo.libraryName || 'مكتبة منصة المذاكرة',
-        photoURL: libraryLogoUrl || undefined,
-      },
-    ];
-  }, [publicStaff, libraryInfo.libraryName, libraryLogoUrl]);
+  const openChatWithLibrary = (lib: ResolvedLibrary) => {
+    setActiveChatLibrary({
+      uid: lib.uid,
+      name: lib.name,
+      photoURL: lib.photoURL || undefined,
+    });
+  };
 
-  const unreadUserChatsCount = useMemo(
-    () => myChats.reduce((sum, t) => sum + (t.unreadForUser || 0), 0),
-    [myChats],
-  );
+  // =========================================================================
+  // VIEW 1: /print — VERTICAL DIRECTORY OF ALL LIBRARIES (BASIC INFO ONLY)
+  // =========================================================================
+  if (!routeLibraryUid) {
+    return (
+      <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="space-y-1.5">
+            <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">
+              الطباعة والمنتجات
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              اختر أي مكتبة من القائمة بالأسفل لفتح صفحتها الكاملة، رفع ملفاتك للطباعة، وتصفح منتجاتها.
+            </p>
+          </div>
+          {isLibrarian && (
+            <Link
+              to="/admin?tab=print"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-bold text-white hover:bg-[#0842A0]"
+            >
+              <Printer className="w-4 h-4" />
+              فتح لوحة المطبعة
+            </Link>
+          )}
+        </div>
 
-  // Live user's direct library chats
-  useEffect(() => {
-    if (!authReady || !userUid || isLibrarian) {
-      setMyChats([]);
-      return;
-    }
-    const unsub = onSnapshot(
-      query(collection(db, 'libraryChatThreads'), where('userUid', '==', userUid), limit(50)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as LibraryChatThread)
-          .sort((a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0));
-        setMyChats(list);
-      },
-      () => setMyChats([]),
+        {loadingProfiles && libraries.length === 0 ? (
+          <div className="flex flex-col gap-4">
+            {[1, 2].map((i) => (
+              <div
+                key={i}
+                className="h-32 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {libraries.map((lib) => {
+              const phone = lib.phone.trim();
+              const waUrl = formatWhatsAppUrl(lib.whatsapp || phone);
+              const telUrl = formatTelUrl(phone);
+              const unread = unreadByLibrary.get(lib.uid) || 0;
+
+              return (
+                <article
+                  key={lib.uid}
+                  className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-[#0B57D0]/60 transition-colors p-5 sm:p-6 shadow-xs"
+                >
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+                    {/* Clickable Main Info Block */}
+                    <Link
+                      to={`/print/${encodeURIComponent(lib.uid)}`}
+                      className="flex items-start gap-4 min-w-0 flex-1"
+                    >
+                      {lib.photoURL ? (
+                        <img
+                          src={lib.photoURL}
+                          alt={lib.name}
+                          className="h-20 w-20 sm:h-24 sm:w-24 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 bg-slate-50 shrink-0"
+                        />
+                      ) : (
+                        <div className="h-20 w-20 sm:h-24 sm:w-24 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200/70 dark:border-blue-900/60 flex items-center justify-center text-[#0B57D0] dark:text-blue-400 shrink-0">
+                          <Printer className="h-8 w-8" />
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 transition-colors">
+                            {lib.name}
+                          </h2>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                              lib.printEnabled
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                            }`}
+                          >
+                            {lib.printEnabled ? 'متاح للطباعة' : 'متوقف مؤقتًا'}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                          <div className="flex items-center gap-2">
+                            <Phone className="h-4 w-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                            {phone ? (
+                              <span dir="ltr" className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                                {phone}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">رقم الهاتف غير مضاف بعد</span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <MapPin className="h-4 w-4 text-slate-400 shrink-0" />
+                            <span className={lib.address ? '' : 'text-slate-400'}>
+                              {lib.address || 'العنوان غير مضاف بعد'}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <Clock className="h-4 w-4 text-slate-400 shrink-0" />
+                            <span className={lib.workingHours ? '' : 'text-slate-400'}>
+                              {lib.workingHours || 'مواعيد العمل غير محددة'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </Link>
+
+                    {/* Contact Methods & Open Page Button */}
+                    <div className="flex flex-wrap md:flex-col items-stretch gap-2 shrink-0 md:min-w-[190px] pt-3 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800">
+                      <Link
+                        to={`/print/${encodeURIComponent(lib.uid)}`}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0B57D0] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#0842A0] transition-colors"
+                      >
+                        فتح صفحة المكتبة
+                        <ChevronLeft className="h-4 w-4" />
+                      </Link>
+
+                      <div className="flex flex-wrap md:grid md:grid-cols-2 gap-2">
+                        {telUrl && (
+                          <a
+                            href={telUrl}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            <Phone className="h-3.5 w-3.5 text-[#0B57D0] dark:text-blue-400" />
+                            اتصال
+                          </a>
+                        )}
+                        {waUrl && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/50 px-3 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            واتساب
+                          </a>
+                        )}
+                      </div>
+
+                      {!isLibrarian && (
+                        <button
+                          type="button"
+                          onClick={() => openChatWithLibrary(lib)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-2 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/50 cursor-pointer"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          محادثة داخل المنصة
+                          {unread > 0 && (
+                            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono text-white">
+                              {unread}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        <LibraryChatDrawer
+          library={activeChatLibrary}
+          onClose={() => setActiveChatLibrary(null)}
+        />
+      </main>
     );
-    return unsub;
-  }, [authReady, userUid, isLibrarian]);
+  }
 
-  // Keep librarian strictly on products view inside /print
-  useEffect(() => {
-    if (isLibrarian && tab !== 'products') {
-      setTab('products');
-    }
-  }, [isLibrarian, tab]);
+  // =========================================================================
+  // VIEW 2: /print/:libraryUid — DEDICATED LIBRARY DETAIL PAGE
+  // =========================================================================
+  if (!selectedLibrary) {
+    return (
+      <main className="mx-auto max-w-4xl px-4 sm:px-6 py-12 text-center space-y-4">
+        {loadingProfiles ? (
+          <div className="flex items-center justify-center gap-2 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            جاري تحميل بيانات المكتبة...
+          </div>
+        ) : (
+          <>
+            <Printer className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto" />
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">
+              لم يتم العثور على هذه المكتبة
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              قد تكون المكتبة غير مفعّلة حاليًا أو تم تغيير الرابط.
+            </p>
+            <Link
+              to="/print"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#0842A0]"
+            >
+              <ArrowRight className="h-4 w-4" />
+              العودة إلى قائمة المكتبات
+            </Link>
+          </>
+        )}
+      </main>
+    );
+  }
+
+  const libPhone = selectedLibrary.phone.trim();
+  const libWhatsapp = (selectedLibrary.whatsapp || libPhone).trim();
+  const telUrl = formatTelUrl(libPhone);
+  const waUrl = formatWhatsAppUrl(libWhatsapp);
+  const unreadForThisLib = unreadByLibrary.get(selectedLibrary.uid) || 0;
 
   return (
-    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
-      <div className="space-y-2">
-        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">المكتبة والطباعة</h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          {isLibrarian
-            ? 'معاينة منتجات المكتبة وأسعارها كما تظهر للطلاب والمعلمين.'
-            : 'تصفح منتجات المكتبة بصورتها وسعرها فقط، أو أرسل ملفك للطباعة، أو تواصل مباشرة مع أي مكتبة داخل المنصة.'}
-        </p>
-      </div>
-
-      {/* Public Library Phone & Contact Info */}
-      <LibraryContactBar />
-
-      {isLibrarian && (
-        <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100">
-            أنت مسجل بحساب المكتبة — دورك هو عرض المنتجات واستقبال طلبات الطباعة والرد على المحادثات.
-          </div>
+    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      {/* Back breadcrumb */}
+      <div className="flex items-center justify-between gap-3">
+        <Link
+          to="/print"
+          className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0B57D0] dark:text-blue-400 hover:underline"
+        >
+          <ArrowRight className="h-4 w-4" />
+          كل المكتبات
+        </Link>
+        {isLibrarian && (
           <Link
             to="/admin?tab=print"
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-bold text-white hover:bg-[#0842A0]"
@@ -584,244 +950,183 @@ export const PrintCenterPage: React.FC = () => {
             <Printer className="w-4 h-4" />
             فتح لوحة المطبعة
           </Link>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* Available Libraries — Direct Chat Bar (Students, Teachers, Admins) */}
-      {!isLibrarian && availableLibraries.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-              <MessageCircle className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
-              محادثة مباشرة مع المكتبات ({availableLibraries.length})
-            </h2>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              متاحة للطلاب والمعلمين والإدارة للاستفسار عن أي منتج أو طلب طباعة
-            </span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {availableLibraries.map((lib) => (
-              <div
-                key={lib.uid}
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {lib.photoURL ? (
-                    <img
-                      src={lib.photoURL}
-                      alt={lib.name}
-                      className="h-10 w-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
-                    />
-                  ) : (
-                    <UserAvatar name={lib.name} size="sm" />
-                  )}
-                  <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
-                    {lib.name}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveChatLibrary(lib)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] shrink-0 cursor-pointer"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  محادثة
-                </button>
+      {/* Full Library Details & Contact Card */}
+      <section className="rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-gradient-to-l from-blue-50/90 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 p-5 sm:p-6 shadow-xs space-y-5">
+        <div className="flex flex-col md:flex-row md:items-start justify-between gap-5">
+          <div className="flex items-start gap-4 min-w-0">
+            {selectedLibrary.photoURL ? (
+              <img
+                src={selectedLibrary.photoURL}
+                alt={selectedLibrary.name}
+                className="h-24 w-24 sm:h-28 sm:w-28 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+              />
+            ) : (
+              <div className="h-24 w-24 sm:h-28 sm:w-28 rounded-2xl bg-[#0B57D0]/10 text-[#0B57D0] dark:bg-blue-500/15 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <Printer className="h-10 w-10" />
               </div>
-            ))}
+            )}
+
+            <div className="min-w-0 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
+                  {selectedLibrary.name}
+                </h1>
+                <span
+                  className={`text-xs font-bold px-2.5 py-1 rounded-md ${
+                    selectedLibrary.printEnabled
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  }`}
+                >
+                  {selectedLibrary.printEnabled
+                    ? 'متاح لاستقبال طلبات الطباعة'
+                    : 'استقبال الطلبات متوقف مؤقتًا'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-200">
+                <div className="flex items-center gap-2">
+                  <Phone className="h-4 w-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                  <span className="text-slate-500 dark:text-slate-400">الهاتف:</span>
+                  {libPhone ? (
+                    <span dir="ltr" className="font-mono font-bold">
+                      {libPhone}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">غير مضاف</span>
+                  )}
+                </div>
+
+                {libWhatsapp && (
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="text-slate-500 dark:text-slate-400">واتساب:</span>
+                    <span dir="ltr" className="font-mono font-bold">
+                      {libWhatsapp}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-slate-400 shrink-0" />
+                  <span className="text-slate-500 dark:text-slate-400">المواعيد:</span>
+                  <span>{selectedLibrary.workingHours || 'غير محددة'}</span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <MapPin className="h-4 w-4 text-slate-400 shrink-0" />
+                  <span className="text-slate-500 dark:text-slate-400">العنوان:</span>
+                  <span>{selectedLibrary.address || 'غير مضاف'}</span>
+                </div>
+              </div>
+
+              {selectedLibrary.notes && (
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 bg-white/70 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 rounded-xl px-3.5 py-2.5 max-w-2xl leading-relaxed">
+                  {selectedLibrary.notes}
+                </p>
+              )}
+            </div>
           </div>
-        </section>
-      )}
+
+          {/* All Contact Buttons */}
+          <div className="flex flex-wrap md:flex-col gap-2 shrink-0 md:min-w-[180px]">
+            {telUrl && (
+              <a
+                href={telUrl}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Phone className="h-4 w-4 text-[#0B57D0] dark:text-blue-400" />
+                اتصال مباشر
+              </a>
+            )}
+            {waUrl && (
+              <a
+                href={waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/50 px-4 py-2.5 text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+              >
+                <MessageCircle className="h-4 w-4" />
+                واتساب
+              </a>
+            )}
+            {!isLibrarian && (
+              <button
+                type="button"
+                onClick={() => openChatWithLibrary(selectedLibrary)}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#0842A0] cursor-pointer"
+              >
+                <MessageCircle className="h-4 w-4" />
+                محادثة مباشرة
+                {unreadForThisLib > 0 && (
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
+                    {unreadForThisLib}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Section Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        {!isLibrarian && (
+          <button
+            type="button"
+            onClick={() => setDetailTab('upload')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
+              detailTab === 'upload'
+                ? 'bg-[#0B57D0] text-white'
+                : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <FileUp className="w-4 h-4" />
+            رفع ملف للطباعة
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => setTab('products')}
+          onClick={() => setDetailTab('products')}
           className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
-            tab === 'products'
+            detailTab === 'products'
               ? 'bg-[#0B57D0] text-white'
               : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
           }`}
         >
           <ShoppingBag className="w-4 h-4" />
-          منتجات المكتبة والأسعار ({products.length})
+          المنتجات والأسعار ({libraryProducts.length})
         </button>
         {!isLibrarian && (
-          <>
-            <button
-              type="button"
-              onClick={() => setTab('new_order')}
-              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
-                tab === 'new_order'
-                  ? 'bg-[#0B57D0] text-white'
-                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Printer className="w-4 h-4" />
-              رفع ملف للطباعة
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('my_orders')}
-              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
-                tab === 'my_orders'
-                  ? 'bg-[#0B57D0] text-white'
-                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Package className="w-4 h-4" />
-              طلباتي {activeOrderCount > 0 ? `(${activeOrderCount})` : ''}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('my_chats')}
-              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
-                tab === 'my_chats'
-                  ? 'bg-[#0B57D0] text-white'
-                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <MessageCircle className="w-4 h-4" />
-              محادثاتي ({myChats.length})
-              {unreadUserChatsCount > 0 && (
-                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
-                  {unreadUserChatsCount}
-                </span>
-              )}
-            </button>
-          </>
+          <button
+            type="button"
+            onClick={() => setDetailTab('orders')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
+              detailTab === 'orders'
+                ? 'bg-[#0B57D0] text-white'
+                : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Package className="w-4 h-4" />
+            طلباتي {activeOrderCountForLibrary > 0 ? `(${activeOrderCountForLibrary})` : ''}
+          </button>
         )}
       </div>
 
-      {/* TAB 1: PRODUCTS (VIEW + PRICE ONLY) */}
-      {tab === 'products' && (
-        <section className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <input
-              type="search"
-              value={productSearch}
-              onChange={(e) => setProductSearch(e.target.value)}
-              placeholder="ابحث عن منتج (ملازم، كتب، أدوات...)"
-              className="flex-1 min-w-[220px] max-w-md rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm"
-            />
-            {productCategories.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setProductCategory('all')}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                    productCategory === 'all'
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                      : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  الكل
-                </button>
-                {productCategories.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setProductCategory(cat)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                      productCategory === cat
-                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                        : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {loadingProducts ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {[1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
-                />
-              ))}
-            </div>
-          ) : filteredProducts.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
-              <ShoppingBag className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-              <div className="font-bold text-slate-800 dark:text-slate-100">لا توجد منتجات معروضة حاليًا</div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                يمكنك إرسال ملفك للطباعة مباشرة من تبويب «رفع ملف للطباعة».
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredProducts.map((p) => {
-                const imgSrc = productImageMap[p.id] || p.imageUrl || '';
-                return (
-                <article
-                  key={p.id}
-                  className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
-                >
-                  {imgSrc && (
-                    <div className="h-44 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                      <img
-                        src={imgSrc}
-                        alt={p.title}
-                        loading="lazy"
-                        className="h-full w-full object-cover"
-                      />
-                    </div>
-                  )}
-                  <div className="p-4 flex-1 flex flex-col gap-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        {p.category}
-                      </span>
-                      <span
-                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                          p.isAvailable
-                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                            : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-                        }`}
-                      >
-                        {p.isAvailable ? 'متوفر' : 'غير متوفر حاليًا'}
-                      </span>
-                    </div>
-                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug">
-                      {p.title}
-                    </h3>
-                    {p.description && (
-                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed flex-1">
-                        {p.description}
-                      </p>
-                    )}
-                    <div className="pt-3 mt-auto border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                      <span className="text-xs text-slate-500 dark:text-slate-400">السعر</span>
-                      <span className="text-lg font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
-                        {p.price} {p.currencyLabel || 'ج.م'}
-                      </span>
-                    </div>
-                  </div>
-                </article>
-                );
-              })}
-            </div>
-          )}
-          <p className="text-xs text-slate-500 dark:text-slate-400 text-center">
-            هذا القسم لعرض المنتجات والأسعار فقط — للاستلام أو الاستفسار تواصل عبر رقم المكتبة الظاهر بالأعلى.
-          </p>
-        </section>
-      )}
-
-      {/* TAB 2: NEW PRINT ORDER */}
-      {!isLibrarian && tab === 'new_order' && (
-        <section className="max-w-2xl">
+      {/* TAB 1: UPLOAD ONLY PRINT FILE */}
+      {!isLibrarian && detailTab === 'upload' && (
+        <section className="max-w-2xl space-y-4">
           {!user ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-4">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-4">
               <Printer className="w-10 h-10 text-[#0B57D0] mx-auto" />
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">سجّل الدخول لإرسال ملف للطباعة</h2>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                سجّل الدخول لرفع ملف إلى {selectedLibrary.name}
+              </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                حتى نتمكن من ربط الطلب بحسابك وإرسال إشعار فوري لك عند استلام الملف وعند الانتهاء من الطباعة.
+                حتى نربط طلبك بحسابك ونرسل لك إشعارًا فوريًا عند الاستلام وعند جهوزية الطباعة.
               </p>
               <button
                 type="button"
@@ -834,107 +1139,110 @@ export const PrintCenterPage: React.FC = () => {
           ) : (
             <form
               onSubmit={(e) => void handleSubmitOrder(e)}
-              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5"
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5"
             >
-              <div className="flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-                <div>
-                  <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">إرسال ملف جديد للطباعة</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    متاح للطلاب والمعلمين والإدارة — ستصلك إشارة عند الاستلام وعند الانتهاء.
-                  </p>
+              <div className="space-y-1 border-b border-slate-100 dark:border-slate-800 pb-3">
+                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                  رفع ملف للطباعة (رفع مباشر فقط)
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <FolderOpen className="w-3.5 h-3.5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                  <span>مسار الحفظ التلقائي:</span>
+                  <span
+                    dir="rtl"
+                    className="font-mono font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded"
+                  >
+                    {targetDrivePathLabel}
+                  </span>
                 </div>
               </div>
 
-              {!libraryInfo.printEnabled && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-900 p-3 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                  استقبال طلبات الطباعة الجديدة متوقف مؤقتًا من إدارة المكتبة. يرجى التواصل عبر رقم المكتبة.
+              {isFullAdmin && !driveConnected && (
+                <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-3 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    اربط Google Drive لرفع الملفات الكبيرة تلقائيًا مباشرة إلى مجلد المكتبة.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void connectGoogleDrive()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] cursor-pointer"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    ربط Google Drive
+                  </button>
                 </div>
               )}
 
-              {/* File source switcher */}
-              <div className="space-y-3">
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">طريقة إرفاق الملف</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setFileSource('upload')}
-                    className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-bold cursor-pointer ${
-                      fileSource === 'upload'
-                        ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/50 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <Upload className="w-4 h-4" />
-                    رفع ملف مباشرة
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFileSource('link')}
-                    className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-bold cursor-pointer ${
-                      fileSource === 'link'
-                        ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/50 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <LinkIcon className="w-4 h-4" />
-                    رابط Google Drive / مباشر
-                  </button>
+              {!selectedLibrary.printEnabled && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-900 p-3 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                  استقبال طلبات الطباعة الجديدة متوقف مؤقتًا من هذه المكتبة. يرجى التواصل معها عبر الهاتف أو الواتساب.
                 </div>
+              )}
 
-                {fileSource === 'upload' ? (
-                  <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40 p-4 text-center space-y-2">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".pdf,.doc,.docx,image/*"
-                      onChange={handleFileChange}
-                      className="hidden"
-                      id="print-file-input"
-                    />
-                    <label
-                      htmlFor="print-file-input"
-                      className="inline-flex items-center gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <FileUp className="w-4 h-4 text-[#0B57D0]" />
-                      {selectedFile ? 'تغيير الملف المختار' : 'اختر PDF أو Word أو صورة'}
-                    </label>
-                    {selectedFile ? (
-                      <div className="flex items-center justify-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                        <span className="truncate max-w-[260px]">{selectedFile.name}</span>
-                        <span className="font-mono">({formatBytes(selectedFile.size)})</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedFile(null);
-                            if (fileInputRef.current) fileInputRef.current.value = '';
-                          }}
-                          className="text-red-500 cursor-pointer"
-                          aria-label="إزالة الملف"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ) : (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        الصور تُضغط تلقائيًا لتناسب الرفع السريع. لملفات PDF/Word الأكبر من 650 KB استخدم خيار الرابط.
-                      </p>
-                    )}
-                  </div>
-                ) : (
+              {/* Direct File Upload Dropzone — UPLOAD ONLY */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                  اختر الملف من جهازك (PDF أو Word أو صورة)
+                </label>
+                <div className="rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40 p-5 text-center space-y-2.5">
                   <input
-                    type="url"
-                    dir="ltr"
-                    required
-                    value={fileLink}
-                    onChange={(e) => setFileLink(e.target.value)}
-                    placeholder="https://drive.google.com/file/d/..."
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-left font-mono"
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.doc,.docx,image/*"
+                    onChange={handleFileChange}
+                    className="hidden"
+                    id="print-file-input"
                   />
-                )}
+                  <label
+                    htmlFor="print-file-input"
+                    className="inline-flex items-center gap-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shadow-xs"
+                  >
+                    <FileUp className="w-4 h-4 text-[#0B57D0]" />
+                    {selectedFile ? 'تغيير الملف المختار' : 'اختيار ملف للرفع'}
+                  </label>
+
+                  {selectedFile ? (
+                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <span className="truncate max-w-[280px]">{selectedFile.name}</span>
+                      <span className="font-mono">({formatBytes(selectedFile.size)})</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFile(null);
+                          setFileName('');
+                          if (fileInputRef.current) fileInputRef.current.value = '';
+                        }}
+                        className="text-red-500 cursor-pointer"
+                        aria-label="إزالة الملف"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {driveConnected
+                        ? 'Google Drive متصل — يُرفع الملف مباشرة (حتى 25 MB) ويُحفظ تلقائيًا في مجلد المكتبة.'
+                        : 'الصور تُضغط تلقائيًا. الملفات حتى 650 KB تُرفع مباشرة، وتستطيع المكتبة حفظها في مجلدها على Google Drive بضغطة واحدة.'}
+                    </p>
+                  )}
+
+                  {uploadProgress !== null && (
+                    <div className="max-w-xs mx-auto space-y-1 pt-1">
+                      <progress
+                        value={uploadProgress}
+                        max={100}
+                        className="w-full h-2 rounded-full overflow-hidden accent-[#0B57D0]"
+                      />
+                      <div className="text-[11px] font-mono text-slate-500">{uploadProgress}%</div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">اسم الملف / الوصف المختصر</label>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  اسم الملف / الوصف المختصر
+                </label>
                 <input
                   type="text"
                   required
@@ -948,7 +1256,9 @@ export const PrintCenterPage: React.FC = () => {
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">عدد النسخ</label>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    عدد النسخ
+                  </label>
                   <input
                     type="number"
                     min={1}
@@ -960,7 +1270,9 @@ export const PrintCenterPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">الألوان</label>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    الألوان
+                  </label>
                   <select
                     value={colorMode}
                     onChange={(e) => setColorMode(e.target.value as PrintColorMode)}
@@ -971,7 +1283,9 @@ export const PrintCenterPage: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">وجه الطباعة</label>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    وجه الطباعة
+                  </label>
                   <select
                     value={sides}
                     onChange={(e) => setSides(e.target.value as PrintSides)}
@@ -982,7 +1296,9 @@ export const PrintCenterPage: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">مقاس الورق</label>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    مقاس الورق
+                  </label>
                   <select
                     value={paperSize}
                     onChange={(e) => setPaperSize(e.target.value as PrintPaperSize)}
@@ -1040,19 +1356,142 @@ export const PrintCenterPage: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={submitting || !libraryInfo.printEnabled}
+                disabled={submitting || !selectedLibrary.printEnabled || !selectedFile}
                 className="inline-flex items-center justify-center gap-2 w-full sm:w-auto rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
               >
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
-                {submitting ? 'جاري رفع الملف وإرسال الطلب...' : 'إرسال طلب الطباعة للمكتبة'}
+                {submitting ? 'جاري رفع الملف وإرسال الطلب...' : `إرسال الطلب إلى ${selectedLibrary.name}`}
               </button>
             </form>
           )}
         </section>
       )}
 
-      {/* TAB 3: MY PRINT ORDERS */}
-      {!isLibrarian && tab === 'my_orders' && (
+      {/* TAB 2: LIBRARY PRODUCTS (VIEW + PRICE ONLY) */}
+      {detailTab === 'products' && (
+        <section className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <input
+              type="search"
+              value={productSearch}
+              onChange={(e) => setProductSearch(e.target.value)}
+              placeholder={`ابحث في منتجات ${selectedLibrary.name}...`}
+              className="flex-1 min-w-[220px] max-w-md rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm"
+            />
+            {productCategories.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setProductCategory('all')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                    productCategory === 'all'
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                      : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  الكل
+                </button>
+                {productCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setProductCategory(cat)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                      productCategory === cat
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                        : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {loadingProducts ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {[1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
+              <ShoppingBag className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+              <div className="font-bold text-slate-800 dark:text-slate-100">
+                لا توجد منتجات معروضة في {selectedLibrary.name} حاليًا
+              </div>
+              {!isLibrarian && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  يمكنك رفع ملفك للطباعة مباشرة من تبويب «رفع ملف للطباعة».
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredProducts.map((p) => {
+                const imgSrc = productImageMap[p.id] || p.imageUrl || '';
+                return (
+                  <article
+                    key={p.id}
+                    className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                  >
+                    {imgSrc && (
+                      <div className="h-44 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <img
+                          src={imgSrc}
+                          alt={p.title}
+                          loading="lazy"
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="p-4 flex-1 flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {p.category}
+                        </span>
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                            p.isAvailable
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                              : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                          }`}
+                        >
+                          {p.isAvailable ? 'متوفر' : 'غير متوفر حاليًا'}
+                        </span>
+                      </div>
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                        {p.title}
+                      </h3>
+                      {p.description && (
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed flex-1">
+                          {p.description}
+                        </p>
+                      )}
+                      <div className="pt-3 mt-auto border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <span className="text-xs text-slate-500 dark:text-slate-400">السعر</span>
+                        <span className="text-lg font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
+                          {p.price} {p.currencyLabel || 'ج.م'}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+          <p className="text-xs text-slate-500 dark:text-slate-400 text-center">
+            للاستفسار أو الحجز تواصل مع {selectedLibrary.name} عبر الهاتف أو الواتساب أو المحادثة المباشرة بالأعلى.
+          </p>
+        </section>
+      )}
+
+      {/* TAB 3: USER'S PRINT ORDERS IN THIS LIBRARY */}
+      {!isLibrarian && detailTab === 'orders' && (
         <section className="space-y-4">
           {!user ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">
@@ -1069,21 +1508,23 @@ export const PrintCenterPage: React.FC = () => {
             </div>
           ) : loadingOrders ? (
             <div className="h-40 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
-          ) : myOrders.length === 0 ? (
+          ) : libraryOrders.length === 0 ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-3">
               <Package className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-              <div className="font-bold text-slate-800 dark:text-slate-100">لا توجد طلبات طباعة بعد</div>
+              <div className="font-bold text-slate-800 dark:text-slate-100">
+                لا توجد لك طلبات طباعة في {selectedLibrary.name} بعد
+              </div>
               <button
                 type="button"
-                onClick={() => setTab('new_order')}
+                onClick={() => setDetailTab('upload')}
                 className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-bold text-white cursor-pointer"
               >
-                رفع أول ملف للطباعة
+                رفع ملف للطباعة
               </button>
             </div>
           ) : (
             <div className="space-y-3">
-              {myOrders.map((order) => (
+              {libraryOrders.map((order) => (
                 <div
                   key={order.id}
                   className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3"
@@ -1098,8 +1539,21 @@ export const PrintCenterPage: React.FC = () => {
                         <span>· {order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'}</span>
                         <span>· {order.sides === 'double' ? 'وش وظهر' : 'وش واحد'}</span>
                         <span>· {order.paperSize}</span>
-                        {order.fileSizeBytes ? <span className="font-mono">· {formatBytes(order.fileSizeBytes)}</span> : null}
+                        {order.fileSizeBytes ? (
+                          <span className="font-mono">· {formatBytes(order.fileSizeBytes)}</span>
+                        ) : null}
                       </div>
+                      {order.drivePath && (
+                        <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          <FolderOpen className="w-3 h-3 text-[#0B57D0] shrink-0" />
+                          <span className="font-mono truncate">{order.drivePath}</span>
+                          {order.driveFileId && (
+                            <span className="text-emerald-700 dark:text-emerald-400 font-bold ms-1">
+                              (محفوظ على Drive)
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <span
                       className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold shrink-0 ${getStatusBadgeClass(
@@ -1115,7 +1569,6 @@ export const PrintCenterPage: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* Visual progress bar */}
                   {order.status !== 'cancelled' && (
                     <div className="grid grid-cols-4 gap-1.5 pt-1">
                       {[
@@ -1136,7 +1589,11 @@ export const PrintCenterPage: React.FC = () => {
                           <div key={step.key} className="space-y-1">
                             <div
                               className={`h-1.5 rounded-full ${
-                                reached ? (order.status === 'ready' || order.status === 'delivered' ? 'bg-emerald-500' : 'bg-[#0B57D0]') : 'bg-slate-200 dark:bg-slate-800'
+                                reached
+                                  ? order.status === 'ready' || order.status === 'delivered'
+                                    ? 'bg-emerald-500'
+                                    : 'bg-[#0B57D0]'
+                                  : 'bg-slate-200 dark:bg-slate-800'
                               }`}
                             />
                             <div
@@ -1170,7 +1627,7 @@ export const PrintCenterPage: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {order.fileSource === 'link' && order.fileUrl && (
+                      {order.fileUrl && (
                         <a
                           href={order.fileUrl}
                           target="_blank"
@@ -1212,74 +1669,11 @@ export const PrintCenterPage: React.FC = () => {
         </section>
       )}
 
-      {/* TAB 4: MY DIRECT CHATS WITH LIBRARIES */}
-      {!isLibrarian && tab === 'my_chats' && (
-        <section className="space-y-4">
-          {!user ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-4">
-              <MessageCircle className="w-10 h-10 text-[#0B57D0] mx-auto" />
-              <div className="font-bold text-slate-900 dark:text-white">سجّل الدخول لعرض محادثاتك مع المكتبات</div>
-              <button
-                type="button"
-                onClick={() => void loginWithGoogle()}
-                className="rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-bold text-white cursor-pointer"
-              >
-                تسجيل الدخول بحساب Google
-              </button>
-            </div>
-          ) : myChats.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-2">
-              <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-              <div className="font-bold text-slate-800 dark:text-slate-100">لا توجد محادثات بعد</div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                اضغط زر «محادثة» بجانب أي مكتبة بالأعلى لبدء التواصل المباشر.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {myChats.map((t) => {
-                const matchLib = availableLibraries.find((l) => l.uid === t.libraryUid);
-                return (
-                  <button
-                    key={t.threadId}
-                    type="button"
-                    onClick={() =>
-                      setActiveChatLibrary(
-                        matchLib || {uid: t.libraryUid, name: t.libraryName, photoURL: libraryLogoUrl || undefined},
-                      )
-                    }
-                    className="w-full text-right rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between gap-3 hover:border-[#0B57D0] transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <UserAvatar name={t.libraryName} photoURL={matchLib?.photoURL} size="sm" />
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                            {t.libraryName}
-                          </span>
-                          {t.unreadForUser > 0 && (
-                            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
-                              {t.unreadForUser}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {t.lastMessageText}
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-[11px] text-slate-400 shrink-0">
-                      {formatArabicDate(t.updatedAt)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-      <LibraryChatDrawer library={activeChatLibrary} onClose={() => setActiveChatLibrary(null)} />
+      {/* UserAvatar kept ready for any embedded chat preview */}
+      <LibraryChatDrawer
+        library={activeChatLibrary}
+        onClose={() => setActiveChatLibrary(null)}
+      />
     </main>
   );
 };

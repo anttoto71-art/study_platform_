@@ -71,6 +71,39 @@
       },
       "required": ["dataUrl", "mimeType", "sizeBytes", "updatedAt"]
     },
+    "LibraryProfile": {
+      "title": "LibraryProfile",
+      "description": "Per-library public directory card containing name, phone, WhatsApp, address, working hours, and print toggle.",
+      "type": "object",
+      "properties": {
+        "libraryUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "libraryName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "workingHours": { "type": "string", "maxLength": 160 },
+        "printEnabled": { "type": "boolean" },
+        "hasImage": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["libraryUid", "libraryName", "phone", "printEnabled", "updatedAt"]
+    },
+    "LibraryProfileImage": {
+      "title": "LibraryProfileImage",
+      "description": "Isolated compressed logo/photo for a specific print library.",
+      "type": "object",
+      "properties": {
+        "libraryUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dataUrl": { "type": "string", "maxLength": 280000 },
+        "mimeType": { "type": "string", "maxLength": 60 },
+        "sizeBytes": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["libraryUid", "dataUrl", "mimeType", "sizeBytes", "updatedAt"]
+    },
     "StaffRequest": {
       "title": "StaffRequest",
       "description": "Self-service registration request submitted by a teacher or library awaiting admin approval.",
@@ -127,6 +160,8 @@
         "hasImage": { "type": "boolean" },
         "isAvailable": { "type": "boolean" },
         "orderIndex": { "type": "integer" },
+        "libraryUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "libraryName": { "type": "string", "maxLength": 120 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -198,6 +233,10 @@
         "fileMimeType": { "type": "string", "maxLength": 120 },
         "fileSizeBytes": { "type": "integer" },
         "hasStoredFile": { "type": "boolean" },
+        "libraryUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "libraryName": { "type": "string", "maxLength": 120 },
+        "driveFileId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drivePath": { "type": "string", "maxLength": 300 },
         "copies": { "type": "integer" },
         "colorMode": { "type": "string", "enum": ["bw", "color"] },
         "sides": { "type": "string", "enum": ["single", "double"] },
@@ -1024,6 +1063,14 @@
     "/settings/libraryLogo": {
       "schema": { "$ref": "#/entities/LibraryLogo" },
       "description": "Public library photo/logo stored separately to keep settings/libraryInfo compact."
+    },
+    "/libraryProfiles/{libraryUid}": {
+      "schema": { "$ref": "#/entities/LibraryProfile" },
+      "description": "Per-library public directory entry (name, phone, WhatsApp, address, working hours, print toggle)."
+    },
+    "/libraryProfileImages/{libraryUid}": {
+      "schema": { "$ref": "#/entities/LibraryProfileImage" },
+      "description": "Isolated compressed logo/photo per print library."
     },
     "/staffRequests/{uid}": {
       "schema": { "$ref": "#/entities/StaffRequest" },

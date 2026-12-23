@@ -3,8 +3,10 @@ import {useSearchParams} from 'react-router-dom';
 import {
   CheckCircle2,
   Clock,
+  CloudUpload,
   Download,
   ExternalLink,
+  FolderOpen,
   ImagePlus,
   Loader2,
   MessageCircle,
@@ -31,7 +33,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import {db} from '../../lib/firebase';
+import {db, getDriveAccessToken} from '../../lib/firebase';
 import {useApp} from '../../contexts/AppContext';
 import {
   ADMIN_ROLE_LABELS,
@@ -40,6 +42,8 @@ import {
   type LibraryChatThread,
   type LibraryProduct,
   type LibraryProductImage,
+  type LibraryProfileDoc,
+  type LibraryProfileImage,
   type PrintOrder,
   type PrintOrderFile,
   type PrintOrderStatus,
@@ -47,6 +51,8 @@ import {
 import {formatArabicDate} from '../../utils/arabic';
 import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
 import {compressImageToDataUrl} from '../../utils/imageCompress';
+import {buildResolvedLibraries, doesProductBelongToLibrary} from '../../utils/libraries';
+import {getLibraryPrintDrivePath, uploadFileToDrive} from '../../utils/googleDrive';
 import {AdminLibraryChatsPanel} from './AdminLibraryChatsPanel';
 
 interface Props {
@@ -77,7 +83,13 @@ function getStatusBadgeClass(status: PrintOrderStatus): string {
 const VALID_INNER_TABS: InnerTab[] = ['orders', 'products', 'messages', 'info'];
 
 export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, onAudit, showToast}) => {
-  const {libraryInfo, libraryLogoUrl, isFullAdmin} = useApp();
+  const {
+    libraryInfo,
+    libraryLogoUrl,
+    publicStaff,
+    isFullAdmin,
+    connectGoogleDrive,
+  } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const sectionParam = searchParams.get('section') as InnerTab | null;
   const innerTab: InnerTab =
@@ -93,34 +105,111 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     [searchParams, setSearchParams],
   );
 
-  // Library Info state
-  const [libName, setLibName] = useState(libraryInfo.libraryName);
-  const [libPhone, setLibPhone] = useState(libraryInfo.phone);
-  const [libWhatsapp, setLibWhatsapp] = useState(libraryInfo.whatsapp || '');
-  const [libAddress, setLibAddress] = useState(libraryInfo.address || '');
-  const [libHours, setLibHours] = useState(libraryInfo.workingHours || '');
-  const [libPrintEnabled, setLibPrintEnabled] = useState(libraryInfo.printEnabled);
-  const [libNotes, setLibNotes] = useState(libraryInfo.notes || '');
-  const [libLogoDraft, setLibLogoDraft] = useState<string>(libraryLogoUrl || '');
+  // Per-library profiles state
+  const [libraryProfiles, setLibraryProfiles] = useState<LibraryProfileDoc[]>([]);
+  const [libraryImages, setLibraryImages] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'libraryProfiles'), limit(100)),
+      (snap) => setLibraryProfiles(snap.docs.map((d) => d.data() as LibraryProfileDoc)),
+      () => {},
+    );
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const toFetch = libraryProfiles.filter((lp) => lp.hasImage && !libraryImages[lp.libraryUid]);
+    if (toFetch.length === 0) return;
+    void Promise.all(
+      toFetch.map(async (lp) => {
+        try {
+          const snap = await getDoc(doc(db, 'libraryProfileImages', lp.libraryUid));
+          if (snap.exists() && active) {
+            const data = snap.data() as LibraryProfileImage;
+            if (data.dataUrl) {
+              setLibraryImages((prev) =>
+                prev[lp.libraryUid] ? prev : {...prev, [lp.libraryUid]: data.dataUrl},
+              );
+            }
+          }
+        } catch {
+          // Non-blocking logo fetch
+        }
+      }),
+    );
+    return () => {
+      active = false;
+    };
+  }, [libraryProfiles, libraryImages]);
+
+  const allLibraries = useMemo(
+    () =>
+      buildResolvedLibraries({
+        publicStaff,
+        libraryProfiles,
+        libraryImages,
+        fallbackInfo: libraryInfo,
+        fallbackLogoUrl: libraryLogoUrl,
+      }),
+    [publicStaff, libraryProfiles, libraryImages, libraryInfo, libraryLogoUrl],
+  );
+
+  const [selectedLibUid, setSelectedLibUid] = useState<string>(() => (isFullAdmin ? 'main' : actorUid));
+
+  useEffect(() => {
+    if (!isFullAdmin) {
+      setSelectedLibUid(actorUid);
+      return;
+    }
+    if (!allLibraries.some((l) => l.uid === selectedLibUid) && allLibraries[0]) {
+      setSelectedLibUid(allLibraries[0].uid);
+    }
+  }, [isFullAdmin, actorUid, allLibraries, selectedLibUid]);
+
+  const activeLibrary = useMemo(() => {
+    const found = allLibraries.find((l) => l.uid === selectedLibUid);
+    if (found) return found;
+    return {
+      uid: isFullAdmin ? 'main' : actorUid,
+      name: isFullAdmin ? libraryInfo.libraryName : actorName || 'المكتبة',
+      phone: isFullAdmin ? libraryInfo.phone : '',
+      whatsapp: isFullAdmin ? libraryInfo.whatsapp || '' : '',
+      address: isFullAdmin ? libraryInfo.address || '' : '',
+      workingHours: isFullAdmin ? libraryInfo.workingHours || '' : '',
+      printEnabled: isFullAdmin ? libraryInfo.printEnabled : true,
+      notes: isFullAdmin ? libraryInfo.notes || '' : '',
+      photoURL: isFullAdmin ? libraryLogoUrl : '',
+      isMain: isFullAdmin,
+      hasProfileDoc: false,
+    };
+  }, [allLibraries, selectedLibUid, isFullAdmin, actorUid, actorName, libraryInfo, libraryLogoUrl]);
+
+  // Library Info form state synced to activeLibrary
+  const [libName, setLibName] = useState(activeLibrary.name);
+  const [libPhone, setLibPhone] = useState(activeLibrary.phone);
+  const [libWhatsapp, setLibWhatsapp] = useState(activeLibrary.whatsapp);
+  const [libAddress, setLibAddress] = useState(activeLibrary.address);
+  const [libHours, setLibHours] = useState(activeLibrary.workingHours);
+  const [libPrintEnabled, setLibPrintEnabled] = useState(activeLibrary.printEnabled);
+  const [libNotes, setLibNotes] = useState(activeLibrary.notes);
+  const [libLogoDraft, setLibLogoDraft] = useState<string>(activeLibrary.photoURL);
   const [libLogoDirty, setLibLogoDirty] = useState(false);
   const [compressingLogo, setCompressingLogo] = useState(false);
   const [savingInfo, setSavingInfo] = useState(false);
 
   useEffect(() => {
-    setLibName(libraryInfo.libraryName);
-    setLibPhone(libraryInfo.phone);
-    setLibWhatsapp(libraryInfo.whatsapp || '');
-    setLibAddress(libraryInfo.address || '');
-    setLibHours(libraryInfo.workingHours || '');
-    setLibPrintEnabled(libraryInfo.printEnabled);
-    setLibNotes(libraryInfo.notes || '');
-  }, [libraryInfo]);
-
-  useEffect(() => {
-    if (!libLogoDirty) {
-      setLibLogoDraft(libraryLogoUrl || '');
-    }
-  }, [libraryLogoUrl, libLogoDirty]);
+    setLibName(activeLibrary.name);
+    setLibPhone(activeLibrary.phone);
+    setLibWhatsapp(activeLibrary.whatsapp);
+    setLibAddress(activeLibrary.address);
+    setLibHours(activeLibrary.workingHours);
+    setLibPrintEnabled(activeLibrary.printEnabled);
+    setLibNotes(activeLibrary.notes);
+    setLibLogoDirty(false);
+    setLibLogoDraft(activeLibrary.photoURL);
+  }, [activeLibrary.uid, activeLibrary.name, activeLibrary.phone, activeLibrary.whatsapp, activeLibrary.address, activeLibrary.workingHours, activeLibrary.printEnabled, activeLibrary.notes, activeLibrary.photoURL]);
 
   const handleSelectLibraryLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -153,8 +242,17 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [compressingProdImg, setCompressingProdImg] = useState(false);
   const [productImageMap, setProductImageMap] = useState<Record<string, string>>({});
   const [prodAvailable, setProdAvailable] = useState(true);
+  const [prodLibraryUid, setProdLibraryUid] = useState<string>(isFullAdmin ? 'main' : actorUid);
   const [savingProduct, setSavingProduct] = useState(false);
   const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isFullAdmin) {
+      setProdLibraryUid(actorUid);
+    } else if (!editingProductId && allLibraries.some((l) => l.uid === selectedLibUid)) {
+      setProdLibraryUid(selectedLibUid);
+    }
+  }, [isFullAdmin, actorUid, selectedLibUid, editingProductId, allLibraries]);
 
   // Direct chat threads state
   const [chatThreads, setChatThreads] = useState<LibraryChatThread[]>([]);
@@ -163,6 +261,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [orders, setOrders] = useState<PrintOrder[]>([]);
   const [orderFilter, setOrderFilter] = useState<'all' | PrintOrderStatus>('all');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [archivingDriveId, setArchivingDriveId] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
@@ -227,12 +326,26 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   }, [isFullAdmin, actorUid]);
 
   useEffect(() => {
+    const q = isFullAdmin
+      ? query(collection(db, 'printOrders'), orderBy('createdAt', 'desc'), limit(120))
+      : query(
+          collection(db, 'printOrders'),
+          where('libraryUid', 'in', [actorUid, 'main']),
+          limit(120),
+        );
     const unsub = onSnapshot(
-      query(collection(db, 'printOrders'), orderBy('createdAt', 'desc'), limit(120)),
+      q,
       (snap) => {
-        setOrders(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)})));
+        const list = snap.docs
+          .map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)}))
+          .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+        setOrders(list);
       },
       () => {
+        if (!isFullAdmin) {
+          setOrders([]);
+          return;
+        }
         const fallbackUnsub = onSnapshot(
           query(collection(db, 'printOrders'), limit(120)),
           (snap) => {
@@ -247,7 +360,14 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       },
     );
     return unsub;
-  }, []);
+  }, [isFullAdmin, actorUid]);
+
+  const visibleProducts = useMemo(() => {
+    if (isFullAdmin) return products;
+    return products.filter((p) =>
+      doesProductBelongToLibrary(p, actorUid, allLibraries.length),
+    );
+  }, [products, isFullAdmin, actorUid, allLibraries.length]);
 
   const filteredOrders = useMemo(
     () => (orderFilter === 'all' ? orders : orders.filter((o) => o.status === orderFilter)),
@@ -271,21 +391,33 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     }
     setSavingInfo(true);
     try {
-      const nextHasImage = Boolean(libLogoDirty ? libLogoDraft : libraryLogoUrl || libraryInfo.hasImage);
+      const targetUid = isFullAdmin ? activeLibrary.uid : actorUid;
+      const nextHasImage = Boolean(
+        libLogoDirty ? libLogoDraft : activeLibrary.photoURL,
+      );
       if (libLogoDirty) {
         if (libLogoDraft) {
-          await setDoc(doc(db, 'settings', 'libraryLogo'), {
+          await setDoc(doc(db, 'libraryProfileImages', targetUid), {
+            libraryUid: targetUid,
             dataUrl: libLogoDraft,
             mimeType: 'image/jpeg',
             sizeBytes: Math.min(280000, Math.max(1, libLogoDraft.length)),
             updatedBy: actorUid,
             updatedAt: serverTimestamp(),
           });
+          setLibraryImages((prev) => ({...prev, [targetUid]: libLogoDraft}));
         } else {
-          await deleteDoc(doc(db, 'settings', 'libraryLogo')).catch(() => {});
+          await deleteDoc(doc(db, 'libraryProfileImages', targetUid)).catch(() => {});
+          setLibraryImages((prev) => {
+            const next = {...prev};
+            delete next[targetUid];
+            return next;
+          });
         }
       }
-      await setDoc(doc(db, 'settings', 'libraryInfo'), {
+
+      const profilePayload = {
+        libraryUid: targetUid,
         libraryName: libName.trim().slice(0, 120),
         phone: libPhone.trim().slice(0, 30),
         whatsapp: libWhatsapp.trim().slice(0, 30),
@@ -296,10 +428,41 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         hasImage: nextHasImage,
         updatedBy: actorUid,
         updatedAt: serverTimestamp(),
-      });
+      };
+      await setDoc(doc(db, 'libraryProfiles', targetUid), profilePayload);
+
+      // Keep legacy global settings/libraryInfo in sync for main or single-library setups
+      if (targetUid === 'main' || allLibraries.length <= 1) {
+        if (libLogoDirty) {
+          if (libLogoDraft) {
+            await setDoc(doc(db, 'settings', 'libraryLogo'), {
+              dataUrl: libLogoDraft,
+              mimeType: 'image/jpeg',
+              sizeBytes: Math.min(280000, Math.max(1, libLogoDraft.length)),
+              updatedBy: actorUid,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await deleteDoc(doc(db, 'settings', 'libraryLogo')).catch(() => {});
+          }
+        }
+        await setDoc(doc(db, 'settings', 'libraryInfo'), {
+          libraryName: profilePayload.libraryName,
+          phone: profilePayload.phone,
+          whatsapp: profilePayload.whatsapp,
+          address: profilePayload.address,
+          workingHours: profilePayload.workingHours,
+          printEnabled: profilePayload.printEnabled,
+          notes: profilePayload.notes,
+          hasImage: profilePayload.hasImage,
+          updatedBy: actorUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       setLibLogoDirty(false);
-      await onAudit('update_library_info', 'settings', 'libraryInfo', `تحديث بيانات وصورة المكتبة: ${libPhone.trim()}`);
-      showToast('تم حفظ بيانات وصورة المكتبة وأصبحت ظاهرة للجميع.', 'success');
+      await onAudit('update_library_info', 'libraryProfile', targetUid, `تحديث بيانات وصورة المكتبة: ${libName.trim()}`);
+      showToast('تم حفظ بيانات وصورة المكتبة وأصبحت ظاهرة في دليل المكتبات.', 'success');
     } catch {
       showToast('تعذر حفظ بيانات المكتبة.', 'error');
     } finally {
@@ -347,6 +510,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     setProdUploadedImg(productImageMap[p.id] || '');
     setProdUploadedDirty(false);
     setProdAvailable(p.isAvailable);
+    setProdLibraryUid(isFullAdmin ? p.libraryUid || activeLibrary.uid : actorUid);
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
@@ -362,6 +526,10 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       showToast('رابط الصورة يجب أن يبدأ بـ https://', 'error');
       return;
     }
+    const targetLibUid = isFullAdmin ? prodLibraryUid || activeLibrary.uid : actorUid;
+    const targetLibName =
+      allLibraries.find((l) => l.uid === targetLibUid)?.name || activeLibrary.name || actorName || 'المكتبة';
+
     setSavingProduct(true);
     try {
       if (editingProductId) {
@@ -400,6 +568,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           imageUrl: cleanImg.slice(0, 1000),
           hasImage: nextHasImage,
           isAvailable: prodAvailable,
+          libraryUid: targetLibUid,
+          libraryName: targetLibName.slice(0, 120),
           updatedAt: serverTimestamp(),
         };
         await updateDoc(doc(db, 'libraryProducts', editingProductId), patch);
@@ -429,6 +599,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           hasImage: hasUploaded,
           isAvailable: prodAvailable,
           orderIndex: Math.min(10000, products.length + 1),
+          libraryUid: targetLibUid,
+          libraryName: targetLibName.slice(0, 120),
           createdBy: actorUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -485,6 +657,55 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     }
   };
 
+  const handleArchiveOrderToDrive = async (order: PrintOrder) => {
+    if (!canEdit || !order.hasStoredFile) return;
+    setArchivingDriveId(order.id);
+    try {
+      let token = getDriveAccessToken();
+      if (!token) {
+        token = await connectGoogleDrive();
+      }
+      if (!token) {
+        showToast('يرجى ربط Google Drive أولًا لحفظ الملف داخل مجلد المكتبة.', 'info');
+        return;
+      }
+      const snap = await getDoc(doc(db, 'printOrderFiles', order.id));
+      if (!snap.exists()) {
+        showToast('لم يُعثر على الملف المرفق.', 'error');
+        return;
+      }
+      const data = snap.data() as PrintOrderFile;
+      const blobResp = await fetch(data.dataUrl);
+      const blob = await blobResp.blob();
+      const file = new File([blob], data.fileName || order.fileName || 'file', {
+        type: data.mimeType || blob.type || 'application/octet-stream',
+      });
+      const libNameForFolder =
+        order.libraryName ||
+        allLibraries.find((l) => l.uid === order.libraryUid)?.name ||
+        activeLibrary.name ||
+        'مكتبة عامة';
+      const driveRes = await uploadFileToDrive({
+        file,
+        folderSegments: getLibraryPrintDrivePath(libNameForFolder),
+        accessToken: token,
+      });
+      const drivePathLabel = `static data / ${driveRes.drivePathLabel}`.slice(0, 300);
+      await updateDoc(doc(db, 'printOrders', order.id), {
+        fileUrl: driveRes.viewUrl.slice(0, 1000),
+        driveFileId: driveRes.fileId.slice(0, 128),
+        drivePath: drivePathLabel,
+        updatedAt: serverTimestamp(),
+      });
+      await onAudit('archive_print_order_drive', 'printOrder', order.id, `حفظ ملف "${order.fileName}" في ${drivePathLabel}`);
+      showToast(`تم حفظ الملف في ${drivePathLabel} بنجاح!`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حفظ الملف في Google Drive.', 'error');
+    } finally {
+      setArchivingDriveId(null);
+    }
+  };
+
   const handleUpdateOrderStatus = async (order: PrintOrder, nextStatus: PrintOrderStatus) => {
     if (!canEdit) return;
     setUpdatingOrderId(order.id);
@@ -514,18 +735,22 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       const pricePart = Number.isFinite(parsedPrice) && parsedPrice > 0 ? ` · التكلفة: ${parsedPrice} ج.م` : '';
       let notifTitle = '';
       let notifBody = '';
+      const orderLib = allLibraries.find((l) => l.uid === order.libraryUid) || activeLibrary;
+      const orderLibLink = order.libraryUid ? `/print/${encodeURIComponent(order.libraryUid)}` : '/print';
+      const orderLibName = order.libraryName || orderLib.name || libraryInfo.libraryName;
+      const dynamicPhonePart = orderLib.phone ? ` · رقم المكتبة: ${orderLib.phone}` : phonePart;
       if (nextStatus === 'received') {
         notifTitle = 'تم استلام ملفك للطباعة';
-        notifBody = `استلمت المكتبة ملف «${order.fileName}» وجاري الطباعة الآن.${pricePart}${noteText ? ` — ${noteText}` : ''}`;
+        notifBody = `استلمت ${orderLibName} ملف «${order.fileName}» وجاري الطباعة الآن.${pricePart}${noteText ? ` — ${noteText}` : ''}`;
       } else if (nextStatus === 'ready') {
         notifTitle = 'ملفك جاهز للاستلام!';
-        notifBody = `انتهت طباعة «${order.fileName}» وهو جاهز للاستلام (${order.pickupLabel}).${pricePart}${phonePart}`;
+        notifBody = `انتهت طباعة «${order.fileName}» لدى ${orderLibName} وهو جاهز للاستلام (${order.pickupLabel}).${pricePart}${dynamicPhonePart}`;
       } else if (nextStatus === 'delivered') {
         notifTitle = 'تم تسليم طلب الطباعة';
-        notifBody = `تم تسليم ملف «${order.fileName}». شكرًا لتعاملك مع ${libraryInfo.libraryName}!`;
+        notifBody = `تم تسليم ملف «${order.fileName}». شكرًا لتعاملك مع ${orderLibName}!`;
       } else if (nextStatus === 'cancelled') {
         notifTitle = 'تم إلغاء طلب الطباعة';
-        notifBody = `تم إلغاء طلب «${order.fileName}».${noteText ? ` السبب: ${noteText}` : ''}${phonePart}`;
+        notifBody = `تم إلغاء طلب «${order.fileName}».${noteText ? ` السبب: ${noteText}` : ''}${dynamicPhonePart}`;
       }
 
       if (notifTitle && notifBody) {
@@ -536,7 +761,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           title: notifTitle.slice(0, 140),
           body: notifBody.slice(0, 500),
           type: 'print_order',
-          link: '/print',
+          link: orderLibLink,
           createdBy: actorUid,
           createdAt: serverTimestamp(),
         }).catch(() => {});
@@ -546,7 +771,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           targetUid: order.requesterUid,
           title: notifTitle,
           body: notifBody,
-          url: '/print',
+          url: orderLibLink,
           tag: `print-${nextStatus}-${order.id}`,
         });
       }
@@ -596,7 +821,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="text-xs font-semibold text-slate-500">منتجات معروضة</div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{products.length}</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{visibleProducts.length}</div>
         </div>
       </div>
 
@@ -624,7 +849,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           }`}
         >
           <ShoppingBag className="w-4 h-4" />
-          المنتجات والأسعار ({products.length})
+          المنتجات والأسعار ({visibleProducts.length})
         </button>
         <button
           type="button"
@@ -753,7 +978,20 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
 
                     {/* Actions row */}
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      {order.fileSource === 'link' && order.fileUrl && (
+                      {order.libraryName && isFullAdmin && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                          <Printer className="w-3 h-3 text-[#0B57D0]" />
+                          {order.libraryName}
+                        </span>
+                      )}
+                      {order.drivePath && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 dark:bg-blue-950/40 px-2 py-1 text-[11px] font-mono text-[#0B57D0] dark:text-blue-300">
+                          <FolderOpen className="w-3 h-3 shrink-0" />
+                          {order.drivePath}
+                          {order.driveFileId && ' ✓'}
+                        </span>
+                      )}
+                      {order.fileUrl && (
                         <a
                           href={order.fileUrl}
                           target="_blank"
@@ -761,7 +999,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                          فتح رابط الملف
+                          فتح الملف في Drive
                         </a>
                       )}
                       {order.hasStoredFile && (
@@ -773,6 +1011,21 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                         >
                           <Download className="w-3.5 h-3.5" />
                           {downloadingId === order.id ? 'جاري التحميل...' : 'تحميل الملف'}
+                        </button>
+                      )}
+                      {canEdit && order.hasStoredFile && !order.driveFileId && (
+                        <button
+                          type="button"
+                          disabled={archivingDriveId === order.id}
+                          onClick={() => void handleArchiveOrderToDrive(order)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40 px-3 py-1.5 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100/70 cursor-pointer disabled:opacity-60"
+                        >
+                          {archivingDriveId === order.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CloudUpload className="w-3.5 h-3.5" />
+                          )}
+                          {archivingDriveId === order.id ? 'جاري الحفظ...' : 'حفظ في مجلد Drive'}
                         </button>
                       )}
                     </div>
@@ -906,6 +1159,25 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                 )}
               </div>
 
+              {isFullAdmin && allLibraries.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50/70 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800 px-3 py-2">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0">
+                    المكتبة المالكة للمنتج:
+                  </label>
+                  <select
+                    value={prodLibraryUid}
+                    onChange={(e) => setProdLibraryUid(e.target.value)}
+                    className="flex-1 min-w-[180px] rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-semibold"
+                  >
+                    {allLibraries.map((lib) => (
+                      <option key={lib.uid} value={lib.uid}>
+                        {lib.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <input
                   type="text"
@@ -1025,10 +1297,10 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           )}
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
-            {products.length === 0 ? (
+            {visibleProducts.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">لا توجد منتجات مضافة بعد.</div>
             ) : (
-              products.map((p) => {
+              visibleProducts.map((p) => {
                 const thumb = productImageMap[p.id] || p.imageUrl || '';
                 return (
                 <div key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1048,6 +1320,11 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-sm text-slate-900 dark:text-white">{p.title}</span>
                       <span className="text-[11px] text-slate-500">{p.category}</span>
+                      {isFullAdmin && p.libraryName && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-[#0B57D0] dark:bg-blue-950/50 dark:text-blue-300">
+                          {p.libraryName}
+                        </span>
+                      )}
                       <span
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
                           p.isAvailable
@@ -1132,11 +1409,29 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           className="max-w-2xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
         >
           <div>
-            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">بيانات ورقم المكتبة (ظاهرة للجميع)</h3>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">بيانات وصورة المكتبة (ظاهرة في دليل المكتبات)</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              سيظهر اسم وصورة ورقم المكتبة ومواعيد العمل لجميع الطلاب والمعلمين والزوار في صفحات المكتبة والطباعة والتذييل.
+              تظهر هذه البيانات في صفحة «الطباعة والمنتجات» وفي الصفحة الخاصة بالمكتبة، كما تُحفظ ملفات الطباعة تحت <span className="font-mono">static data / المكتبات / {libName || activeLibrary.name}</span>.
             </p>
           </div>
+          {isFullAdmin && allLibraries.length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 flex flex-wrap items-center gap-3">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0">
+                اختر المكتبة لتعديل بياناتها:
+              </label>
+              <select
+                value={selectedLibUid}
+                onChange={(e) => setSelectedLibUid(e.target.value)}
+                className="flex-1 min-w-[200px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold"
+              >
+                {allLibraries.map((lib) => (
+                  <option key={lib.uid} value={lib.uid}>
+                    {lib.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4">
             {libLogoDraft ? (
               <img
