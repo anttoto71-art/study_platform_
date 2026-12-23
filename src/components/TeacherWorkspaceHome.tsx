@@ -33,6 +33,7 @@ interface TeacherWorkspaceHomeProps {
   liveSessions?: LiveSession[];
   onNavigateTab?: (tab: TeacherTabTarget) => void;
   showPanelShortcut?: boolean;
+  hideHeader?: boolean;
   loading?: boolean;
 }
 
@@ -46,6 +47,7 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
   liveSessions = [],
   onNavigateTab,
   showPanelShortcut = false,
+  hideHeader = false,
   loading = false,
 }) => {
   const canLive = adminMember?.canLive !== false;
@@ -135,45 +137,47 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
   return (
     <div className="space-y-8">
       {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
-        <div className="space-y-1.5 min-w-0">
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            أهلًا، {displayName || 'المعلم'}
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            {metaParts.join(' · ')}
-          </p>
-        </div>
+      {!hideHeader && (
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
+          <div className="space-y-1.5 min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+              أهلًا، {displayName || 'المعلم'}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              {metaParts.join(' · ')}
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          {onNavigateTab ? (
-            <button
-              type="button"
-              onClick={() => onNavigateTab('exams')}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <FileBarChart className="w-4 h-4" />
-              إدارة امتحاناتي
-            </button>
-          ) : (
-            <Link
-              to="/admin?tab=exams"
-              className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0"
-            >
-              <FileBarChart className="w-4 h-4" />
-              إنشاء أو إدارة امتحان
-            </Link>
-          )}
-          {showPanelShortcut && (
-            <Link
-              to="/admin"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              فتح لوحة المعلم
-            </Link>
-          )}
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {onNavigateTab ? (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('exams')}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileBarChart className="w-4 h-4" />
+                إدارة امتحاناتي
+              </button>
+            ) : (
+              <Link
+                to="/admin?tab=exams"
+                className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileBarChart className="w-4 h-4" />
+                إنشاء أو إدارة امتحان
+              </Link>
+            )}
+            {showPanelShortcut && (
+              <Link
+                to="/admin"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                فتح لوحة المعلم
+              </Link>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 4-Column Flat KPI Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">

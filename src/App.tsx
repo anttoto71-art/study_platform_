@@ -23,6 +23,7 @@ import {ProfilePage} from './pages/ProfilePage';
 import {AdminPage} from './pages/AdminPage';
 import {LiveClassesPage} from './pages/LiveClassesPage';
 import {PrintCenterPage} from './pages/PrintCenterPage';
+import {ServicesPage} from './pages/ServicesPage';
 import {PrivacyPage} from './pages/PrivacyPage';
 import {NotFoundPage} from './pages/NotFoundPage';
 
@@ -66,6 +67,7 @@ const AppShell: React.FC = () => {
             <Route path="/live" element={isLibrarian ? libRedirect : <LiveClassesPage />} />
             <Route path="/print" element={<PrintCenterPage />} />
             <Route path="/print/:libraryUid" element={<PrintCenterPage />} />
+            <Route path="/services" element={<ServicesPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="*" element={isLibrarian ? libRedirect : <NotFoundPage />} />
           </Routes>

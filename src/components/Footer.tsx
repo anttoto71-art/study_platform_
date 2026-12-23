@@ -39,6 +39,9 @@ export const Footer: React.FC = () => {
             <Link to="/print" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
               مركز الطباعة والمنتجات
             </Link>
+            <Link to="/services" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+              خدماتنا
+            </Link>
             {!isLibrarian && (
               <Link to="/exams" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
                 الامتحانات الإلكترونية

@@ -19,7 +19,6 @@ import {
   getExamTypeLabel,
   getGradeName,
   getGradeShort,
-  HERO_IMAGES,
   isSupportedGrade,
   LIBRARY_CATEGORIES,
   type Exam,
@@ -35,7 +34,7 @@ import {formatArabicDate} from '../utils/arabic';
 import {LibraryContactBar} from '../components/LibraryContactBar';
 import {TeachersStrip} from '../components/TeachersStrip';
 import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
-import {RoleShowcase} from '../components/RoleShowcase';
+import {HomeHeroBanner} from '../components/HomeHeroBanner';
 
 export const HomePage: React.FC = () => {
   const {
@@ -313,18 +312,32 @@ export const HomePage: React.FC = () => {
   // 1. TEACHER WORKSPACE HOME
   // ---------------------------------------------------------------------------
   if (authReady && isTeacher) {
+    const tName = adminDisplayName || adminMember?.displayName || user?.displayName || 'المعلم';
+    const tEyebrow = [
+      `مرحبًا، ${tName}`,
+      adminMember?.specialty || 'معلم بالمنصة',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
     return (
       <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-10">
-        <RoleShowcase />
+        <HomeHeroBanner
+          eyebrow={tEyebrow}
+          title="مساحة عملك لإدارة المحتوى والامتحانات"
+          description="ارفع ملازمك وملخصاتك، أنشئ الامتحانات وتابع تصحيح إجابات الطلاب، قدّم حصصك المباشرة، وراجع بلاغات الأسئلة بسهولة."
+          primaryAction={{label: 'إنشاء أو إدارة امتحان', to: '/admin?tab=exams'}}
+          secondaryAction={{label: 'فتح لوحة المعلم', to: '/admin'}}
+        />
         <TeacherWorkspaceHome
-          displayName={adminDisplayName || adminMember?.displayName || user?.displayName || 'المعلم'}
+          displayName={tName}
           adminMember={adminMember}
           exams={teacherExams}
           libraryItems={teacherFiles}
           pendingAttempts={teacherPendingAttempts}
           openQuestionReports={teacherReports}
           liveSessions={teacherLive}
-          showPanelShortcut
+          hideHeader
           loading={teacherLoading}
         />
       </main>
@@ -340,34 +353,13 @@ export const HomePage: React.FC = () => {
 
     return (
       <main className="mx-auto max-w-7xl px-4 sm:px-6 py-7 sm:py-10 space-y-10">
-        <RoleShowcase />
-        {/* Clean Greeting Header */}
-        <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
-          <div className="space-y-1.5 min-w-0">
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-              مرحبًا، {firstName}
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              {gradeLabel}
-              {bookmarksCount > 0 ? ` · ${bookmarksCount} ملف محفوظ` : ''}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <Link
-              to="/exams"
-              className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0"
-            >
-              ابدأ امتحانًا
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <Link
-              to="/library"
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              المكتبة
-            </Link>
-          </div>
-        </section>
+        <HomeHeroBanner
+          eyebrow={`مرحبًا، ${firstName} · ${gradeLabel}${bookmarksCount > 0 ? ` · ${bookmarksCount} ملف محفوظ` : ''}`}
+          title="مكانك للمذاكرة اليومية في كل مادة"
+          description="تصفّح الكتب والملازم حسب صفّك، حل امتحانات إلكترونية بتصحيح فوري وذكي، وتدرّب على أخطائك واحضر الحصص المباشرة وتابع درجاتك."
+          primaryAction={{label: 'ابدأ امتحانًا', to: '/exams'}}
+          secondaryAction={{label: 'تصفح المكتبة', to: '/library'}}
+        />
 
         {/* 4-Column Flat KPI Strip */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
@@ -715,74 +707,25 @@ export const HomePage: React.FC = () => {
   // ---------------------------------------------------------------------------
   return (
     <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-12 space-y-12">
-      <RoleShowcase />
-      {/* 2-Column Editorial Hero Split */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
-          <div className="space-y-3">
-            <p className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400">
-              {user && isAdmin
-                ? `مرحبًا، ${adminDisplayName || user.displayName || 'الإدارة'} · إدارة المنصة`
-                : 'من الصف الرابع الابتدائي حتى الثالث الإعدادي'}
-            </p>
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.2]">
-              كل كتبك وملازمك وامتحاناتك الذكية في مكان واحد
-            </h1>
-            <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
-              ذاكر بانتظام من مكتبة مصنفة حسب الصف الدراسي، وحل امتحانات إلكترونية بمؤقت فعلي وتصحيح فوري للموضوعي وتقييم ذكي للأسئلة المقالية.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {user && isAdmin ? (
-              <>
-                <Link
-                  to="/admin"
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0"
-                >
-                  فتح لوحة الإدارة
-                  <ArrowLeft className="w-4 h-4" />
-                </Link>
-                <Link
-                  to="/library"
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                >
-                  استعراض المكتبة
-                </Link>
-              </>
-            ) : (
-              <>
-                <button
-                  onClick={() => void loginWithGoogle()}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  تسجيل الدخول بحساب Google
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
-                <Link
-                  to="/library"
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                >
-                  استعراض المكتبة
-                </Link>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="lg:col-span-5 relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 min-h-[260px]">
-          <img
-            src={HERO_IMAGES.hero}
-            alt="مكتب مذاكرة منظم لطلاب منصة المذاكرة"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover lg:h-full"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent flex flex-col justify-end p-6 text-white">
-            <p className="text-sm font-semibold">حفظ تلقائي للمسودات · مؤقت سيرفر · علامة مائية للحماية</p>
-            <p className="mt-1 text-xs text-slate-200">جاهز على الموبايل والحاسوب ويدعم التثبيت كتطبيق PWA</p>
-          </div>
-        </div>
-      </section>
+      <HomeHeroBanner
+        eyebrow={
+          user && isAdmin
+            ? `مرحبًا، ${adminDisplayName || user.displayName || 'الإدارة'} · إدارة المنصة`
+            : 'من الصف الرابع الابتدائي حتى الثالث الإعدادي'
+        }
+        title="كل كتبك وملازمك وامتحاناتك الذكية في مكان واحد"
+        description={
+          user && isAdmin
+            ? 'تابع الطلاب، أدر المناهج والملازم والامتحانات الإلكترونية، راقب الحصص المباشرة وطلبات الطباعة، ونظّم صلاحيات الفريق.'
+            : 'ذاكر بانتظام من مكتبة مصنفة حسب الصف الدراسي، وحل امتحانات إلكترونية بمؤقت فعلي وتصحيح فوري للموضوعي وتقييم ذكي للأسئلة المقالية.'
+        }
+        primaryAction={
+          user && isAdmin
+            ? {label: 'فتح لوحة الإدارة', to: '/admin'}
+            : {label: 'تسجيل الدخول بحساب Google', onClick: () => void loginWithGoogle()}
+        }
+        secondaryAction={{label: 'استعراض المكتبة', to: '/library'}}
+      />
 
       {/* Full-width 4-column Summary Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-y border-slate-200 dark:border-slate-800 py-6">

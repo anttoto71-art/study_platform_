@@ -17,6 +17,7 @@ const STUDENT_NAV_LINKS: NavLinkItem[] = [
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص'},
   {to: '/results', label: 'نتائجي'},
+  {to: '/services', label: 'خدماتنا'},
 ];
 
 const TEACHER_NAV_LINKS: NavLinkItem[] = [
@@ -24,6 +25,7 @@ const TEACHER_NAV_LINKS: NavLinkItem[] = [
   {to: '/library', label: 'المكتبة'},
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص'},
+  {to: '/services', label: 'خدماتنا'},
 ];
 
 const ADMIN_NAV_LINKS: NavLinkItem[] = [
@@ -31,6 +33,7 @@ const ADMIN_NAV_LINKS: NavLinkItem[] = [
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص المباشرة'},
   {to: '/print', label: 'الطباعة والمنتجات'},
+  {to: '/services', label: 'خدماتنا'},
 ];
 
 const LIBRARIAN_NAV_LINKS: NavLinkItem[] = [
