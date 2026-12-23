@@ -46,8 +46,10 @@ const AppShell: React.FC = () => {
         showMobileStudentNav ? 'pb-14 lg:pb-0' : ''
       }`}
     >
-      <Header />
-      {!showPendingStaff && !isLibrarian && <TimedExamBanner />}
+      <div className="sticky top-0 z-40 w-full no-print">
+        <Header />
+        {!showPendingStaff && !isLibrarian && <TimedExamBanner />}
+      </div>
       <div className="flex-1 min-w-0">
         {showPendingStaff && staffRequest ? (
           <PendingStaffApprovalScreen request={staffRequest} />
