@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {ArrowLeft, BookMarked, BookOpen, ClipboardCheck, FileText, RotateCcw, Trophy} from 'lucide-react';
+import {ArrowLeft, BookOpen, ClipboardCheck, RotateCcw, Video} from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -16,28 +16,62 @@ import {useApp} from '../contexts/AppContext';
 import {
   EXAM_TYPES,
   getCategoryLabel,
+  getExamTypeLabel,
   getGradeName,
+  getGradeShort,
   HERO_IMAGES,
   isSupportedGrade,
   LIBRARY_CATEGORIES,
+  type Exam,
   type ExamAttempt,
   type LibraryCategory,
+  type LibraryItem,
+  type LiveSession,
+  type QuestionReport,
 } from '../types';
 import {useSEO} from '../utils/seo';
 import {getBookmarks, getRecentFile} from '../utils/storage';
 import {formatArabicDate} from '../utils/arabic';
 import {LibraryContactBar} from '../components/LibraryContactBar';
 import {TeachersStrip} from '../components/TeachersStrip';
+import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
 
 export const HomePage: React.FC = () => {
-  const {user, authReady, profile, selectedGradeId, loginWithGoogle, isAdmin, activeSubjectNames, setSelectedSubject} = useApp();
+  const {
+    user,
+    authReady,
+    profile,
+    selectedGradeId,
+    loginWithGoogle,
+    isAdmin,
+    isTeacher,
+    isStaff,
+    adminMember,
+    adminDisplayName,
+    activeSubjectNames,
+    setSelectedSubject,
+  } = useApp();
+
+  // Shared student/catalog state
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [mistakesCount, setMistakesCount] = useState(0);
   const [classCount, setClassCount] = useState(0);
   const [libraryTotal, setLibraryTotal] = useState(0);
   const [examsTotal, setExamsTotal] = useState(0);
+  const [publishedGradeExams, setPublishedGradeExams] = useState<Exam[]>([]);
+  const [upcomingLive, setUpcomingLive] = useState<LiveSession[]>([]);
 
-  const studentGradeId = !isAdmin && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
+  // Teacher workspace state
+  const [teacherExams, setTeacherExams] = useState<Exam[]>([]);
+  const [teacherFiles, setTeacherFiles] = useState<LibraryItem[]>([]);
+  const [teacherPendingAttempts, setTeacherPendingAttempts] = useState<ExamAttempt[]>([]);
+  const [teacherReports, setTeacherReports] = useState<QuestionReport[]>([]);
+  const [teacherLive, setTeacherLive] = useState<LiveSession[]>([]);
+  const [teacherLoading, setTeacherLoading] = useState(true);
+
+  const isStudentView = Boolean(user && !isStaff);
+  const studentGradeId =
+    isStudentView && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
 
   const recentFile = useMemo(() => {
     const recent = getRecentFile();
@@ -66,9 +100,11 @@ export const HomePage: React.FC = () => {
     },
   });
 
-  // Live catalog counts scoped to student's grade when logged in as a student
+  const userUid = user?.uid ?? null;
+
+  // Live catalog counts (used by student & guest/admin views)
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || isTeacher) return;
     const libQuery =
       studentGradeId !== null
         ? query(collection(db, 'libraryItems'), where('gradeId', '==', studentGradeId), limit(200))
@@ -83,11 +119,13 @@ export const HomePage: React.FC = () => {
     const unsubExam = onSnapshot(
       examQuery,
       (snap) => {
-        if (studentGradeId !== null) {
-          setExamsTotal(snap.docs.filter((d) => Number(d.data().gradeId) === studentGradeId).length);
-        } else {
-          setExamsTotal(snap.size);
-        }
+        const list = snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)}));
+        const filtered =
+          studentGradeId !== null
+            ? list.filter((ex) => Number(ex.gradeId) === studentGradeId)
+            : list;
+        setExamsTotal(filtered.length);
+        setPublishedGradeExams(filtered.slice(0, 4));
       },
       () => {},
     );
@@ -95,17 +133,16 @@ export const HomePage: React.FC = () => {
       unsubLib();
       unsubExam();
     };
-  }, [authReady, studentGradeId]);
+  }, [authReady, isTeacher, studentGradeId]);
 
-  // Live authenticated student progress (skip for admins — admins are never students)
-  const userUid = user?.uid ?? null;
+  // Live student progress & upcoming live classes
   const studentLbGrade = profile?.gradeId ?? selectedGradeId;
-
   useEffect(() => {
-    if (!authReady || !userUid || isAdmin) {
+    if (!authReady || !userUid || isStaff) {
       setAttempts([]);
       setMistakesCount(0);
       setClassCount(0);
+      setUpcomingLive([]);
       return;
     }
 
@@ -135,6 +172,23 @@ export const HomePage: React.FC = () => {
       () => {},
     );
 
+    const unsubLive = onSnapshot(
+      query(collection(db, 'liveSessions'), limit(40)),
+      (snap) => {
+        const active = snap.docs
+          .map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}))
+          .filter((s) => {
+            if (s.status !== 'live' && s.status !== 'scheduled') return false;
+            if (s.approvalStatus === 'pending' || s.approvalStatus === 'rejected') return false;
+            if (studentGradeId !== null && s.gradeId && s.gradeId !== studentGradeId) return false;
+            return true;
+          })
+          .sort((a, b) => (a.status === 'live' ? -1 : b.status === 'live' ? 1 : 0));
+        setUpcomingLive(active.slice(0, 2));
+      },
+      () => {},
+    );
+
     let active = true;
     void getCountFromServer(
       query(collection(db, 'leaderboardEntries'), where('gradeId', '==', studentLbGrade)),
@@ -148,8 +202,79 @@ export const HomePage: React.FC = () => {
       active = false;
       unsubAtt();
       unsubMis();
+      unsubLive();
     };
-  }, [authReady, userUid, isAdmin, studentLbGrade]);
+  }, [authReady, userUid, isStaff, studentLbGrade, studentGradeId]);
+
+  // Live Teacher workspace subscriptions
+  useEffect(() => {
+    if (!authReady || !userUid || !isTeacher) {
+      setTeacherLoading(false);
+      return;
+    }
+    setTeacherLoading(true);
+    let done = 0;
+    const markReady = () => {
+      done += 1;
+      if (done >= 2) setTeacherLoading(false);
+    };
+
+    const unsubExams = onSnapshot(
+      query(collection(db, 'exams'), where('createdBy', '==', userUid), limit(100)),
+      (snap) => {
+        setTeacherExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
+        markReady();
+      },
+      () => markReady(),
+    );
+
+    const unsubFiles = onSnapshot(
+      query(collection(db, 'libraryItems'), where('createdBy', '==', userUid), limit(100)),
+      (snap) => {
+        setTeacherFiles(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
+        markReady();
+      },
+      () => markReady(),
+    );
+
+    const unsubAttempts = onSnapshot(
+      query(collection(db, 'attempts'), where('examCreatedBy', '==', userUid), limit(120)),
+      (snap) => {
+        const pending = snap.docs
+          .map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)}))
+          .filter((a) => a.hasPendingEssay || a.gradingStatus === 'pending' || a.gradingStatus === 'grading_ai');
+        setTeacherPendingAttempts(pending);
+      },
+      () => {},
+    );
+
+    const unsubReports = onSnapshot(
+      query(collection(db, 'questionReports'), where('examCreatedBy', '==', userUid), limit(100)),
+      (snap) => {
+        const open = snap.docs
+          .map((d) => ({id: d.id, ...(d.data() as Omit<QuestionReport, 'id'>)}))
+          .filter((r) => r.status === 'open');
+        setTeacherReports(open);
+      },
+      () => {},
+    );
+
+    const unsubLive = onSnapshot(
+      query(collection(db, 'liveSessions'), where('createdBy', '==', userUid), limit(40)),
+      (snap) => {
+        setTeacherLive(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
+      },
+      () => {},
+    );
+
+    return () => {
+      unsubExams();
+      unsubFiles();
+      unsubAttempts();
+      unsubReports();
+      unsubLive();
+    };
+  }, [authReady, userUid, isTeacher]);
 
   const avgScore = useMemo(() => {
     if (attempts.length === 0) return 0;
@@ -183,315 +308,142 @@ export const HomePage: React.FC = () => {
       }));
   }, [attempts]);
 
-  return (
-    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-12 space-y-12">
-      {/* 2-Column Editorial Hero Split */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
-          <div className="space-y-3">
-            <p className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400">
-              {user && isAdmin
-                ? `مرحبًا، ${user.displayName || 'الإدارة'} · إدارة المنصة (كل الصفوف من 4 ابتدائي حتى 3 إعدادي)`
-                : user && profile
-                  ? `مرحبًا، ${profile.displayName} · ${getGradeName(profile.gradeId)}`
-                  : 'من الصف الرابع الابتدائي حتى الثالث الإعدادي'}
-            </p>
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.2]">
-              كل كتبك وملازمك وامتحاناتك الذكية في مكان واحد
+  // ---------------------------------------------------------------------------
+  // 1. TEACHER WORKSPACE HOME
+  // ---------------------------------------------------------------------------
+  if (authReady && isTeacher) {
+    return (
+      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-10">
+        <TeacherWorkspaceHome
+          displayName={adminDisplayName || adminMember?.displayName || user?.displayName || 'المعلم'}
+          adminMember={adminMember}
+          exams={teacherExams}
+          libraryItems={teacherFiles}
+          pendingAttempts={teacherPendingAttempts}
+          openQuestionReports={teacherReports}
+          liveSessions={teacherLive}
+          showPanelShortcut
+          loading={teacherLoading}
+        />
+      </main>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. LOGGED-IN STUDENT STUDY DESK
+  // ---------------------------------------------------------------------------
+  if (authReady && isStudentView) {
+    const firstName = (profile?.displayName || user?.displayName || 'طالبنا').trim();
+    const gradeLabel = profile ? getGradeName(profile.gradeId) : 'حدد صفك الدراسي من الملف الشخصي';
+
+    return (
+      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-7 sm:py-10 space-y-10">
+        {/* Clean Greeting Header */}
+        <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
+          <div className="space-y-1.5 min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+              مرحبًا، {firstName}
             </h1>
-            <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
-              ذاكر بانتظام من مكتبة مصنفة حسب الصف الدراسي، وحل امتحانات إلكترونية بمؤقت فعلي وتصحيح فوري للموضوعي وتقييم ذكي للأسئلة المقالية.
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {gradeLabel}
+              {bookmarksCount > 0 ? ` · ${bookmarksCount} ملف محفوظ` : ''}
             </p>
           </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {user ? (
-              <>
-                <Link
-                  to="/exams"
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors"
-                >
-                  ابدأ امتحانًا الآن
-                  <ArrowLeft className="w-4 h-4" />
-                </Link>
-                <Link
-                  to="/library"
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                >
-                  تصفح المكتبة
-                </Link>
-              </>
-            ) : (
-              <>
-                <button
-                  onClick={() => void loginWithGoogle()}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer"
-                >
-                  تسجيل الدخول بحساب Google
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
-                <Link
-                  to="/library"
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                >
-                  استعراض المكتبة
-                </Link>
-              </>
-            )}
-            {isAdmin && (
-              <Link
-                to="/admin"
-                className="text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 px-2 py-2"
-              >
-                فتح لوحة الإدارة
-              </Link>
-            )}
-          </div>
-        </div>
-
-        <div className="lg:col-span-5 relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 min-h-[260px]">
-          <img
-            src={HERO_IMAGES.hero}
-            alt="مكتب مذاكرة منظم لطلاب منصة المذاكرة"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover lg:h-full"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-slate-950/15 to-transparent flex flex-col justify-end p-6 text-white">
-            <p className="text-sm font-semibold">حفظ تلقائي للمسودات · مؤقت سيرفر · علامة مائية للحماية</p>
-            <p className="mt-1 text-xs text-slate-200">جاهز على الموبايل والحاسوب ويدعم التثبيت كتطبيق PWA</p>
-          </div>
-        </div>
-      </section>
-
-      {/* Full-width 4-column Summary Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 border-y border-slate-200 dark:border-slate-800 py-6">
-        <div className="space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">ملفات المكتبة المتاحة</div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">{libraryTotal}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {studentGradeId !== null ? `مخصص لـ ${getGradeName(studentGradeId)}` : '4 أقسام · 6 صفوف دراسية'}
-          </div>
-        </div>
-        <div className="space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">الامتحانات المنشورة</div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">{examsTotal}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {studentGradeId !== null ? `امتحانات ${getGradeName(studentGradeId)}` : 'موضوعي + مقالي ذكي'}
-          </div>
-        </div>
-        <div className="space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {isAdmin ? 'نطاق الصلاحية' : 'متوسط درجاتك'}
-          </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-            {isAdmin ? 'كل الصفوف' : user && attempts.length > 0 ? `${avgScore}%` : '—'}
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {isAdmin
-              ? 'رفع وإدارة كل الأقسام'
-              : user
-                ? `${attempts.length} محاولة مكتملة`
-                : 'سجّل الدخول لمتابعة مستواك'}
-          </div>
-        </div>
-        <div className="space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {isAdmin ? 'الصفوف المدعومة' : 'مجتمع صفّك الدراسي'}
-          </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-            {user && !isAdmin ? classCount : '6'}
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {user && !isAdmin ? `${getGradeName(profile?.gradeId ?? selectedGradeId)}` : 'من 4 ابتدائي حتى 3 إعدادي'}
-          </div>
-        </div>
-      </section>
-
-      {/* Contextual Action Banners: Resume Last File & Mistake Trainer */}
-      {(recentFile || mistakesCount > 0) && (
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {recentFile && (
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
             <Link
-              to={`/library/${recentFile.category}`}
-              className="group flex items-start justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 hover:border-[#0B57D0] transition-colors"
+              to="/exams"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0"
             >
-              <div className="space-y-1.5 min-w-0">
-                <div className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400">كمّل من آخر ملف</div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">{recentFile.title}</h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {getCategoryLabel(recentFile.category as LibraryCategory)} · {getGradeName(recentFile.gradeId)}
-                </p>
-              </div>
-              <BookOpen className="w-5 h-5 text-slate-400 group-hover:text-[#0B57D0] shrink-0 mt-1" />
+              ابدأ امتحانًا
+              <ArrowLeft className="w-4 h-4" />
             </Link>
-          )}
-          {mistakesCount > 0 && (
             <Link
-              to="/practice"
-              className="group flex items-start justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 hover:border-amber-600 transition-colors"
+              to="/library"
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">تدريب ذكي مخصص</div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white tabular-nums">
-                  تدرّب على أخطائك ({mistakesCount} سؤال)
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  تدريب سريع بدون التأثير على درجاتك الرسمية أو لوحة الشرف
-                </p>
-              </div>
-              <RotateCcw className="w-5 h-5 text-amber-600 shrink-0 mt-1" />
+              المكتبة
             </Link>
-          )}
+          </div>
         </section>
-      )}
 
-      {/* Dynamic Subjects Grid */}
-      {activeSubjectNames.length > 0 && (
-        <section className="space-y-5">
-          <div className="flex items-end justify-between gap-4">
-            <div>
-              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">المواد الدراسية</h2>
-              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                اختر مادتك لتظهر لك فقط كتبها وملازمها وامتحاناتها بشكل منفصل ومنظّم
-              </p>
+        {/* 4-Column Flat KPI Strip */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">متوسط درجاتك</div>
+            <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {attempts.length > 0 ? `${avgScore}%` : '—'}
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedSubject('all')}
-              className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              عرض كل المواد
-            </button>
+            <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {attempts.length > 0 ? `من ${attempts.length} محاولة` : 'لم تبدأ بعد'}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {activeSubjectNames.map((sub) => (
-              <div
-                key={sub}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between gap-5 hover:border-[#0B57D0] transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-[#0B57D0] dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <BookMarked className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-lg font-bold text-slate-900 dark:text-white truncate">{sub}</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">كتب وملازم وملخصات وامتحانات {sub}</p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  <Link
-                    to={`/library?subject=${encodeURIComponent(sub)}`}
-                    onClick={() => setSelectedSubject(sub)}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    المكتبة
-                  </Link>
-                  <Link
-                    to={`/exams?subject=${encodeURIComponent(sub)}`}
-                    onClick={() => setSelectedSubject(sub)}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                  >
-                    <ClipboardCheck className="w-3.5 h-3.5" />
-                    الامتحانات
-                  </Link>
-                </div>
-              </div>
-            ))}
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">أخطاء للمراجعة</div>
+            <div
+              className={`text-3xl font-bold font-mono tabular-nums ${
+                mistakesCount > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              {mistakesCount}
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              {mistakesCount > 0 ? (
+                <Link to="/practice" className="text-[#0B57D0] dark:text-blue-400 hover:underline font-medium">
+                  ابدأ التدريب
+                </Link>
+              ) : (
+                'ممتاز، لا أخطاء معلّقة'
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">ملفات صفّك</div>
+            <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {libraryTotal}
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {examsTotal} امتحان منشور
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">زملاء صفّك</div>
+            <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {classCount}
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              <Link to="/leaderboard" className="text-[#0B57D0] dark:text-blue-400 hover:underline font-medium">
+                لوحة الشرف
+              </Link>
+            </div>
           </div>
         </section>
-      )}
 
-      {/* Library 4-Section Grid */}
-      <section className="space-y-5">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="text-2xl font-bold text-slate-900 dark:text-white">المكتبة الدراسية</h2>
-            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              ملفات مرتّبة ترتيبًا طبيعيًا مع بحث فوري وعلامة «شُوهد» لكل ملف {bookmarksCount > 0 ? `· ${bookmarksCount} محفوظ محليًا` : ''}
-            </p>
-          </div>
-          <Link to="/library" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
-            عرض الكل
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {LIBRARY_CATEGORIES.map((cat) => (
-            <Link
-              key={cat.id}
-              to={`/library/${cat.id}`}
-              className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between gap-4 hover:border-[#0B57D0] transition-colors"
-            >
-              <div className="space-y-2">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 transition-colors">
-                  {cat.label}
-                </h3>
-                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{cat.description}</p>
-              </div>
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400 group-hover:text-[#0B57D0]">
-                <span>فتح القسم</span>
-                <FileText className="w-4 h-4" />
-              </div>
-            </Link>
-          ))}
-        </div>
-      </section>
-
-      {/* Exams 4-Type Grid */}
-      <section className="space-y-5">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="text-2xl font-bold text-slate-900 dark:text-white">الامتحانات الإلكترونية</h2>
-            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              صح/خطأ، اختيار من متعدد، ترتيب، ومقالي مع دعم الإدخال الصوتي على الموبايل
-            </p>
-          </div>
-          <Link to="/exams" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
-            كل الامتحانات
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          {EXAM_TYPES.map((type, idx) => (
-            <Link
-              key={type.id}
-              to={`/exams?type=${type.id}`}
-              className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-3 hover:border-[#0B57D0] transition-colors"
-            >
-              <div className="text-xs font-mono tabular-nums text-slate-400">0{idx + 1}</div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400">
-                {type.label}
-              </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{type.description}</p>
-            </Link>
-          ))}
-        </div>
-      </section>
-
-      {/* Public Teachers Specializations & Library Contact / Print Center */}
-      <TeachersStrip />
-      <LibraryContactBar showPrintCta />
-
-      {/* Student Performance Chart & Quick Links (students only) */}
-      {user && !isAdmin && (
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+        {/* Primary 2-Column Study Desk: Progress Chart + Continue / Next Actions */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          {/* Chart */}
+          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
               <div>
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">تطور الدرجات</h2>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">تطور درجاتك</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  {weakestSubject ? `أضعف نقطة للمراجعة: ${weakestSubject.name} (${weakestSubject.avg}%)` : 'أداءك في آخر الامتحانات'}
+                  {weakestSubject
+                    ? `نقطة للمراجعة: ${weakestSubject.name} (${weakestSubject.avg}%)`
+                    : 'نتائجك في آخر الامتحانات المكتملة'}
                 </p>
               </div>
-              <Link to="/results" className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline">
+              <Link
+                to="/results"
+                className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
+              >
                 كل النتائج
               </Link>
             </div>
 
             {chartData.length > 0 ? (
-              <div className="h-60 w-full" dir="ltr">
+              <div className="h-60 w-full mt-auto" dir="ltr">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={chartData} margin={{top: 10, right: 16, left: -12, bottom: 0}}>
                     <defs>
@@ -519,56 +471,444 @@ export const HomePage: React.FC = () => {
                 </ResponsiveContainer>
               </div>
             ) : (
-              <div className="h-52 flex flex-col items-center justify-center text-center gap-3 text-slate-500 dark:text-slate-400">
-                <ClipboardCheck className="w-8 h-8 opacity-60" />
-                <p className="text-sm">لم تقم بحل أي امتحان بعد. ابدأ الآن لمتابعة منحنى تطورك.</p>
-                <Link to="/exams" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline">
-                  استعرض الامتحانات المتاحة
+              <div className="flex-1 min-h-[210px] flex flex-col items-center justify-center text-center gap-2.5 text-slate-500 dark:text-slate-400">
+                <ClipboardCheck className="w-7 h-7 opacity-60" />
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                  لم تحل أي امتحان بعد
+                </p>
+                <p className="text-xs max-w-xs">
+                  ابدأ بأول امتحان من صفّك ليظهر هنا منحنى مستواك وأهم المواد التي تحتاج مراجعة.
+                </p>
+                <Link
+                  to="/exams"
+                  className="mt-1 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                >
+                  استعرض امتحانات صفّك
                 </Link>
               </div>
             )}
           </div>
 
-          <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between gap-6">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">آخر المحاولات</h2>
-                <Trophy className="w-4 h-4 text-slate-400" />
-              </div>
-              {attempts.slice(0, 4).length > 0 ? (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {attempts.slice(0, 4).map((a) => (
-                    <Link
-                      key={a.id}
-                      to={`/results/${a.id}`}
-                      className="flex items-center justify-between gap-3 py-3 hover:text-[#0B57D0] transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">{a.examTitle}</div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                          {a.subject} · {formatArabicDate(a.submittedAt)}
-                        </div>
-                      </div>
-                      <span className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white shrink-0">
-                        {Math.round(a.percentage)}%
-                      </span>
-                    </Link>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-slate-500 dark:text-slate-400">ستظهر هنا أحدث نتائجك وتفاصيل التصحيح.</p>
+          {/* Action Deck: Continue, Mistakes, Live, Latest Exams */}
+          <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col gap-5">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
+              تابع مذاكرتك
+            </h2>
+
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
+              {recentFile && (
+                <Link
+                  to={`/library/${recentFile.category}`}
+                  className="group flex items-center justify-between gap-3 py-3 first:pt-0 hover:text-[#0B57D0] transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[#0B57D0] dark:text-blue-400">آخر ملف فتحته</div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                      {recentFile.title}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      {getCategoryLabel(recentFile.category as LibraryCategory)}
+                    </div>
+                  </div>
+                  <BookOpen className="w-4.5 h-4.5 text-slate-400 group-hover:text-[#0B57D0] shrink-0" />
+                </Link>
               )}
+
+              {mistakesCount > 0 && (
+                <Link
+                  to="/practice"
+                  className="group flex items-center justify-between gap-3 py-3 first:pt-0 hover:text-amber-700 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-amber-700 dark:text-amber-400">تدريب سريع</div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      راجع {mistakesCount} سؤال أخطأت فيه
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">بدون التأثير على درجاتك الرسمية</div>
+                  </div>
+                  <RotateCcw className="w-4.5 h-4.5 text-amber-600 shrink-0" />
+                </Link>
+              )}
+
+              {upcomingLive.map((session) => (
+                <Link
+                  key={session.id}
+                  to="/live"
+                  className="group flex items-center justify-between gap-3 py-3 first:pt-0 hover:text-[#0B57D0] transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      {session.status === 'live' ? 'حصة مباشرة الآن' : 'حصة قادمة'}
+                    </div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                      {session.title}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      {session.subject} · {session.teacherName}
+                    </div>
+                  </div>
+                  <Video className="w-4.5 h-4.5 text-slate-400 group-hover:text-[#0B57D0] shrink-0" />
+                </Link>
+              ))}
+
+              {publishedGradeExams.slice(0, recentFile || mistakesCount > 0 ? 2 : 4).map((ex) => (
+                <Link
+                  key={ex.id}
+                  to={`/exams/${ex.id}`}
+                  className="group flex items-center justify-between gap-3 py-3 first:pt-0 hover:text-[#0B57D0] transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {ex.title}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {ex.subject} · {getExamTypeLabel(ex.examType)}
+                    </div>
+                  </div>
+                  <span className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 whitespace-nowrap shrink-0">
+                    ابدأ
+                  </span>
+                </Link>
+              ))}
+
+              {!recentFile &&
+                mistakesCount === 0 &&
+                upcomingLive.length === 0 &&
+                publishedGradeExams.length === 0 && (
+                  <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
+                    تصفح المكتبة أو الامتحانات للبدء في مذاكرتك اليوم.
+                  </p>
+                )}
+            </div>
+          </div>
+        </section>
+
+        {/* Subjects Hub — Clean Hairline Grid */}
+        {activeSubjectNames.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-end justify-between gap-4">
+              <h2 className="text-xl font-bold text-slate-900 dark:text-white">المواد الدراسية</h2>
+              <button
+                type="button"
+                onClick={() => setSelectedSubject('all')}
+                className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                عرض كل المواد
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {activeSubjectNames.map((sub) => (
+                <div
+                  key={sub}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-4 flex items-center justify-between gap-4 hover:border-[#0B57D0] transition-colors"
+                >
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">{sub}</h3>
+                    <div className="mt-1 flex items-center gap-3 text-xs font-semibold">
+                      <Link
+                        to={`/library?subject=${encodeURIComponent(sub)}`}
+                        onClick={() => setSelectedSubject(sub)}
+                        className="text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
+                      >
+                        المكتبة
+                      </Link>
+                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                      <Link
+                        to={`/exams?subject=${encodeURIComponent(sub)}`}
+                        onClick={() => setSelectedSubject(sub)}
+                        className="text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 hover:underline whitespace-nowrap"
+                      >
+                        الامتحانات
+                      </Link>
+                    </div>
+                  </div>
+                  <ArrowLeft className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Recent Attempts & Quick Sections */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">آخر محاولاتك</h2>
+              <Link to="/results" className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline">
+                كل النتائج
+              </Link>
+            </div>
+            {attempts.slice(0, 5).length > 0 ? (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {attempts.slice(0, 5).map((a) => (
+                  <Link
+                    key={a.id}
+                    to={`/results/${a.id}`}
+                    className="flex items-center justify-between gap-3 py-3 hover:text-[#0B57D0] transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {a.examTitle}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {a.subject} · {formatArabicDate(a.submittedAt)}
+                      </div>
+                    </div>
+                    <span className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white shrink-0">
+                      {Math.round(a.percentage)}%
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500 dark:text-slate-400 py-4">
+                ستظهر هنا أحدث نتائجك وتفاصيل التصحيح بمجرد إتمام أول امتحان.
+              </p>
+            )}
+          </div>
+
+          <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+            <div className="space-y-2.5">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">أقسام المكتبة</h2>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                {LIBRARY_CATEGORIES.map((cat) => (
+                  <Link
+                    key={cat.id}
+                    to={`/library/${cat.id}`}
+                    className="py-1.5 text-slate-700 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 font-medium border-b border-slate-100 dark:border-slate-800"
+                  >
+                    {cat.label}
+                  </Link>
+                ))}
+              </div>
             </div>
 
-            <Link
-              to="/leaderboard"
-              className="w-full text-center rounded-lg border border-slate-200 dark:border-slate-700 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-            >
-              عرض ترتيب صفك في لوحة الشرف
+            <div className="space-y-2.5">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">أنواع الامتحانات</h2>
+              <div className="grid grid-cols-1 gap-y-1.5 text-sm">
+                {EXAM_TYPES.map((type) => (
+                  <Link
+                    key={type.id}
+                    to={`/exams?type=${type.id}`}
+                    className="flex items-center justify-between py-1.5 text-slate-700 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 font-medium border-b border-slate-100 dark:border-slate-800 last:border-b-0"
+                  >
+                    <span>{type.label}</span>
+                    <ArrowLeft className="w-3.5 h-3.5 text-slate-400" />
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <TeachersStrip filterGradeId={studentGradeId} />
+        <LibraryContactBar showPrintCta compact />
+      </main>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. GUEST & ADMIN EDITORIAL LANDING VIEW
+  // ---------------------------------------------------------------------------
+  return (
+    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-12 space-y-12">
+      {/* 2-Column Editorial Hero Split */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+        <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
+          <div className="space-y-3">
+            <p className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400">
+              {user && isAdmin
+                ? `مرحبًا، ${adminDisplayName || user.displayName || 'الإدارة'} · إدارة المنصة`
+                : 'من الصف الرابع الابتدائي حتى الثالث الإعدادي'}
+            </p>
+            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.2]">
+              كل كتبك وملازمك وامتحاناتك الذكية في مكان واحد
+            </h1>
+            <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+              ذاكر بانتظام من مكتبة مصنفة حسب الصف الدراسي، وحل امتحانات إلكترونية بمؤقت فعلي وتصحيح فوري للموضوعي وتقييم ذكي للأسئلة المقالية.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {user && isAdmin ? (
+              <>
+                <Link
+                  to="/admin"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0"
+                >
+                  فتح لوحة الإدارة
+                  <ArrowLeft className="w-4 h-4" />
+                </Link>
+                <Link
+                  to="/library"
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                >
+                  استعراض المكتبة
+                </Link>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={() => void loginWithGoogle()}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  تسجيل الدخول بحساب Google
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+                <Link
+                  to="/library"
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                >
+                  استعراض المكتبة
+                </Link>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 min-h-[260px]">
+          <img
+            src={HERO_IMAGES.hero}
+            alt="مكتب مذاكرة منظم لطلاب منصة المذاكرة"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover lg:h-full"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent flex flex-col justify-end p-6 text-white">
+            <p className="text-sm font-semibold">حفظ تلقائي للمسودات · مؤقت سيرفر · علامة مائية للحماية</p>
+            <p className="mt-1 text-xs text-slate-200">جاهز على الموبايل والحاسوب ويدعم التثبيت كتطبيق PWA</p>
+          </div>
+        </div>
+      </section>
+
+      {/* Full-width 4-column Summary Strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-y border-slate-200 dark:border-slate-800 py-6">
+        <div className="space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">ملفات المكتبة المتاحة</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">{libraryTotal}</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">4 أقسام · 6 صفوف دراسية</div>
+        </div>
+        <div className="space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">الامتحانات المنشورة</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">{examsTotal}</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">موضوعي + مقالي ذكي</div>
+        </div>
+        <div className="space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">المواد الدراسية</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {activeSubjectNames.length}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">كتب وملازم وامتحانات منفصلة</div>
+        </div>
+        <div className="space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">الصفوف المدعومة</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">6</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {getGradeShort(4)} حتى {getGradeShort(9)}
+          </div>
+        </div>
+      </section>
+
+      {/* Subjects Grid */}
+      {activeSubjectNames.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">المواد الدراسية</h2>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                اختر المادة للوصول المباشر لكتبها وملازمها وامتحاناتها
+              </p>
+            </div>
+            <Link to="/library" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
+              عرض الكل
             </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {activeSubjectNames.map((sub) => (
+              <div
+                key={sub}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-4 flex items-center justify-between gap-4 hover:border-[#0B57D0] transition-colors"
+              >
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">{sub}</h3>
+                  <div className="mt-1 flex items-center gap-3 text-xs font-semibold">
+                    <Link
+                      to={`/library?subject=${encodeURIComponent(sub)}`}
+                      onClick={() => setSelectedSubject(sub)}
+                      className="text-[#0B57D0] dark:text-blue-400 hover:underline"
+                    >
+                      المكتبة
+                    </Link>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <Link
+                      to={`/exams?subject=${encodeURIComponent(sub)}`}
+                      onClick={() => setSelectedSubject(sub)}
+                      className="text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:underline"
+                    >
+                      الامتحانات
+                    </Link>
+                  </div>
+                </div>
+                <ArrowLeft className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0" />
+              </div>
+            ))}
           </div>
         </section>
       )}
+
+      {/* Library 4-Section Grid */}
+      <section className="space-y-4">
+        <div className="flex items-end justify-between gap-4">
+          <h2 className="text-2xl font-bold text-slate-900 dark:text-white">المكتبة الدراسية</h2>
+          <Link to="/library" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
+            عرض الكل
+          </Link>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+          {LIBRARY_CATEGORIES.map((cat) => (
+            <Link
+              key={cat.id}
+              to={`/library/${cat.id}`}
+              className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between gap-3 hover:border-[#0B57D0] transition-colors"
+            >
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 transition-colors">
+                  {cat.label}
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{cat.description}</p>
+              </div>
+              <span className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400">فتح القسم</span>
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      {/* Exams 5-Type Grid */}
+      <section className="space-y-4">
+        <div className="flex items-end justify-between gap-4">
+          <h2 className="text-2xl font-bold text-slate-900 dark:text-white">الامتحانات الإلكترونية</h2>
+          <Link to="/exams" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
+            كل الامتحانات
+          </Link>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          {EXAM_TYPES.map((type, idx) => (
+            <Link
+              key={type.id}
+              to={`/exams?type=${type.id}`}
+              className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-2 hover:border-[#0B57D0] transition-colors"
+            >
+              <div className="text-xs font-mono tabular-nums text-slate-400">0{idx + 1}</div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400">
+                {type.label}
+              </h3>
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{type.description}</p>
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      <TeachersStrip />
+      <LibraryContactBar showPrintCta />
     </main>
   );
 };

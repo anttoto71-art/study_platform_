@@ -34,6 +34,7 @@ export const LibraryPage: React.FC = () => {
     authReady,
     profile,
     isAdmin,
+    isStaff,
     selectedGradeId,
     setSelectedGradeId,
     activeSubjectNames,
@@ -65,7 +66,7 @@ export const LibraryPage: React.FC = () => {
     navigate(`${catPath}${qs}`);
   };
 
-  const studentGradeId = !isAdmin && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
+  const studentGradeId = !isStaff && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
 
   const activeCategory: LibraryCategory | 'all' = LIBRARY_CATEGORIES.some((c) => c.id === category)
     ? (category as LibraryCategory)

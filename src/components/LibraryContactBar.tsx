@@ -19,9 +19,9 @@ export const LibraryContactBar: React.FC<Props> = ({showPrintCta = false, compac
 
   return (
     <div
-      className={`rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-gradient-to-l from-blue-50/90 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 ${
+      className={`rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 ${
         compact ? 'p-4' : 'p-5 sm:p-6'
-      } shadow-xs`}
+      }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1.5 min-w-0">
@@ -30,10 +30,10 @@ export const LibraryContactBar: React.FC<Props> = ({showPrintCta = false, compac
               <img
                 src={libraryLogoUrl}
                 alt={libraryInfo.libraryName || 'صورة المكتبة'}
-                className="h-12 w-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                className="h-11 w-11 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
               />
             ) : (
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#0B57D0]/10 text-[#0B57D0] dark:bg-blue-500/15 dark:text-blue-400 shrink-0">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[#0B57D0] dark:text-blue-400 shrink-0">
                 <Printer className="h-4 w-4" />
               </span>
             )}
@@ -41,8 +41,8 @@ export const LibraryContactBar: React.FC<Props> = ({showPrintCta = false, compac
               {libraryInfo.libraryName || 'مكتبة منصة المذاكرة'}
             </h2>
             {!libraryInfo.printEnabled && (
-              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/60 px-2 py-0.5 rounded-md">
-                استقبال طلبات الطباعة متوقف مؤقتًا
+              <span className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                · استقبال طلبات الطباعة متوقف مؤقتًا
               </span>
             )}
           </div>

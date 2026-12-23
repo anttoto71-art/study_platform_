@@ -25,6 +25,7 @@ export const ExamsPage: React.FC = () => {
     user,
     authReady,
     isAdmin,
+    isStaff,
     loginWithGoogle,
     activeSubjectNames,
     selectedSubject,
@@ -56,7 +57,7 @@ export const ExamsPage: React.FC = () => {
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'ar'));
   }, [publicStaff, exams]);
 
-  const studentGradeId = !isAdmin && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
+  const studentGradeId = !isStaff && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
   const userUid = user?.uid ?? null;
 
   const typeParam = searchParams.get('type');
@@ -113,7 +114,7 @@ export const ExamsPage: React.FC = () => {
   }, [authReady, studentGradeId]);
 
   useEffect(() => {
-    if (!authReady || !userUid || isAdmin) {
+    if (!authReady || !userUid || isStaff) {
       setEnteredIds(new Set());
       return;
     }
@@ -153,7 +154,7 @@ export const ExamsPage: React.FC = () => {
       unsubOpens();
       unsubAttempts();
     };
-  }, [authReady, userUid, isAdmin]);
+  }, [authReady, userUid, isStaff]);
 
   const hasTimedExams = useMemo(() => exams.some((ex) => ex.examType === 'timed'), [exams]);
   useEffect(() => {

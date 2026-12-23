@@ -13,21 +13,17 @@ interface NavLinkItem {
 
 const STUDENT_NAV_LINKS: NavLinkItem[] = [
   {to: '/', label: 'الرئيسية'},
-  {to: '/library', label: 'المناهج والملازم'},
+  {to: '/library', label: 'المكتبة'},
   {to: '/exams', label: 'الامتحانات'},
-  {to: '/practice', label: 'تدريب الأخطاء'},
   {to: '/live', label: 'الحصص'},
   {to: '/results', label: 'نتائجي'},
-  {to: '/leaderboard', label: 'لوحة الشرف'},
-  {to: '/print', label: 'الطباعة'},
 ];
 
 const TEACHER_NAV_LINKS: NavLinkItem[] = [
   {to: '/', label: 'الرئيسية'},
-  {to: '/library', label: 'المناهج والملازم'},
+  {to: '/library', label: 'المكتبة'},
   {to: '/exams', label: 'الامتحانات'},
-  {to: '/live', label: 'الحصص المباشرة'},
-  {to: '/print', label: 'طلب طباعة'},
+  {to: '/live', label: 'الحصص'},
 ];
 
 const ADMIN_NAV_LINKS: NavLinkItem[] = [
@@ -146,7 +142,7 @@ export const Header: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
-      <div className="mx-auto max-w-7xl px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6 min-w-0">
+      <div className="mx-auto max-w-7xl px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8 min-w-0">
         {/* Zone 1: Single-line brand wordmark */}
         <Link
           to="/"
@@ -156,7 +152,7 @@ export const Header: React.FC = () => {
         </Link>
 
         {/* Zone 2: Role-tailored single-line navigation links */}
-        <nav className="hidden lg:flex items-center gap-4 xl:gap-5 text-[13px] font-semibold min-w-0">
+        <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold min-w-0">
           {navLinks.map((link) => (
             <Link
               key={link.to}
@@ -276,12 +272,37 @@ export const Header: React.FC = () => {
                       </Link>
                     )}
                     {!isStaff && !isPendingStaff && (
+                      <>
+                        <Link
+                          to="/practice"
+                          onClick={() => setMenuOpen(false)}
+                          className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          تدريب على الأخطاء
+                        </Link>
+                        <Link
+                          to="/leaderboard"
+                          onClick={() => setMenuOpen(false)}
+                          className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          لوحة الشرف
+                        </Link>
+                        <Link
+                          to="/print"
+                          onClick={() => setMenuOpen(false)}
+                          className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          مركز الطباعة
+                        </Link>
+                      </>
+                    )}
+                    {isTeacher && (
                       <Link
-                        to="/practice"
+                        to="/print"
                         onClick={() => setMenuOpen(false)}
                         className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                       >
-                        تدريب على الأخطاء
+                        طلبات الطباعة
                       </Link>
                     )}
                     {isStaff && (
@@ -377,6 +398,40 @@ export const Header: React.FC = () => {
               {link.label}
             </Link>
           ))}
+          {!isStaff && !isPendingStaff && (
+            <div className="mt-1 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-1">
+              <Link
+                to="/practice"
+                onClick={() => setMobileNavOpen(false)}
+                className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                تدريب على الأخطاء
+              </Link>
+              <Link
+                to="/leaderboard"
+                onClick={() => setMobileNavOpen(false)}
+                className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                لوحة الشرف
+              </Link>
+              <Link
+                to="/print"
+                onClick={() => setMobileNavOpen(false)}
+                className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                مركز الطباعة
+              </Link>
+            </div>
+          )}
+          {isTeacher && (
+            <Link
+              to="/print"
+              onClick={() => setMobileNavOpen(false)}
+              className="mt-1 pt-2 border-t border-slate-100 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              طلبات الطباعة
+            </Link>
+          )}
           {isPendingStaff && (
             <div className="px-3 py-2 text-xs text-amber-700 dark:text-amber-300 font-medium">
               حسابك قيد مراجعة الإدارة. بيانات التواصل بالأسفل.

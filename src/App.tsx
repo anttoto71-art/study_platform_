@@ -10,6 +10,7 @@ import {FloatingSupportChat} from './components/FloatingSupportChat';
 import {FloatingLibraryChat} from './components/FloatingLibraryChat';
 import {TimedExamBanner} from './components/TimedExamBanner';
 import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
+import {StudentMobileNav} from './components/StudentMobileNav';
 import {HomePage} from './pages/HomePage';
 import {LibraryPage} from './pages/LibraryPage';
 import {ExamsPage} from './pages/ExamsPage';
@@ -35,8 +36,14 @@ const AppShell: React.FC = () => {
   );
   const libRedirect = <Navigate to="/admin?tab=print" replace />;
 
+  const showMobileStudentNav = Boolean(user && !isStaff && !showPendingStaff);
+
   return (
-    <div className="min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div
+      className={`min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 ${
+        showMobileStudentNav ? 'pb-14 lg:pb-0' : ''
+      }`}
+    >
       <Header />
       {!showPendingStaff && !isLibrarian && <TimedExamBanner />}
       <div className="flex-1 min-w-0">
@@ -70,6 +77,7 @@ const AppShell: React.FC = () => {
       <AppUpdateBanner />
       {!showPendingStaff && !isLibrarian && <FloatingSupportChat />}
       {!showPendingStaff && isLibrarian && <FloatingLibraryChat />}
+      <StudentMobileNav />
     </div>
   );
 };

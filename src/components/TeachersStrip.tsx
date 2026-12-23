@@ -81,21 +81,20 @@ export const TeachersStrip: React.FC<Props> = ({
               {!compact &&
                 ((t.allowedSubjects && t.allowedSubjects.length > 0) ||
                   (t.allowedGrades && t.allowedGrades.length > 0)) && (
-                  <div className="flex flex-wrap gap-1 pt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                    {t.allowedSubjects?.slice(0, 3).map((sub) => (
-                      <span
-                        key={sub}
-                        className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-medium text-slate-700 dark:text-slate-300"
-                      >
-                        {sub}
-                      </span>
-                    ))}
-                    {t.allowedGrades && t.allowedGrades.length > 0 && t.allowedGrades.length < 6 && (
-                      <span className="rounded bg-blue-50 dark:bg-blue-950/40 px-1.5 py-0.5 font-medium text-[#0B57D0] dark:text-blue-300">
-                        {t.allowedGrades.map((g) => getGradeShort(g)).join(' · ')}
-                      </span>
-                    )}
-                  </div>
+                  <p className="pt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed truncate">
+                    {[
+                      t.allowedSubjects && t.allowedSubjects.length > 0
+                        ? t.allowedSubjects.slice(0, 3).join('، ')
+                        : '',
+                      t.allowedGrades && t.allowedGrades.length > 0 && t.allowedGrades.length < 6
+                        ? t.allowedGrades.map((g) => getGradeShort(g)).join(' · ')
+                        : t.allowedGrades && t.allowedGrades.length >= 6
+                          ? 'كل الصفوف'
+                          : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
                 )}
             </div>
           </div>

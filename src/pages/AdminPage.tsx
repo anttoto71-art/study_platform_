@@ -60,6 +60,7 @@ import {
 } from 'firebase/firestore';
 import {authedFetch, db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
+import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
 import {
   ADMIN_ROLE_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -1598,98 +1599,16 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
         {tab === 'teacher_home' && isTeacher && (
-          <div className="space-y-6">
-            <div>
-              <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">
-                أهلًا، {adminDisplayName || adminMember?.displayName || 'المعلم'}
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {adminMember?.specialty ? `${adminMember.specialty} · ` : ''}
-                {adminMember?.requireApproval === true
-                  ? 'امتحاناتك تخضع لمراجعة الإدارة قبل النشر'
-                  : 'نشر مباشر للطلاب'}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs text-slate-500 dark:text-slate-400">امتحاناتي</div>
-                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {exams.length}
-                </div>
-              </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs text-slate-500 dark:text-slate-400">ملفاتي وملازمي</div>
-                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {libraryItems.length}
-                </div>
-              </div>
-              <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 p-4">
-                <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">بانتظار التصحيح</div>
-                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-amber-800 dark:text-amber-300">
-                  {pendingAttempts.length}
-                </div>
-              </div>
-              <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/40 dark:bg-red-950/20 p-4">
-                <div className="text-xs font-semibold text-red-700 dark:text-red-400">بلاغات الأسئلة المفتوحة</div>
-                <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-red-800 dark:text-red-300">
-                  {openQuestionReports.length}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              <button
-                type="button"
-                onClick={() => setTab('exams')}
-                className="flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] px-4 py-3 text-sm font-bold text-white hover:bg-[#0842A0] cursor-pointer"
-              >
-                <FileBarChart className="w-4 h-4" />
-                إدارة امتحاناتي
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('content')}
-                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <BookOpen className="w-4 h-4" />
-                رفع ملف أو ملزمة
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('results')}
-                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <ClipboardList className="w-4 h-4" />
-                مراجعة نتائج طلابي
-              </button>
-              {adminMember?.canLive !== false && (
-                <button
-                  type="button"
-                  onClick={() => setTab('live')}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Video className="w-4 h-4" />
-                  حصصي المباشرة
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setTab('support')}
-                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <Flag className="w-4 h-4" />
-                بلاغات الأسئلة
-              </button>
-              <Link
-                to="/print"
-                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                <Printer className="w-4 h-4" />
-                طلباتي للمطبعة
-              </Link>
-            </div>
-          </div>
+          <TeacherWorkspaceHome
+            displayName={adminDisplayName || adminMember?.displayName || 'المعلم'}
+            adminMember={adminMember}
+            exams={exams}
+            libraryItems={libraryItems}
+            pendingAttempts={pendingAttempts}
+            openQuestionReports={openQuestionReports}
+            onNavigateTab={setTab}
+            loading={loading}
+          />
         )}
         {tab === 'overview' && (
           <div className="space-y-6">
