@@ -26,6 +26,8 @@ import {
 import {useSEO} from '../utils/seo';
 import {getBookmarks, getRecentFile} from '../utils/storage';
 import {formatArabicDate} from '../utils/arabic';
+import {LibraryContactBar} from '../components/LibraryContactBar';
+import {TeachersStrip} from '../components/TeachersStrip';
 
 export const HomePage: React.FC = () => {
   const {user, authReady, profile, selectedGradeId, loginWithGoogle, isAdmin, activeSubjectNames, setSelectedSubject} = useApp();
@@ -467,6 +469,10 @@ export const HomePage: React.FC = () => {
           ))}
         </div>
       </section>
+
+      {/* Public Teachers Specializations & Library Contact / Print Center */}
+      <TeachersStrip />
+      <LibraryContactBar showPrintCta />
 
       {/* Student Performance Chart & Quick Links (students only) */}
       {user && !isAdmin && (

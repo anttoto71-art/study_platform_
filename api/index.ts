@@ -354,9 +354,15 @@ async function fetchPlatformSettings(idToken: string): Promise<CachedPlatformSet
   }
 }
 
-async function isCallerAdmin(decoded: DecodedIdToken, idToken: string): Promise<boolean> {
+interface StaffRoleInfo {
+  role: 'admin' | 'viewer' | 'teacher' | 'librarian';
+  isActive: boolean;
+  canBroadcast: boolean;
+}
+
+async function getCallerStaffRole(decoded: DecodedIdToken, idToken: string): Promise<StaffRoleInfo | null> {
   if (decoded.email_verified && decoded.email === BOOTSTRAP_ADMIN_EMAIL) {
-    return true;
+    return {role: 'admin', isActive: true, canBroadcast: true};
   }
   try {
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -367,14 +373,29 @@ async function isCallerAdmin(decoded: DecodedIdToken, idToken: string): Promise<
     const resp = await fetch(url, {
       headers: {Authorization: `Bearer ${idToken}`},
     });
-    if (!resp.ok) return false;
+    if (!resp.ok) return null;
     const json = (await resp.json()) as {
-      fields?: {role?: {stringValue?: string}};
+      fields?: {
+        role?: {stringValue?: string};
+        isActive?: {booleanValue?: boolean};
+        canBroadcast?: {booleanValue?: boolean};
+      };
     };
-    return json.fields?.role?.stringValue === 'admin';
+    const role = json.fields?.role?.stringValue;
+    if (role !== 'admin' && role !== 'viewer' && role !== 'teacher' && role !== 'librarian') {
+      return null;
+    }
+    const isActive = json.fields?.isActive?.booleanValue !== false;
+    const canBroadcast = json.fields?.canBroadcast?.booleanValue !== false;
+    return {role, isActive, canBroadcast};
   } catch {
-    return false;
+    return null;
   }
+}
+
+async function isCallerAdmin(decoded: DecodedIdToken, idToken: string): Promise<boolean> {
+  const info = await getCallerStaffRole(decoded, idToken);
+  return Boolean(info && info.role === 'admin' && info.isActive);
 }
 
 interface AuthedRequest extends Request {
@@ -632,19 +653,22 @@ async function getServiceAccountAccessToken(): Promise<string | null> {
   }
 }
 
-async function resolveAdminPushSubscriptions(): Promise<{
+async function resolveRolePushSubscriptions(roles: string[]): Promise<{
   subs: Array<{endpoint: string; keys: {p256dh: string; auth: string}; docName?: string}>;
   authToken: string | null;
 }> {
+  const roleSet = new Set(roles);
   const byEndpoint = new Map<string, {endpoint: string; keys: {p256dh: string; auth: string}; docName?: string}>();
-  for (const s of parseAdminEnvSubscriptions()) {
-    byEndpoint.set(s.endpoint, s);
+  if (roleSet.has('admin') || roleSet.has('viewer')) {
+    for (const s of parseAdminEnvSubscriptions()) {
+      byEndpoint.set(s.endpoint, s);
+    }
   }
   const saToken = await getServiceAccountAccessToken();
   if (saToken) {
     const dbSubs = await listPushSubscriptionsViaRest(saToken);
     for (const s of dbSubs) {
-      if (s.role === 'admin' || s.role === 'viewer') {
+      if (roleSet.has(s.role)) {
         byEndpoint.set(s.endpoint, {
           endpoint: s.endpoint,
           keys: {p256dh: s.p256dh, auth: s.auth},
@@ -654,6 +678,13 @@ async function resolveAdminPushSubscriptions(): Promise<{
     }
   }
   return {subs: Array.from(byEndpoint.values()), authToken: saToken};
+}
+
+async function resolveAdminPushSubscriptions(): Promise<{
+  subs: Array<{endpoint: string; keys: {p256dh: string; auth: string}; docName?: string}>;
+  authToken: string | null;
+}> {
+  return resolveRolePushSubscriptions(['admin', 'viewer']);
 }
 
 export function createApiApp(): express.Express {
@@ -816,10 +847,19 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Send Web Push notifications to students (Admin only)
-  app.post('/api/push/send', sameOriginGuard, requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
+  // Send Web Push notifications to students (Admin or active Teacher with broadcast permission)
+  app.post('/api/push/send', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
     const uid = req.decodedToken!.uid;
     const rawToken = req.rawIdToken!;
+
+    const staff = await getCallerStaffRole(req.decodedToken!, rawToken);
+    const canSend = Boolean(
+      staff && staff.isActive && (staff.role === 'admin' || (staff.role === 'teacher' && staff.canBroadcast)),
+    );
+    if (!canSend) {
+      res.status(403).json({ok: false, error: 'هذه العملية مخصصة للإدارة أو المعلم المصرّح له بالإشعارات.'});
+      return;
+    }
 
     if (!consumeRateLimit(`push_send_${uid}`, 120, 60 * 60 * 1000)) {
       res.status(429).json({ok: false, error: 'تم تجاوز الحد المسموح لإرسال الإشعارات حاليًا.'});
@@ -968,6 +1008,104 @@ export function createApiApp(): express.Express {
     } catch (error) {
       console.error('Admin push error:', error instanceof Error ? error.message : 'unknown');
       res.status(502).json({ok: false, error: 'تعذر إرسال تنبيه الإدارة حاليًا.'});
+    }
+  });
+
+  // Notify library staff on new print orders OR notify requester on received/ready/delivered updates
+  app.post('/api/push/notify-print', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    const rawToken = req.rawIdToken!;
+    if (!consumeRateLimit(`push_print_${uid}`, 60, 60 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم تجاوز حد تنبيهات الطباعة حاليًا.'});
+      return;
+    }
+
+    const vapid = getVapidConfig();
+    if (!vapid) {
+      res.json({ok: true, configured: false, sent: 0, skipped: 'vapid_not_configured'});
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      direction?: unknown;
+      targetUid?: unknown;
+      title?: unknown;
+      body?: unknown;
+      url?: unknown;
+      tag?: unknown;
+    };
+    const direction = body.direction === 'to_requester' ? 'to_requester' : 'to_library';
+    const title = String(body.title || 'تحديث طلب الطباعة').trim().slice(0, 120);
+    const msgBody = String(body.body || 'اضغط لمتابعة طلب الطباعة').trim().slice(0, 280);
+    const url = sanitizePushUrl(body.url || (direction === 'to_library' ? '/admin?tab=print' : '/print'));
+    const tag = String(body.tag || `print-order-${Date.now()}`).trim().slice(0, 80);
+
+    try {
+      let targets: Array<{endpoint: string; keys: {p256dh: string; auth: string}; docName?: string}> = [];
+      let cleanupToken: string | null = null;
+
+      if (direction === 'to_library') {
+        const resolved = await resolveRolePushSubscriptions(['librarian', 'admin', 'viewer']);
+        targets = resolved.subs;
+        cleanupToken = resolved.authToken;
+      } else {
+        const staff = await getCallerStaffRole(req.decodedToken!, rawToken);
+        if (!staff || !staff.isActive || (staff.role !== 'admin' && staff.role !== 'librarian')) {
+          res.status(403).json({ok: false, error: 'تحديث حالة طلبات الطباعة مخصص للمكتبة أو الإدارة فقط.'});
+          return;
+        }
+        const targetUid = String(body.targetUid || '').trim().slice(0, 128);
+        if (!targetUid) {
+          res.status(400).json({ok: false, error: 'معرّف صاحب الطلب مفقود.'});
+          return;
+        }
+        const saToken = await getServiceAccountAccessToken();
+        if (!saToken) {
+          res.json({ok: true, configured: true, sent: 0, skipped: 'service_account_missing'});
+          return;
+        }
+        cleanupToken = saToken;
+        const allSubs = await listPushSubscriptionsViaRest(saToken);
+        targets = allSubs
+          .filter((s) => s.uid === targetUid)
+          .map((s) => ({endpoint: s.endpoint, keys: {p256dh: s.p256dh, auth: s.auth}, docName: s.docName}));
+      }
+
+      if (targets.length === 0) {
+        res.json({ok: true, configured: true, sent: 0});
+        return;
+      }
+
+      setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+      const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
+      let sent = 0;
+      let failed = 0;
+      const expiredDocs: string[] = [];
+      await Promise.allSettled(
+        targets.map(async (sub) => {
+          try {
+            await sendNotification(
+              {endpoint: sub.endpoint, keys: sub.keys},
+              payloadStr,
+              {TTL: 60 * 60 * 24, urgency: 'high'},
+            );
+            sent += 1;
+          } catch (err) {
+            failed += 1;
+            const statusCode = (err as {statusCode?: number})?.statusCode;
+            if ((statusCode === 404 || statusCode === 410) && sub.docName && cleanupToken) {
+              expiredDocs.push(sub.docName);
+            }
+          }
+        }),
+      );
+      if (expiredDocs.length > 0 && cleanupToken) {
+        await Promise.allSettled(expiredDocs.map((docName) => deleteFirestoreDocViaRest(docName, cleanupToken!)));
+      }
+      res.json({ok: true, configured: true, sent, failed});
+    } catch (error) {
+      console.error('Print push error:', error instanceof Error ? error.message : 'unknown');
+      res.status(502).json({ok: false, error: 'تعذر إرسال تنبيه الطباعة حاليًا.'});
     }
   });
 

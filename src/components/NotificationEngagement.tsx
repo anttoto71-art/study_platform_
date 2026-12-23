@@ -38,6 +38,7 @@ import {
   type ClassmateEntry,
   type NotificationComment,
   type NotificationReaction,
+  type UserRoleTag,
 } from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {triggerPushToAdmin, triggerPushToStudents} from '../utils/browserNotifications';
@@ -524,7 +525,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   const mentionableUsers = useMemo(() => {
     const map = new Map<
       string,
-      {uid: string; name: string; photoURL?: string; role: 'student' | 'admin' | 'viewer'; gradeId?: number; source: 'comment' | 'classmate'}
+      {uid: string; name: string; photoURL?: string; role: UserRoleTag; gradeId?: number; source: 'comment' | 'classmate'}
     >();
 
     for (const mate of gradeClassmates) {

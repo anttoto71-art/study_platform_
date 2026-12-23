@@ -1,0 +1,961 @@
+import React, {useEffect, useMemo, useState} from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  Download,
+  ExternalLink,
+  Loader2,
+  Pencil,
+  Phone,
+  Plus,
+  Printer,
+  Save,
+  ShoppingBag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import {db} from '../../lib/firebase';
+import {useApp} from '../../contexts/AppContext';
+import {
+  ADMIN_ROLE_LABELS,
+  PRINT_STATUS_LABELS,
+  type AdminRole,
+  type LibraryProduct,
+  type PrintOrder,
+  type PrintOrderFile,
+  type PrintOrderStatus,
+} from '../../types';
+import {formatArabicDate} from '../../utils/arabic';
+import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
+
+interface Props {
+  canEdit: boolean;
+  actorUid: string;
+  actorName: string;
+  onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
+  showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+type InnerTab = 'orders' | 'products' | 'info';
+
+function getStatusBadgeClass(status: PrintOrderStatus): string {
+  switch (status) {
+    case 'ready':
+      return 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
+    case 'received':
+      return 'bg-blue-100 text-[#0B57D0] border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800';
+    case 'delivered':
+      return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+    case 'cancelled':
+      return 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-900';
+    default:
+      return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900';
+  }
+}
+
+export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, onAudit, showToast}) => {
+  const {libraryInfo, isFullAdmin} = useApp();
+  const [innerTab, setInnerTab] = useState<InnerTab>('orders');
+
+  // Library Info state
+  const [libName, setLibName] = useState(libraryInfo.libraryName);
+  const [libPhone, setLibPhone] = useState(libraryInfo.phone);
+  const [libWhatsapp, setLibWhatsapp] = useState(libraryInfo.whatsapp || '');
+  const [libAddress, setLibAddress] = useState(libraryInfo.address || '');
+  const [libHours, setLibHours] = useState(libraryInfo.workingHours || '');
+  const [libPrintEnabled, setLibPrintEnabled] = useState(libraryInfo.printEnabled);
+  const [libNotes, setLibNotes] = useState(libraryInfo.notes || '');
+  const [savingInfo, setSavingInfo] = useState(false);
+
+  useEffect(() => {
+    setLibName(libraryInfo.libraryName);
+    setLibPhone(libraryInfo.phone);
+    setLibWhatsapp(libraryInfo.whatsapp || '');
+    setLibAddress(libraryInfo.address || '');
+    setLibHours(libraryInfo.workingHours || '');
+    setLibPrintEnabled(libraryInfo.printEnabled);
+    setLibNotes(libraryInfo.notes || '');
+  }, [libraryInfo]);
+
+  // Products state
+  const [products, setProducts] = useState<LibraryProduct[]>([]);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [prodTitle, setProdTitle] = useState('');
+  const [prodCategory, setProdCategory] = useState('ملازم ومذكرات');
+  const [prodPrice, setProdPrice] = useState('');
+  const [prodCurrency, setProdCurrency] = useState('ج.م');
+  const [prodDesc, setProdDesc] = useState('');
+  const [prodImg, setProdImg] = useState('');
+  const [prodAvailable, setProdAvailable] = useState(true);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
+
+  // Print orders state
+  const [orders, setOrders] = useState<PrintOrder[]>([]);
+  const [orderFilter, setOrderFilter] = useState<'all' | PrintOrderStatus>('all');
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'libraryProducts'), limit(120)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({id: d.id, ...(d.data() as Omit<LibraryProduct, 'id'>)}))
+          .sort((a, b) => a.orderIndex - b.orderIndex || a.title.localeCompare(b.title, 'ar'));
+        setProducts(list);
+      },
+      () => {},
+    );
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'printOrders'), orderBy('createdAt', 'desc'), limit(120)),
+      (snap) => {
+        setOrders(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)})));
+      },
+      () => {
+        const fallbackUnsub = onSnapshot(
+          query(collection(db, 'printOrders'), limit(120)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)}))
+              .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+            setOrders(list);
+          },
+          () => {},
+        );
+        return fallbackUnsub;
+      },
+    );
+    return unsub;
+  }, []);
+
+  const filteredOrders = useMemo(
+    () => (orderFilter === 'all' ? orders : orders.filter((o) => o.status === orderFilter)),
+    [orders, orderFilter],
+  );
+
+  const pendingCount = useMemo(() => orders.filter((o) => o.status === 'pending').length, [orders]);
+  const receivedCount = useMemo(() => orders.filter((o) => o.status === 'received').length, [orders]);
+  const readyCount = useMemo(() => orders.filter((o) => o.status === 'ready').length, [orders]);
+
+  const handleSaveInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) return;
+    if (libName.trim().length < 2) {
+      showToast('أدخل اسم المكتبة.', 'error');
+      return;
+    }
+    setSavingInfo(true);
+    try {
+      await setDoc(doc(db, 'settings', 'libraryInfo'), {
+        libraryName: libName.trim().slice(0, 120),
+        phone: libPhone.trim().slice(0, 30),
+        whatsapp: libWhatsapp.trim().slice(0, 30),
+        address: libAddress.trim().slice(0, 240),
+        workingHours: libHours.trim().slice(0, 160),
+        printEnabled: libPrintEnabled,
+        notes: libNotes.trim().slice(0, 400),
+        updatedBy: actorUid,
+        updatedAt: serverTimestamp(),
+      });
+      await onAudit('update_library_info', 'settings', 'libraryInfo', `تحديث بيانات ورقم المكتبة: ${libPhone.trim()}`);
+      showToast('تم حفظ بيانات ورقم المكتبة وأصبح ظاهرًا للجميع.', 'success');
+    } catch {
+      showToast('تعذر حفظ بيانات المكتبة.', 'error');
+    } finally {
+      setSavingInfo(false);
+    }
+  };
+
+  const resetProductForm = () => {
+    setEditingProductId(null);
+    setProdTitle('');
+    setProdCategory('ملازم ومذكرات');
+    setProdPrice('');
+    setProdCurrency('ج.م');
+    setProdDesc('');
+    setProdImg('');
+    setProdAvailable(true);
+  };
+
+  const handleEditProduct = (p: LibraryProduct) => {
+    setEditingProductId(p.id);
+    setProdTitle(p.title);
+    setProdCategory(p.category);
+    setProdPrice(String(p.price));
+    setProdCurrency(p.currencyLabel || 'ج.م');
+    setProdDesc(p.description || '');
+    setProdImg(p.imageUrl || '');
+    setProdAvailable(p.isAvailable);
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) return;
+    const priceNum = Number(prodPrice);
+    if (prodTitle.trim().length < 2 || !Number.isFinite(priceNum) || priceNum < 0) {
+      showToast('أدخل اسم المنتج وسعرًا صحيحًا.', 'error');
+      return;
+    }
+    const cleanImg = prodImg.trim();
+    if (cleanImg && !cleanImg.startsWith('https://') && !cleanImg.startsWith('http://') && !cleanImg.startsWith('/')) {
+      showToast('رابط الصورة يجب أن يبدأ بـ https://', 'error');
+      return;
+    }
+    setSavingProduct(true);
+    try {
+      if (editingProductId) {
+        const patch: Record<string, unknown> = {
+          title: prodTitle.trim().slice(0, 140),
+          category: (prodCategory.trim() || 'منتجات').slice(0, 80),
+          price: Math.round(priceNum * 100) / 100,
+          currencyLabel: (prodCurrency.trim() || 'ج.م').slice(0, 16),
+          description: prodDesc.trim().slice(0, 500),
+          imageUrl: cleanImg.slice(0, 1000),
+          isAvailable: prodAvailable,
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(doc(db, 'libraryProducts', editingProductId), patch);
+        await onAudit('update_product', 'libraryProduct', editingProductId, `تعديل منتج "${prodTitle.trim()}"`);
+        showToast('تم تحديث المنتج.', 'success');
+      } else {
+        const ref = doc(collection(db, 'libraryProducts'));
+        await setDoc(ref, {
+          title: prodTitle.trim().slice(0, 140),
+          category: (prodCategory.trim() || 'منتجات').slice(0, 80),
+          price: Math.round(priceNum * 100) / 100,
+          currencyLabel: (prodCurrency.trim() || 'ج.م').slice(0, 16),
+          ...(prodDesc.trim() ? {description: prodDesc.trim().slice(0, 500)} : {}),
+          ...(cleanImg ? {imageUrl: cleanImg.slice(0, 1000)} : {}),
+          isAvailable: prodAvailable,
+          orderIndex: Math.min(10000, products.length + 1),
+          createdBy: actorUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await onAudit('create_product', 'libraryProduct', ref.id, `إضافة منتج "${prodTitle.trim()}"`);
+        showToast('تمت إضافة المنتج بنجاح.', 'success');
+      }
+      resetProductForm();
+    } catch {
+      showToast('تعذر حفظ المنتج.', 'error');
+    } finally {
+      setSavingProduct(false);
+    }
+  };
+
+  const handleDeleteProduct = async (p: LibraryProduct) => {
+    if (!canEdit) return;
+    try {
+      await deleteDoc(doc(db, 'libraryProducts', p.id));
+      setConfirmDeleteProdId(null);
+      await onAudit('delete_product', 'libraryProduct', p.id, `حذف منتج "${p.title}"`);
+      showToast('تم حذف المنتج.', 'info');
+    } catch {
+      showToast('تعذر حذف المنتج.', 'error');
+    }
+  };
+
+  const handleDownloadOrderFile = async (order: PrintOrder) => {
+    if (!order.hasStoredFile) return;
+    setDownloadingId(order.id);
+    try {
+      const snap = await getDoc(doc(db, 'printOrderFiles', order.id));
+      if (!snap.exists()) {
+        showToast('لم يُعثر على الملف المرفق.', 'error');
+        return;
+      }
+      const data = snap.data() as PrintOrderFile;
+      const a = document.createElement('a');
+      a.href = data.dataUrl;
+      a.download = data.fileName || order.fileName || 'file';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      showToast('تعذر تحميل الملف.', 'error');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleUpdateOrderStatus = async (order: PrintOrder, nextStatus: PrintOrderStatus) => {
+    if (!canEdit) return;
+    setUpdatingOrderId(order.id);
+    try {
+      const noteText = (noteDrafts[order.id] ?? order.libraryNote ?? '').trim().slice(0, 400);
+      const rawPrice = priceDrafts[order.id] ?? (order.estimatedPrice !== undefined ? String(order.estimatedPrice) : '');
+      const parsedPrice = rawPrice.trim() ? Number(rawPrice) : NaN;
+
+      const patch: Record<string, unknown> = {
+        status: nextStatus,
+        handledByUid: actorUid,
+        handledByName: actorName.slice(0, 120) || 'المكتبة',
+        updatedAt: serverTimestamp(),
+      };
+      if (noteText) patch.libraryNote = noteText;
+      if (Number.isFinite(parsedPrice) && parsedPrice >= 0) {
+        patch.estimatedPrice = Math.round(parsedPrice * 100) / 100;
+      }
+      if (nextStatus === 'received') patch.receivedAt = serverTimestamp();
+      if (nextStatus === 'ready') patch.readyAt = serverTimestamp();
+      if (nextStatus === 'delivered') patch.deliveredAt = serverTimestamp();
+
+      await updateDoc(doc(db, 'printOrders', order.id), patch);
+
+      // Build notification message & push signal to requester
+      const phonePart = libraryInfo.phone ? ` · رقم المكتبة: ${libraryInfo.phone}` : '';
+      const pricePart = Number.isFinite(parsedPrice) && parsedPrice > 0 ? ` · التكلفة: ${parsedPrice} ج.م` : '';
+      let notifTitle = '';
+      let notifBody = '';
+      if (nextStatus === 'received') {
+        notifTitle = 'تم استلام ملفك للطباعة';
+        notifBody = `استلمت المكتبة ملف «${order.fileName}» وجاري الطباعة الآن.${pricePart}${noteText ? ` — ${noteText}` : ''}`;
+      } else if (nextStatus === 'ready') {
+        notifTitle = 'ملفك جاهز للاستلام!';
+        notifBody = `انتهت طباعة «${order.fileName}» وهو جاهز للاستلام (${order.pickupLabel}).${pricePart}${phonePart}`;
+      } else if (nextStatus === 'delivered') {
+        notifTitle = 'تم تسليم طلب الطباعة';
+        notifBody = `تم تسليم ملف «${order.fileName}». شكرًا لتعاملك مع ${libraryInfo.libraryName}!`;
+      } else if (nextStatus === 'cancelled') {
+        notifTitle = 'تم إلغاء طلب الطباعة';
+        notifBody = `تم إلغاء طلب «${order.fileName}».${noteText ? ` السبب: ${noteText}` : ''}${phonePart}`;
+      }
+
+      if (notifTitle && notifBody) {
+        const notifRef = doc(collection(db, 'notifications'));
+        await setDoc(notifRef, {
+          target: `user_${order.requesterUid}`,
+          targetUid: order.requesterUid,
+          title: notifTitle.slice(0, 140),
+          body: notifBody.slice(0, 500),
+          type: 'print_order',
+          link: '/print',
+          createdBy: actorUid,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+
+        triggerPushForPrintOrder({
+          direction: 'to_requester',
+          targetUid: order.requesterUid,
+          title: notifTitle,
+          body: notifBody,
+          url: '/print',
+          tag: `print-${nextStatus}-${order.id}`,
+        });
+      }
+
+      await onAudit(
+        `print_order_${nextStatus}`,
+        'printOrder',
+        order.id,
+        `تحديث طلب "${order.fileName}" إلى ${PRINT_STATUS_LABELS[nextStatus]}`,
+      );
+      showToast(`تم تحديث الحالة إلى «${PRINT_STATUS_LABELS[nextStatus]}» وإرسال إشارة لصاحب الطلب.`, 'success');
+    } catch {
+      showToast('تعذر تحديث حالة الطلب.', 'error');
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleDeleteOrder = async (order: PrintOrder) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'printOrders', order.id));
+      await deleteDoc(doc(db, 'printOrderFiles', order.id)).catch(() => {});
+      setConfirmDeleteOrderId(null);
+      await onAudit('delete_print_order', 'printOrder', order.id, `حذف طلب طباعة "${order.fileName}"`);
+      showToast('تم حذف طلب الطباعة.', 'info');
+    } catch {
+      showToast('تعذر حذف الطلب.', 'error');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* KPI Row */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-4">
+          <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">طلبات جديدة</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-amber-900 dark:text-amber-200">{pendingCount}</div>
+        </div>
+        <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/20 p-4">
+          <div className="text-xs font-semibold text-[#0B57D0] dark:text-blue-300">جاري الطباعة</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{receivedCount}</div>
+        </div>
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-4">
+          <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">جاهز للاستلام</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-emerald-800 dark:text-emerald-200">{readyCount}</div>
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs font-semibold text-slate-500">منتجات معروضة</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{products.length}</div>
+        </div>
+      </div>
+
+      {/* Sub-navigation */}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setInnerTab('orders')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+            innerTab === 'orders'
+              ? 'bg-[#0B57D0] text-white'
+              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <Printer className="w-4 h-4" />
+          طلبات الطباعة ({orders.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setInnerTab('products')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+            innerTab === 'products'
+              ? 'bg-[#0B57D0] text-white'
+              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <ShoppingBag className="w-4 h-4" />
+          المنتجات والأسعار ({products.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setInnerTab('info')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+            innerTab === 'info'
+              ? 'bg-[#0B57D0] text-white'
+              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <Phone className="w-4 h-4" />
+          رقم وبيانات المكتبة
+        </button>
+      </div>
+
+      {/* INNER TAB 1: PRINT ORDERS */}
+      {innerTab === 'orders' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['all', 'الكل'],
+                ['pending', 'جديدة'],
+                ['received', 'تم الاستلام'],
+                ['ready', 'جاهز للاستلام'],
+                ['delivered', 'تم التسليم'],
+                ['cancelled', 'ملغي'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setOrderFilter(id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                  orderFilter === id
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                    : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {filteredOrders.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-500">
+              لا توجد طلبات طباعة في هذا التصنيف.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredOrders.map((order) => {
+                const roleLabel =
+                  order.requesterRole === 'student'
+                    ? 'طالب'
+                    : ADMIN_ROLE_LABELS[order.requesterRole as AdminRole] || 'مستخدم';
+                const busy = updatingOrderId === order.id;
+                return (
+                  <div
+                    key={order.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold text-sm text-slate-900 dark:text-white break-words">
+                            {order.fileName}
+                          </span>
+                          <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 dark:text-slate-300">
+                            {roleLabel}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 dark:text-slate-300">
+                          المرسل: <span className="font-bold">{order.requesterName}</span>
+                          {order.requesterPhone ? (
+                            <span dir="ltr" className="font-mono ms-2">
+                              ({order.requesterPhone})
+                            </span>
+                          ) : null}
+                          <span className="text-slate-400 ms-2">{formatArabicDate(order.createdAt)}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
+                          <span>{order.copies} نسخة</span>
+                          <span>· {order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'}</span>
+                          <span>· {order.sides === 'double' ? 'وش وظهر' : 'وش واحد'}</span>
+                          <span>· {order.paperSize}</span>
+                          <span className="font-bold text-[#0B57D0] dark:text-blue-400">
+                            · الاستلام: {order.pickupLabel}
+                          </span>
+                        </div>
+                        {order.notes && (
+                          <div className="text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/60 rounded-lg px-2.5 py-1.5">
+                            ملاحظة المرسل: {order.notes}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold shrink-0 ${getStatusBadgeClass(
+                          order.status,
+                        )}`}
+                      >
+                        {order.status === 'ready' || order.status === 'delivered' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <Clock className="w-3.5 h-3.5" />
+                        )}
+                        {PRINT_STATUS_LABELS[order.status]}
+                      </span>
+                    </div>
+
+                    {/* Actions row */}
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {order.fileSource === 'link' && order.fileUrl && (
+                        <a
+                          href={order.fileUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          فتح رابط الملف
+                        </a>
+                      )}
+                      {order.hasStoredFile && (
+                        <button
+                          type="button"
+                          disabled={downloadingId === order.id}
+                          onClick={() => void handleDownloadOrderFile(order)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {downloadingId === order.id ? 'جاري التحميل...' : 'تحميل الملف'}
+                        </button>
+                      )}
+                    </div>
+
+                    {canEdit && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.5"
+                          placeholder={order.estimatedPrice ? `التكلفة (${order.estimatedPrice} ج.م)` : 'التكلفة التقديرية (ج.م)'}
+                          value={priceDrafts[order.id] ?? (order.estimatedPrice !== undefined ? String(order.estimatedPrice) : '')}
+                          onChange={(e) => setPriceDrafts((prev) => ({...prev, [order.id]: e.target.value}))}
+                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-mono"
+                        />
+                        <input
+                          type="text"
+                          maxLength={400}
+                          placeholder="ملاحظة للمرسل (تصل مع الإشعار)..."
+                          value={noteDrafts[order.id] ?? order.libraryNote ?? ''}
+                          onChange={(e) => setNoteDrafts((prev) => ({...prev, [order.id]: e.target.value}))}
+                          className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
+                        />
+                      </div>
+                    )}
+
+                    {canEdit && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {order.status === 'pending' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUpdateOrderStatus(order, 'received')}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+                          >
+                            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                            تم الاستلام وجاري الطباعة
+                          </button>
+                        )}
+                        {(order.status === 'pending' || order.status === 'received') && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUpdateOrderStatus(order, 'ready')}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            تم الانتهاء وجاهز للاستلام
+                          </button>
+                        )}
+                        {order.status === 'ready' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUpdateOrderStatus(order, 'delivered')}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-3.5 py-1.5 text-xs font-bold text-white dark:text-slate-900 disabled:opacity-60 cursor-pointer"
+                          >
+                            تأكيد التسليم
+                          </button>
+                        )}
+                        {order.status !== 'cancelled' && order.status !== 'delivered' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUpdateOrderStatus(order, 'cancelled')}
+                            className="rounded-lg border border-red-200 dark:border-red-900 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                          >
+                            إلغاء الطلب
+                          </button>
+                        )}
+                        {isFullAdmin &&
+                          (confirmDeleteOrderId === order.id ? (
+                            <span className="inline-flex items-center gap-1 ms-auto">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteOrder(order)}
+                                className="rounded bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                              >
+                                تأكيد الحذف
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteOrderId(null)}
+                                className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] cursor-pointer"
+                              >
+                                تراجع
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOrderId(order.id)}
+                              className="ms-auto p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                              title="حذف الطلب"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* INNER TAB 2: LIBRARY PRODUCTS (VIEW + PRICE ONLY) */}
+      {innerTab === 'products' && (
+        <div className="space-y-5">
+          {canEdit && (
+            <form
+              onSubmit={(e) => void handleSaveProduct(e)}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-[#0B57D0]" />
+                  {editingProductId ? 'تعديل منتج' : 'إضافة منتج جديد (عرض وسعر فقط)'}
+                </h3>
+                {editingProductId && (
+                  <button
+                    type="button"
+                    onClick={resetProductForm}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    إلغاء التعديل
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={prodTitle}
+                  onChange={(e) => setProdTitle(e.target.value)}
+                  placeholder="اسم المنتج"
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={prodCategory}
+                  onChange={(e) => setProdCategory(e.target.value)}
+                  placeholder="القسم (مثال: ملازم، كتب)"
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  step="0.5"
+                  value={prodPrice}
+                  onChange={(e) => setProdPrice(e.target.value)}
+                  placeholder="السعر"
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                />
+                <input
+                  type="text"
+                  value={prodCurrency}
+                  onChange={(e) => setProdCurrency(e.target.value)}
+                  placeholder="العملة (ج.م)"
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={prodDesc}
+                  onChange={(e) => setProdDesc(e.target.value)}
+                  placeholder="وصف مختصر (اختياري)"
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={prodImg}
+                  onChange={(e) => setProdImg(e.target.value)}
+                  placeholder="رابط صورة المنتج https://... (اختياري)"
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-left font-mono"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={prodAvailable}
+                    onChange={(e) => setProdAvailable(e.target.checked)}
+                    className="w-4 h-4 accent-[#0B57D0]"
+                  />
+                  متوفر حاليًا بالمكتبة
+                </label>
+                <button
+                  type="submit"
+                  disabled={savingProduct}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2 text-xs font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingProduct ? 'جاري الحفظ...' : editingProductId ? 'حفظ التعديل' : 'إضافة المنتج'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
+            {products.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">لا توجد منتجات مضافة بعد.</div>
+            ) : (
+              products.map((p) => (
+                <div key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900 dark:text-white">{p.title}</span>
+                      <span className="text-[11px] text-slate-500">{p.category}</span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          p.isAvailable
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                        }`}
+                      >
+                        {p.isAvailable ? 'متوفر' : 'غير متوفر'}
+                      </span>
+                    </div>
+                    {p.description && <div className="text-xs text-slate-500">{p.description}</div>}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono font-extrabold text-sm text-[#0B57D0] dark:text-blue-400">
+                      {p.price} {p.currencyLabel || 'ج.م'}
+                    </span>
+                    {canEdit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleEditProduct(p)}
+                          className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                          title="تعديل"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        {confirmDeleteProdId === p.id ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteProduct(p)}
+                              className="rounded bg-red-600 px-2 py-1 text-[11px] font-bold text-white cursor-pointer"
+                            >
+                              تأكيد
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteProdId(null)}
+                              className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
+                            >
+                              إلغاء
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProdId(p.id)}
+                            className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-950/30 text-red-600 cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* INNER TAB 3: PUBLIC LIBRARY PHONE & INFO */}
+      {innerTab === 'info' && (
+        <form
+          onSubmit={(e) => void handleSaveInfo(e)}
+          className="max-w-2xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
+        >
+          <div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">بيانات ورقم المكتبة (ظاهرة للجميع)</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              سيظهر رقم المكتبة ومواعيد العمل لجميع الطلاب والمعلمين والزوار في صفحات المكتبة والطباعة والتذييل.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">اسم المكتبة</label>
+              <input
+                type="text"
+                required
+                disabled={!canEdit}
+                value={libName}
+                onChange={(e) => setLibName(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm disabled:opacity-70"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">رقم تليفون المكتبة (ظاهر للكل)</label>
+              <input
+                type="tel"
+                dir="ltr"
+                disabled={!canEdit}
+                value={libPhone}
+                onChange={(e) => setLibPhone(e.target.value)}
+                placeholder="01012345678"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-right font-mono disabled:opacity-70"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">رقم واتساب المكتبة (اختياري)</label>
+              <input
+                type="tel"
+                dir="ltr"
+                disabled={!canEdit}
+                value={libWhatsapp}
+                onChange={(e) => setLibWhatsapp(e.target.value)}
+                placeholder="اتركه فارغًا لاستخدام نفس الرقم"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-right font-mono disabled:opacity-70"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">مواعيد العمل</label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={libHours}
+                onChange={(e) => setLibHours(e.target.value)}
+                placeholder="يوميًا من 9 ص إلى 9 م"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm disabled:opacity-70"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">العنوان (اختياري)</label>
+            <input
+              type="text"
+              disabled={!canEdit}
+              value={libAddress}
+              onChange={(e) => setLibAddress(e.target.value)}
+              placeholder="مثال: بجوار المدرسة..."
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm disabled:opacity-70"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">تنويه عام يظهر للطلاب (اختياري)</label>
+            <textarea
+              rows={2}
+              disabled={!canEdit}
+              value={libNotes}
+              onChange={(e) => setLibNotes(e.target.value)}
+              placeholder="مثال: خصم خاص على طباعة الملازم فوق 100 ورقة..."
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm disabled:opacity-70"
+            />
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!canEdit}
+              checked={libPrintEnabled}
+              onChange={(e) => setLibPrintEnabled(e.target.checked)}
+              className="w-4 h-4 accent-[#0B57D0]"
+            />
+            تفعيل استقبال طلبات الطباعة الجديدة
+          </label>
+          {canEdit && (
+            <div>
+              <button
+                type="submit"
+                disabled={savingInfo}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                {savingInfo ? 'جاري الحفظ...' : 'حفظ ونشر بيانات المكتبة'}
+              </button>
+            </div>
+          )}
+        </form>
+      )}
+    </div>
+  );
+};

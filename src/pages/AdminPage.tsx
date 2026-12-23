@@ -18,6 +18,7 @@ import {
   MessageSquare,
   Pencil,
   Plus,
+  Printer,
   Radio,
   RefreshCw,
   Search,
@@ -59,6 +60,7 @@ import {
 import {authedFetch, db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
+  ADMIN_ROLE_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_SETTINGS,
   getGradeName,
@@ -66,6 +68,7 @@ import {
   GRADES,
   type AdminAudit,
   type AdminMember,
+  type AdminRole,
   type AiUsageLog,
   type Exam,
   type ExamAttempt,
@@ -103,6 +106,7 @@ import {AdminContentTab} from './admin/AdminContentTab';
 import {AdminSubjectsTab} from './admin/AdminSubjectsTab';
 import {AdminMonitorTab} from './admin/AdminMonitorTab';
 import {AdminLiveTab} from './admin/AdminLiveTab';
+import {AdminPrintTab} from './admin/AdminPrintTab';
 import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 
@@ -145,6 +149,7 @@ type AdminTab =
   | 'monitor'
   | 'live'
   | 'content'
+  | 'print'
   | 'subjects'
   | 'notifications'
   | 'ai'
@@ -161,6 +166,7 @@ const VALID_TABS: AdminTab[] = [
   'monitor',
   'live',
   'content',
+  'print',
   'subjects',
   'notifications',
   'ai',
@@ -176,7 +182,12 @@ export const AdminPage: React.FC = () => {
     authReady,
     isAdmin,
     isFullAdmin,
+    isTeacher,
+    isLibrarian,
+    isStaff,
+    isStaffSuspended,
     adminRole,
+    adminMember,
     adminDisplayName,
     adminPhotoURL,
     updateAdminDisplayName,
@@ -189,6 +200,20 @@ export const AdminPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab') as AdminTab | null;
 
+  const allowedTabIds = useMemo<AdminTab[]>(() => {
+    if (isAdmin) return VALID_TABS;
+    if (isTeacher) {
+      const list: AdminTab[] = ['exams', 'results'];
+      if (adminMember?.canLive !== false) list.push('live');
+      list.push('support');
+      return list;
+    }
+    if (isLibrarian) return ['print', 'content'];
+    return [];
+  }, [isAdmin, isTeacher, isLibrarian, adminMember?.canLive]);
+
+  const defaultTab: AdminTab = allowedTabIds[0] || 'overview';
+
   const [tab, setTabState] = useState<AdminTab>(
     tabParam && VALID_TABS.includes(tabParam) ? tabParam : 'overview',
   );
@@ -196,17 +221,19 @@ export const AdminPage: React.FC = () => {
     (next: AdminTab) => {
       setTabState(next);
       const sp = new URLSearchParams(searchParams);
-      if (next === 'overview') sp.delete('tab');
+      if (next === defaultTab) sp.delete('tab');
       else sp.set('tab', next);
       setSearchParams(sp, {replace: true});
     },
-    [searchParams, setSearchParams],
+    [searchParams, setSearchParams, defaultTab],
   );
   useEffect(() => {
-    if (tabParam && VALID_TABS.includes(tabParam) && tabParam !== tab) {
-      setTabState(tabParam);
+    if (tabParam && VALID_TABS.includes(tabParam) && allowedTabIds.includes(tabParam)) {
+      if (tabParam !== tab) setTabState(tabParam);
+    } else if (allowedTabIds.length > 0 && !allowedTabIds.includes(tab)) {
+      setTabState(defaultTab);
     }
-  }, [tabParam, tab]);
+  }, [tabParam, tab, allowedTabIds, defaultTab]);
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [rawStudents, setRawStudents] = useState<StudentProfile[]>([]);
@@ -280,11 +307,30 @@ export const AdminPage: React.FC = () => {
   const [aiHealthResult, setAiHealthResult] = useState<{ok: boolean; latencyMs: number; message: string} | null>(null);
   const [seeding, setSeeding] = useState(false);
 
-  // Add / manage admin form
+  // Add / manage staff & admin form
   const [newAdminUid, setNewAdminUid] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminName, setNewAdminName] = useState('');
-  const [newAdminRole, setNewAdminRole] = useState<'admin' | 'viewer'>('viewer');
+  const [newAdminRole, setNewAdminRole] = useState<AdminRole>('teacher');
+  const [newAdminSpecialty, setNewAdminSpecialty] = useState('');
+  const [newAdminSubjects, setNewAdminSubjects] = useState<string[]>([]);
+  const [newAdminGrades, setNewAdminGrades] = useState<number[]>([]);
+  const [newAdminRequireApproval, setNewAdminRequireApproval] = useState(false);
+  const [newAdminCanBroadcast, setNewAdminCanBroadcast] = useState(true);
+  const [newAdminCanLive, setNewAdminCanLive] = useState(true);
+  const [newAdminCanDeleteOwn, setNewAdminCanDeleteOwn] = useState(true);
+  const [editingStaff, setEditingStaff] = useState<AdminMember | null>(null);
+  const [editStaffRole, setEditStaffRole] = useState<AdminRole>('teacher');
+  const [editStaffName, setEditStaffName] = useState('');
+  const [editStaffSpecialty, setEditStaffSpecialty] = useState('');
+  const [editStaffSubjects, setEditStaffSubjects] = useState<string[]>([]);
+  const [editStaffGrades, setEditStaffGrades] = useState<number[]>([]);
+  const [editStaffActive, setEditStaffActive] = useState(true);
+  const [editStaffRequireApproval, setEditStaffRequireApproval] = useState(false);
+  const [editStaffCanBroadcast, setEditStaffCanBroadcast] = useState(true);
+  const [editStaffCanLive, setEditStaffCanLive] = useState(true);
+  const [editStaffCanDeleteOwn, setEditStaffCanDeleteOwn] = useState(true);
+  const [savingStaff, setSavingStaff] = useState(false);
   const [confirmDeleteAdminId, setConfirmDeleteAdminId] = useState<string | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
 
@@ -311,10 +357,10 @@ export const AdminPage: React.FC = () => {
     );
   }, [rawStudents, adminMembers, userUid]);
 
-  // Live real-time listeners for all admin collections
+  // Live real-time listeners scoped strictly per role to prevent PII exposure & permission errors
   useEffect(() => {
     if (!authReady) return;
-    if (!userUid || !isAdmin) {
+    if (!userUid || !isStaff) {
       setRawStudents([]);
       setAttempts([]);
       setExams([]);
@@ -343,144 +389,163 @@ export const AdminPage: React.FC = () => {
       }
     };
 
-    const unsubs = [
-      onSnapshot(
-        query(collection(db, 'students'), limit(200)),
-        (snap) => {
-          setRawStudents(snap.docs.map((d) => d.data() as StudentProfile));
-          markReady();
-        },
-        (err) => {
-          console.error('Admin live students error:', err);
-          markReady();
-        },
-      ),
-      onSnapshot(
-        query(collection(db, 'attempts'), orderBy('submittedAt', 'desc'), limit(200)),
-        (snap) => {
-          setAttempts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
-          markReady();
-        },
-        (err) => {
-          console.error('Admin live attempts error:', err);
-          markReady();
-        },
-      ),
-      onSnapshot(
-        query(collection(db, 'exams'), limit(150)),
-        (snap) => {
-          setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
-        },
-        (err) => console.error('Admin live exams error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'libraryItems'), limit(200)),
-        (snap) => {
-          setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
-        },
-        (err) => console.error('Admin live library error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(60)),
-        (snap) => {
-          setNotifications(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)})));
-        },
-        (err) => console.error('Admin live notifications error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'notificationActivity'), orderBy('createdAt', 'desc'), limit(100)),
-        (snap) => {
-          setNotifActivity(
-            snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationActivityItem, 'id'>)})),
-          );
-        },
-        (err) => console.error('Admin live notificationActivity error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'notificationBlocks'), limit(200)),
-        (snap) => {
-          setNotifBlocks(snap.docs.map((d) => d.data() as NotificationBlock));
-        },
-        (err) => console.error('Admin live notificationBlocks error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'notificationTemplates'), limit(50)),
-        (snap) => {
-          setNotifTemplates(
-            snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationTemplate, 'id'>)})),
-          );
-        },
-        (err) => console.error('Admin live notificationTemplates error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'questionReports'), orderBy('createdAt', 'desc'), limit(100)),
-        (snap) => {
-          setQuestionReports(
-            snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<QuestionReport, 'id'>)})),
-          );
-        },
-        (err) => console.error('Admin live questionReports error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'alerts'), limit(100)),
-        (snap) => {
-          setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
-        },
-        (err) => console.error('Admin live alerts error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'aiUsageLog'), orderBy('createdAt', 'desc'), limit(100)),
-        (snap) => {
-          setAiLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AiUsageLog, 'id'>)})));
-        },
-        (err) => console.error('Admin live aiLogs error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'adminAudit'), orderBy('createdAt', 'desc'), limit(100)),
-        (snap) => {
-          setAuditLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AdminAudit, 'id'>)})));
-        },
-        (err) => console.error('Admin live audit error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'supportRequests'), limit(100)),
-        (snap) => {
-          setSupportRequests(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>)})));
-        },
-        (err) => console.error('Admin live support error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'admins'), limit(50)),
-        (snap) => {
-          setAdminMembers(snap.docs.map((d) => d.data() as AdminMember));
-        },
-        (err) => console.error('Admin live admins error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'presence'), limit(300)),
-        (snap) => {
-          const next: Record<string, PresenceDoc> = {};
-          for (const d of snap.docs) {
-            if (d.id === 'admin_status') continue;
-            next[d.id] = d.data() as PresenceDoc;
-          }
-          setPresenceMap(next);
-        },
-        (err) => console.error('Admin live presence error:', err),
-      ),
-      onSnapshot(
-        query(collection(db, 'pwaDevices'), orderBy('lastSeenAt', 'desc'), limit(500)),
-        (snap) => {
-          setPwaDevices(snap.docs.map((d) => d.data() as PwaDeviceDoc));
-        },
-        (err) => console.error('Admin live pwaDevices error:', err),
-      ),
-    ];
+    const unsubs: Array<() => void> = [];
+
+    if (isAdmin) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'students'), limit(200)),
+          (snap) => {
+            setRawStudents(snap.docs.map((d) => d.data() as StudentProfile));
+            markReady();
+          },
+          (err) => {
+            console.error('Admin live students error:', err);
+            markReady();
+          },
+        ),
+        onSnapshot(
+          query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(60)),
+          (snap) => {
+            setNotifications(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)})));
+          },
+          (err) => console.error('Admin live notifications error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'notificationActivity'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setNotifActivity(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationActivityItem, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live notificationActivity error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'notificationBlocks'), limit(200)),
+          (snap) => {
+            setNotifBlocks(snap.docs.map((d) => d.data() as NotificationBlock));
+          },
+          (err) => console.error('Admin live notificationBlocks error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'notificationTemplates'), limit(50)),
+          (snap) => {
+            setNotifTemplates(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationTemplate, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live notificationTemplates error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'alerts'), limit(100)),
+          (snap) => {
+            setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
+          },
+          (err) => console.error('Admin live alerts error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'aiUsageLog'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setAiLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AiUsageLog, 'id'>)})));
+          },
+          (err) => console.error('Admin live aiLogs error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'adminAudit'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setAuditLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AdminAudit, 'id'>)})));
+          },
+          (err) => console.error('Admin live audit error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'supportRequests'), limit(100)),
+          (snap) => {
+            setSupportRequests(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>)})));
+          },
+          (err) => console.error('Admin live support error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'admins'), limit(50)),
+          (snap) => {
+            setAdminMembers(snap.docs.map((d) => d.data() as AdminMember));
+          },
+          (err) => console.error('Admin live admins error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'presence'), limit(300)),
+          (snap) => {
+            const next: Record<string, PresenceDoc> = {};
+            for (const d of snap.docs) {
+              if (d.id === 'admin_status') continue;
+              next[d.id] = d.data() as PresenceDoc;
+            }
+            setPresenceMap(next);
+          },
+          (err) => console.error('Admin live presence error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'pwaDevices'), orderBy('lastSeenAt', 'desc'), limit(500)),
+          (snap) => {
+            setPwaDevices(snap.docs.map((d) => d.data() as PwaDeviceDoc));
+          },
+          (err) => console.error('Admin live pwaDevices error:', err),
+        ),
+      );
+    }
+
+    if (isAdmin || isTeacher) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attempts'), orderBy('submittedAt', 'desc'), limit(200)),
+          (snap) => {
+            setAttempts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
+            markReady();
+          },
+          (err) => {
+            console.error('Admin live attempts error:', err);
+            markReady();
+          },
+        ),
+        onSnapshot(
+          query(collection(db, 'exams'), limit(150)),
+          (snap) => {
+            setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
+            markReady();
+          },
+          (err) => console.error('Admin live exams error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'questionReports'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setQuestionReports(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<QuestionReport, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live questionReports error:', err),
+        ),
+      );
+    }
+
+    if (isAdmin || isLibrarian) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'libraryItems'), limit(200)),
+          (snap) => {
+            setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
+            markReady();
+          },
+          (err) => {
+            console.error('Admin live library error:', err);
+            markReady();
+          },
+        ),
+      );
+    }
 
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [authReady, userUid, isAdmin, reloadKey]);
+  }, [authReady, userUid, isStaff, isAdmin, isTeacher, isLibrarian, reloadKey]);
 
   const loadNotificationReadCounts = useCallback(async () => {
     if (!userUid || !isAdmin) return;
@@ -534,7 +599,7 @@ export const AdminPage: React.FC = () => {
 
   const recordAudit = useCallback(
     async (action: string, targetType: string, targetId: string, details: string) => {
-      if (!user || !isFullAdmin) return;
+      if (!user || !isStaff) return;
       try {
         await setDoc(doc(collection(db, 'adminAudit')), {
           adminUid: user.uid,
@@ -549,7 +614,7 @@ export const AdminPage: React.FC = () => {
         // non-blocking
       }
     },
-    [user, isFullAdmin],
+    [user, isStaff],
   );
 
   // KPI calculations (live real-time presence)
@@ -897,7 +962,7 @@ export const AdminPage: React.FC = () => {
   };
 
   const handleQuestionReportStatus = async (r: QuestionReport, status: 'resolved' | 'ignored') => {
-    if (!isFullAdmin) return;
+    if (!isFullAdmin && !isTeacher) return;
     try {
       await updateDoc(doc(db, 'questionReports', r.id), {
         status,
@@ -962,51 +1027,191 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const syncPublicStaffDoc = async (payload: {
+    uid: string;
+    displayName: string;
+    photoURL?: string;
+    role: AdminRole;
+    specialty: string;
+    allowedSubjects: string[];
+    allowedGrades: number[];
+    isActive: boolean;
+  }) => {
+    if (payload.role === 'teacher' || payload.role === 'librarian') {
+      const pubPayload: Record<string, unknown> = {
+        uid: payload.uid,
+        displayName: payload.displayName.slice(0, 120),
+        role: payload.role,
+        specialty: (payload.specialty || (payload.role === 'librarian' ? 'إدارة المكتبة والطباعة' : 'معلم بالمنصة')).slice(0, 120),
+        isActive: payload.isActive,
+        updatedAt: serverTimestamp(),
+      };
+      if (payload.photoURL) pubPayload.photoURL = payload.photoURL.slice(0, 500);
+      if (payload.allowedSubjects.length > 0) pubPayload.allowedSubjects = payload.allowedSubjects.slice(0, 30);
+      if (payload.allowedGrades.length > 0) pubPayload.allowedGrades = payload.allowedGrades.slice(0, 10);
+      await setDoc(doc(db, 'publicStaff', payload.uid), pubPayload);
+    } else {
+      await deleteDoc(doc(db, 'publicStaff', payload.uid)).catch(() => {});
+    }
+  };
+
   const handleAddAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !isFullAdmin) return;
     const safeUid = makeSafeId(newAdminUid.trim());
     if (!safeUid || !newAdminEmail.trim() || !newAdminName.trim()) {
-      showToast('أكمل بيانات المشرف أولًا.', 'error');
+      showToast('أكمل بيانات الحساب أولًا.', 'error');
+      return;
+    }
+    const cleanSpecialty = newAdminSpecialty.trim().slice(0, 120);
+    if (newAdminRole === 'teacher' && cleanSpecialty.length < 2) {
+      showToast('اكتب تخصص المعلم (سيظهر للجميع).', 'error');
       return;
     }
     try {
-      await setDoc(doc(db, 'admins', safeUid), {
+      const docPayload: Record<string, unknown> = {
         uid: safeUid,
         email: newAdminEmail.trim().slice(0, 160),
         displayName: newAdminName.trim().slice(0, 120),
         role: newAdminRole,
+        isActive: true,
+        requireApproval: newAdminRole === 'teacher' ? newAdminRequireApproval : false,
+        canBroadcast: newAdminCanBroadcast,
+        canLive: newAdminCanLive,
+        canDeleteOwn: newAdminCanDeleteOwn,
         createdBy: user.uid,
         createdAt: serverTimestamp(),
+      };
+      if (cleanSpecialty) docPayload.specialty = cleanSpecialty;
+      if (newAdminRole === 'teacher' && newAdminSubjects.length > 0) docPayload.allowedSubjects = newAdminSubjects;
+      if (newAdminRole === 'teacher' && newAdminGrades.length > 0) docPayload.allowedGrades = newAdminGrades;
+
+      await setDoc(doc(db, 'admins', safeUid), docPayload);
+      await syncPublicStaffDoc({
+        uid: safeUid,
+        displayName: newAdminName.trim(),
+        role: newAdminRole,
+        specialty: cleanSpecialty,
+        allowedSubjects: newAdminRole === 'teacher' ? newAdminSubjects : [],
+        allowedGrades: newAdminRole === 'teacher' ? newAdminGrades : [],
+        isActive: true,
       });
-      // Ensure a promoted admin is immediately removed from students & leaderboard
+
       await deleteDoc(doc(db, 'students', safeUid)).catch(() => {});
       await deleteDoc(doc(db, 'leaderboardEntries', safeUid)).catch(() => {});
-      await recordAudit('add_admin', 'admin', safeUid, `إضافة مشرف ${newAdminEmail} بدور ${newAdminRole}`);
+      await recordAudit(
+        'add_staff',
+        'admin',
+        safeUid,
+        `إضافة ${ADMIN_ROLE_LABELS[newAdminRole]} ${newAdminEmail}${cleanSpecialty ? ` (${cleanSpecialty})` : ''}`,
+      );
       setNewAdminUid('');
       setNewAdminEmail('');
       setNewAdminName('');
-      showToast('تمت إضافة المشرف بنجاح', 'success');
+      setNewAdminSpecialty('');
+      setNewAdminSubjects([]);
+      setNewAdminGrades([]);
+      setNewAdminRequireApproval(false);
+      setNewAdminCanBroadcast(true);
+      setNewAdminCanLive(true);
+      setNewAdminCanDeleteOwn(true);
+      showToast(`تمت إضافة حساب ${ADMIN_ROLE_LABELS[newAdminRole]} بنجاح`, 'success');
       await loadAll();
     } catch {
-      showToast('تعذر إضافة المشرف.', 'error');
+      showToast('تعذر إضافة الحساب.', 'error');
     }
   };
 
-  const handleToggleAdminRole = async (m: AdminMember) => {
-    if (!isFullAdmin) return;
-    const nextRole: AdminMember['role'] = m.role === 'admin' ? 'viewer' : 'admin';
+  const openEditStaff = (m: AdminMember) => {
+    setEditingStaff(m);
+    setEditStaffName(m.displayName || '');
+    setEditStaffRole(m.role);
+    setEditStaffSpecialty(m.specialty || '');
+    setEditStaffSubjects(Array.isArray(m.allowedSubjects) ? m.allowedSubjects : []);
+    setEditStaffGrades(Array.isArray(m.allowedGrades) ? m.allowedGrades : []);
+    setEditStaffActive(m.isActive !== false);
+    setEditStaffRequireApproval(Boolean(m.requireApproval));
+    setEditStaffCanBroadcast(m.canBroadcast !== false);
+    setEditStaffCanLive(m.canLive !== false);
+    setEditStaffCanDeleteOwn(m.canDeleteOwn !== false);
+  };
+
+  const handleSaveStaffEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isFullAdmin || !editingStaff) return;
+    if (editStaffName.trim().length < 2) {
+      showToast('اكتب اسمًا صالحًا.', 'error');
+      return;
+    }
+    if (editStaffRole === 'teacher' && editStaffSpecialty.trim().length < 2) {
+      showToast('اكتب تخصص المعلم (سيظهر للجميع).', 'error');
+      return;
+    }
+    setSavingStaff(true);
     try {
-      await updateDoc(doc(db, 'admins', m.uid), {
-        role: nextRole,
-        displayName: m.displayName,
-        email: m.email,
+      const cleanSpecialty = editStaffSpecialty.trim().slice(0, 120);
+      await updateDoc(doc(db, 'admins', editingStaff.uid), {
+        displayName: editStaffName.trim().slice(0, 120),
+        role: editStaffRole,
+        specialty: cleanSpecialty,
+        allowedSubjects: editStaffRole === 'teacher' ? editStaffSubjects : [],
+        allowedGrades: editStaffRole === 'teacher' ? editStaffGrades : [],
+        isActive: editStaffActive,
+        requireApproval: editStaffRole === 'teacher' ? editStaffRequireApproval : false,
+        canBroadcast: editStaffCanBroadcast,
+        canLive: editStaffCanLive,
+        canDeleteOwn: editStaffCanDeleteOwn,
       });
-      await recordAudit('update_admin_role', 'admin', m.uid, `تغيير دور ${m.email} إلى ${nextRole}`);
-      showToast('تم تحديث صلاحية المشرف', 'success');
+      await syncPublicStaffDoc({
+        uid: editingStaff.uid,
+        displayName: editStaffName.trim(),
+        photoURL: editingStaff.photoURL,
+        role: editStaffRole,
+        specialty: cleanSpecialty,
+        allowedSubjects: editStaffRole === 'teacher' ? editStaffSubjects : [],
+        allowedGrades: editStaffRole === 'teacher' ? editStaffGrades : [],
+        isActive: editStaffActive,
+      });
+      await recordAudit(
+        'update_staff',
+        'admin',
+        editingStaff.uid,
+        `تعديل ${editingStaff.email}: ${ADMIN_ROLE_LABELS[editStaffRole]} · ${editStaffActive ? 'مفعل' : 'مجمد'}`,
+      );
+      setEditingStaff(null);
+      showToast('تم تحديث صلاحيات وبيانات العضو بنجاح.', 'success');
       await loadAll();
     } catch {
-      showToast('تعذر تحديث صلاحية المشرف.', 'error');
+      showToast('تعذر حفظ تعديلات العضو.', 'error');
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const handleToggleStaffActive = async (m: AdminMember) => {
+    if (!isFullAdmin || m.uid === user?.uid) return;
+    const nextActive = m.isActive === false;
+    try {
+      await updateDoc(doc(db, 'admins', m.uid), {isActive: nextActive});
+      await syncPublicStaffDoc({
+        uid: m.uid,
+        displayName: m.displayName,
+        photoURL: m.photoURL,
+        role: m.role,
+        specialty: m.specialty || '',
+        allowedSubjects: m.allowedSubjects || [],
+        allowedGrades: m.allowedGrades || [],
+        isActive: nextActive,
+      });
+      await recordAudit(
+        nextActive ? 'activate_staff' : 'freeze_staff',
+        'admin',
+        m.uid,
+        `${nextActive ? 'تفعيل' : 'تجميد'} حساب ${m.email}`,
+      );
+      showToast(nextActive ? 'تم تفعيل الحساب.' : 'تم تجميد الحساب مؤقتًا.', 'info');
+    } catch {
+      showToast('تعذر تغيير حالة الحساب.', 'error');
     }
   };
 
@@ -1014,12 +1219,13 @@ export const AdminPage: React.FC = () => {
     if (!isFullAdmin || m.uid === user?.uid) return;
     try {
       await deleteDoc(doc(db, 'admins', m.uid));
+      await deleteDoc(doc(db, 'publicStaff', m.uid)).catch(() => {});
       setConfirmDeleteAdminId(null);
-      await recordAudit('delete_admin', 'admin', m.uid, `إزالة المشرف ${m.email}`);
-      showToast('تمت إزالة المشرف', 'info');
+      await recordAudit('delete_admin', 'admin', m.uid, `إزالة ${ADMIN_ROLE_LABELS[m.role]} ${m.email}`);
+      showToast('تمت إزالة الحساب', 'info');
       await loadAll();
     } catch {
-      showToast('تعذر إزالة المشرف.', 'error');
+      showToast('تعذر إزالة الحساب.', 'error');
     }
   };
 
@@ -1122,34 +1328,53 @@ export const AdminPage: React.FC = () => {
     );
   }
 
-  if (!isAdmin) {
+  if (isStaffSuspended) {
     return (
       <main className="mx-auto max-w-xl px-4 py-20 text-center space-y-4">
-        <Shield className="w-10 h-10 text-red-600 mx-auto" />
-        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">غير مصرّح بالدخول</h1>
+        <Ban className="w-10 h-10 text-amber-600 mx-auto" />
+        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">تم تجميد حسابك مؤقتًا</h1>
         <p className="text-sm text-slate-600 dark:text-slate-300">
-          هذا الحساب ({user.email}) ليس لديه صلاحية مدير أو مشاهد في لوحة الإدارة.
+          تم إيقاف صلاحيات هذا الحساب ({user.email}) مؤقتًا من قِبل مدير المنصة. يرجى التواصل مع الإدارة.
         </p>
       </main>
     );
   }
 
-  const navItems: Array<{id: AdminTab; label: string; icon: React.ReactNode; badge?: number}> = [
+  if (!isStaff) {
+    return (
+      <main className="mx-auto max-w-xl px-4 py-20 text-center space-y-4">
+        <Shield className="w-10 h-10 text-red-600 mx-auto" />
+        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">غير مصرّح بالدخول</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          هذا الحساب ({user.email}) ليس لديه صلاحية إدارة أو معلم أو مكتبة.
+        </p>
+      </main>
+    );
+  }
+
+  const allNavItems: Array<{id: AdminTab; label: string; icon: React.ReactNode; badge?: number}> = [
     {id: 'overview', label: 'الرئيسية', icon: <LayoutDashboard className="w-4 h-4" />},
     {id: 'students', label: 'الطلاب', icon: <Users className="w-4 h-4" />, badge: students.length},
     {id: 'results', label: 'النتائج', icon: <ClipboardList className="w-4 h-4" />, badge: pendingAttempts.length || undefined},
     {id: 'exams', label: 'الامتحانات', icon: <FileBarChart className="w-4 h-4" />, badge: exams.length},
     {id: 'monitor', label: 'مراقبة الامتحانات', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
     {id: 'live', label: 'الحصص المباشرة', icon: <Video className="w-4 h-4" />},
+    {id: 'print', label: 'الطباعة والمنتجات', icon: <Printer className="w-4 h-4" />},
     {id: 'content', label: 'المحتوى والمكتبة', icon: <BookOpen className="w-4 h-4" />, badge: libraryItems.length || undefined},
     {id: 'subjects', label: 'المواد الدراسية', icon: <BookMarked className="w-4 h-4" />, badge: activeSubjectNames.length || undefined},
     {id: 'notifications', label: 'إرسال إشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
     {id: 'ai', label: 'الذكاء الاصطناعي', icon: <Sparkles className="w-4 h-4" />},
     {id: 'alerts', label: 'التنبيهات والتقرير', icon: <AlertCircle className="w-4 h-4" />, badge: openAlerts.length || undefined},
-    {id: 'support', label: 'طلبات الطلاب والبلاغات', icon: <MessageSquare className="w-4 h-4" />, badge: pendingSupport.length + openQuestionReports.length || undefined},
+    {
+      id: 'support',
+      label: isTeacher ? 'بلاغات الأسئلة' : 'طلبات الطلاب والبلاغات',
+      icon: <MessageSquare className="w-4 h-4" />,
+      badge: (isAdmin ? pendingSupport.length : 0) + openQuestionReports.length || undefined,
+    },
     {id: 'settings', label: 'الإعدادات', icon: <Settings className="w-4 h-4" />},
-    {id: 'admins', label: 'المشرفون والسجل', icon: <Shield className="w-4 h-4" />},
+    {id: 'admins', label: 'الإدارة والمعلمون والمكتبة', icon: <Shield className="w-4 h-4" />},
   ];
+  const navItems = allNavItems.filter((item) => allowedTabIds.includes(item.id));
 
   const pwaStats = useMemo(() => {
     let installed = 0;
@@ -1168,15 +1393,18 @@ export const AdminPage: React.FC = () => {
     [pwaDevices, pwaFilter],
   );
 
+  const panelTitle = isTeacher ? 'لوحة المعلم' : isLibrarian ? 'لوحة المكتبة' : 'لوحة الإدارة';
+
   return (
     <div className="mx-auto max-w-7xl w-full min-w-0 px-3 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
       {/* Sidebar */}
       <aside className="lg:w-60 max-w-full min-w-0 shrink-0 space-y-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1">
           <div className="px-3 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
-            <div className="text-sm font-bold text-slate-900 dark:text-white">لوحة الإدارة</div>
+            <div className="text-sm font-bold text-slate-900 dark:text-white">{panelTitle}</div>
             <div className="text-xs text-slate-500 dark:text-slate-400">
-              الدور: {adminRole === 'admin' ? 'مدير (كامل)' : 'مشاهد (قراءة فقط)'}
+              الدور: {adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'مستخدم'}
+              {adminMember?.specialty ? ` · ${adminMember.specialty}` : ''}
             </div>
           </div>
 
@@ -1684,7 +1912,7 @@ export const AdminPage: React.FC = () => {
         {tab === 'results' && (
           <AdminResultsTab
             attempts={attempts}
-            isFullAdmin={isFullAdmin}
+            isFullAdmin={isFullAdmin || isTeacher}
             adminUid={user.uid}
             onRefresh={loadAll}
             onAudit={recordAudit}
@@ -1696,7 +1924,7 @@ export const AdminPage: React.FC = () => {
           <AdminExamsTab
             exams={exams}
             attempts={attempts}
-            isFullAdmin={isFullAdmin}
+            isFullAdmin={isFullAdmin || isTeacher}
             adminUid={user.uid}
             onRefresh={loadAll}
             onAudit={recordAudit}
@@ -1707,8 +1935,8 @@ export const AdminPage: React.FC = () => {
         {tab === 'live' && (
           <AdminLiveTab
             userUid={user.uid}
-            adminDisplayName={user.displayName || 'إدارة المنصة'}
-            isFullAdmin={isFullAdmin}
+            adminDisplayName={adminDisplayName || user.displayName || 'إدارة المنصة'}
+            isFullAdmin={isFullAdmin || (isTeacher && adminMember?.canLive !== false)}
             subjects={activeSubjectNames}
             students={students}
             adminMembers={adminMembers}
@@ -1727,10 +1955,20 @@ export const AdminPage: React.FC = () => {
           />
         )}
 
+        {tab === 'print' && (
+          <AdminPrintTab
+            canEdit={isFullAdmin || isLibrarian}
+            actorUid={user.uid}
+            actorName={adminDisplayName || user.displayName || 'المكتبة'}
+            onAudit={recordAudit}
+            showToast={showToast}
+          />
+        )}
+
         {tab === 'content' && (
           <AdminContentTab
             items={libraryItems}
-            isFullAdmin={isFullAdmin}
+            isFullAdmin={isFullAdmin || isLibrarian}
             adminUid={user.uid}
             onRefresh={loadAll}
             onAudit={recordAudit}
@@ -2506,7 +2744,7 @@ export const AdminPage: React.FC = () => {
                     <th className="py-3 px-4">الطالب</th>
                     <th className="py-3 px-4">السبب والملاحظة</th>
                     <th className="py-3 px-4">الحالة</th>
-                    {isFullAdmin && <th className="py-3 px-4">إجراء</th>}
+                    {(isFullAdmin || isTeacher) && <th className="py-3 px-4">إجراء</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -2558,7 +2796,7 @@ export const AdminPage: React.FC = () => {
                               {rep.status === 'open' ? 'مفتوح' : rep.status === 'resolved' ? 'تم الحل' : 'متجاهَل'}
                             </span>
                           </td>
-                          {isFullAdmin && (
+                          {(isFullAdmin || isTeacher) && (
                             <td className="py-3 px-4 whitespace-nowrap">
                               <div className="inline-flex items-center gap-2">
                                 {rep.status !== 'resolved' && (
@@ -2617,7 +2855,8 @@ export const AdminPage: React.FC = () => {
               </table>
             </div>
 
-            {/* Support Requests */}
+            {/* Support Requests (admin/viewer only — hidden from teachers for student phone privacy) */}
+            {isAdmin && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
               <div className="p-4 border-b border-slate-200 dark:border-slate-800 font-bold text-sm text-slate-900 dark:text-white">
                 طلبات الطلاب ({supportRequests.length})
@@ -2693,6 +2932,7 @@ export const AdminPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         )}
 
@@ -2796,7 +3036,10 @@ export const AdminPage: React.FC = () => {
           <div className="space-y-6">
             {isFullAdmin && (
               <form onSubmit={(e) => void handleAddAdmin(e)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">إضافة مدير أو مشاهد جديد</h2>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">إضافة معلم أو مكتبة أو مدير</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">اختر نوع الحساب وحدد التخصص (يظهر للجميع للمعلم) والصلاحيات.</p>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <input
                     type="text"
@@ -2826,21 +3069,137 @@ export const AdminPage: React.FC = () => {
                   />
                   <select
                     value={newAdminRole}
-                    onChange={(e) => setNewAdminRole(e.target.value as 'admin' | 'viewer')}
+                    onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
                     className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
                   >
+                    <option value="teacher">معلم</option>
+                    <option value="librarian">مكتبة (محتوى ومنتجات وطباعة)</option>
                     <option value="viewer">مشاهد (قراءة فقط)</option>
                     <option value="admin">مدير (صلاحيات كاملة)</option>
                   </select>
                 </div>
+
+                {(newAdminRole === 'teacher' || newAdminRole === 'librarian') && (
+                  <div className="space-y-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                        {newAdminRole === 'teacher' ? 'تخصص المعلم (ظاهر للجميع)' : 'وصف/تخصص المكتبة (اختياري)'}
+                      </label>
+                      <input
+                        type="text"
+                        required={newAdminRole === 'teacher'}
+                        maxLength={120}
+                        value={newAdminSpecialty}
+                        onChange={(e) => setNewAdminSpecialty(e.target.value)}
+                        placeholder={newAdminRole === 'teacher' ? 'مثال: معلم علوم للصف الأول الإعدادي' : 'مثال: طباعة وملازم وأدوات مدرسية'}
+                        className="w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
+                      />
+                    </div>
+
+                    {newAdminRole === 'teacher' && (
+                      <>
+                        <div>
+                          <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">المواد المسموح بها (اختياري — اتركه فارغًا للكل)</div>
+                          <div className="flex flex-wrap gap-2">
+                            {activeSubjectNames.map((sub) => {
+                              const checked = newAdminSubjects.includes(sub);
+                              return (
+                                <label key={sub} className="inline-flex items-center gap-1.5 text-xs cursor-pointer rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setNewAdminSubjects((prev) =>
+                                        checked ? prev.filter((x) => x !== sub) : [...prev, sub],
+                                      )
+                                    }
+                                    className="accent-[#0B57D0]"
+                                  />
+                                  {sub}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">الصفوف المسموح بها (اختياري — اتركه فارغًا للكل)</div>
+                          <div className="flex flex-wrap gap-2">
+                            {GRADES.map((g) => {
+                              const checked = newAdminGrades.includes(g.id);
+                              return (
+                                <label key={g.id} className="inline-flex items-center gap-1.5 text-xs cursor-pointer rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setNewAdminGrades((prev) =>
+                                        checked ? prev.filter((x) => x !== g.id) : [...prev, g.id],
+                                      )
+                                    }
+                                    className="accent-[#0B57D0]"
+                                  />
+                                  {g.shortName}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    <div className="flex flex-wrap gap-4 pt-1 text-xs">
+                      {newAdminRole === 'teacher' && (
+                        <>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={newAdminRequireApproval}
+                              onChange={(e) => setNewAdminRequireApproval(e.target.checked)}
+                              className="accent-[#0B57D0]"
+                            />
+                            يتطلب موافقة الأدمن قبل نشر الامتحان
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={newAdminCanLive}
+                              onChange={(e) => setNewAdminCanLive(e.target.checked)}
+                              className="accent-[#0B57D0]"
+                            />
+                            السماح بإنشاء حصص مباشرة
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={newAdminCanBroadcast}
+                              onChange={(e) => setNewAdminCanBroadcast(e.target.checked)}
+                              className="accent-[#0B57D0]"
+                            />
+                            السماح بإرسال إشعارات
+                          </label>
+                        </>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={newAdminCanDeleteOwn}
+                          onChange={(e) => setNewAdminCanDeleteOwn(e.target.checked)}
+                          className="accent-[#0B57D0]"
+                        />
+                        السماح بحذف محتواه فقط
+                      </label>
+                    </div>
+                  </div>
+                )}
+
                 <button type="submit" className="rounded-lg bg-[#0B57D0] px-5 py-2 text-xs font-semibold text-white cursor-pointer">
-                  إضافة المشرف
+                  إضافة الحساب
                 </button>
               </form>
             )}
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">المشرفون المسجّلون</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">أعضاء الإدارة والمعلمون والمكتبة</h3>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                 <div className="py-3 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -2913,22 +3272,38 @@ export const AdminPage: React.FC = () => {
                   .map((m) => {
                   const isSelf = m.uid === user.uid;
                   const confirming = confirmDeleteAdminId === m.uid;
+                  const activeFlag = m.isActive !== false;
                   return (
-                    <div key={m.uid} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div key={m.uid} className="py-3 flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <UserAvatar
                           name={isSelf ? adminDisplayName || m.displayName : m.displayName}
                           photoURL={isSelf ? adminPhotoURL || m.photoURL : m.photoURL}
                           size="sm"
                         />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-900 dark:text-white truncate">
-                            {isSelf ? adminDisplayName || m.displayName : m.displayName}
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-white truncate">
+                              {isSelf ? adminDisplayName || m.displayName : m.displayName}
+                            </span>
+                            <span className="rounded bg-blue-50 dark:bg-blue-950/50 px-1.5 py-0.5 text-[10px] font-bold text-[#0B57D0] dark:text-blue-300">
+                              {ADMIN_ROLE_LABELS[m.role] || m.role}
+                            </span>
+                            {!activeFlag && (
+                              <span className="rounded bg-red-50 dark:bg-red-950/50 px-1.5 py-0.5 text-[10px] font-bold text-red-600 dark:text-red-300">
+                                مجمد مؤقتًا
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-slate-500 truncate">{m.email}</div>
+                          {m.specialty && (
+                            <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                              التخصص: {m.specialty}
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {isFullAdmin && isSelf && !editingSelfName && (
                           <button
                             type="button"
@@ -2942,14 +3317,26 @@ export const AdminPage: React.FC = () => {
                             تعديل الاسم
                           </button>
                         )}
-                        {isFullAdmin && !isSelf ? (
+                        {isFullAdmin && !isSelf && (
                           <>
                             <button
                               type="button"
-                              onClick={() => void handleToggleAdminRole(m)}
-                              className="rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                              onClick={() => openEditStaff(m)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                             >
-                              {m.role === 'admin' ? 'مدير (تحويل لمشاهد)' : 'مشاهد (ترقية لمدير)'}
+                              <Pencil className="w-3 h-3" />
+                              تعديل الصلاحيات
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleStaffActive(m)}
+                              className={`rounded-md border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                                activeFlag
+                                  ? 'border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300'
+                                  : 'border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300'
+                              }`}
+                            >
+                              {activeFlag ? 'تجميد' : 'تفعيل'}
                             </button>
                             {confirming ? (
                               <span className="inline-flex items-center gap-1">
@@ -2973,14 +3360,12 @@ export const AdminPage: React.FC = () => {
                                 type="button"
                                 onClick={() => setConfirmDeleteAdminId(m.uid)}
                                 className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
-                                aria-label="إزالة المشرف"
+                                aria-label="إزالة الحساب"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </>
-                        ) : (
-                          <span className="text-xs font-semibold">{m.role === 'admin' ? 'مدير' : 'مشاهد'}</span>
                         )}
                       </div>
                     </div>
@@ -3121,6 +3506,164 @@ export const AdminPage: React.FC = () => {
                 className="rounded-lg bg-[#0B57D0] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
               >
                 {savingStudent ? 'جاري الحفظ...' : 'حفظ البيانات'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Staff / Permissions Modal */}
+      {editingStaff && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleSaveStaffEdit(e)}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">تعديل صلاحيات الحساب</h3>
+                <p className="text-xs text-slate-500">{editingStaff.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingStaff(null)}
+                className="p-1 text-slate-500 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">الاسم</label>
+                  <input
+                    type="text"
+                    required
+                    value={editStaffName}
+                    onChange={(e) => setEditStaffName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">الدور</label>
+                  <select
+                    value={editStaffRole}
+                    onChange={(e) => setEditStaffRole(e.target.value as AdminRole)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  >
+                    <option value="teacher">معلم</option>
+                    <option value="librarian">مكتبة</option>
+                    <option value="viewer">مشاهد (قراءة فقط)</option>
+                    <option value="admin">مدير (كامل)</option>
+                  </select>
+                </div>
+              </div>
+
+              {(editStaffRole === 'teacher' || editStaffRole === 'librarian') && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1">
+                    {editStaffRole === 'teacher' ? 'تخصص المعلم (ظاهر للجميع)' : 'وصف المكتبة'}
+                  </label>
+                  <input
+                    type="text"
+                    required={editStaffRole === 'teacher'}
+                    maxLength={120}
+                    value={editStaffSpecialty}
+                    onChange={(e) => setEditStaffSpecialty(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  />
+                </div>
+              )}
+
+              {editStaffRole === 'teacher' && (
+                <>
+                  <div>
+                    <div className="text-xs font-semibold mb-1.5">المواد المسموح بها</div>
+                    <div className="flex flex-wrap gap-2">
+                      {activeSubjectNames.map((sub) => {
+                        const checked = editStaffSubjects.includes(sub);
+                        return (
+                          <label key={sub} className="inline-flex items-center gap-1.5 text-xs cursor-pointer rounded border border-slate-200 dark:border-slate-700 px-2.5 py-1">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setEditStaffSubjects((prev) =>
+                                  checked ? prev.filter((x) => x !== sub) : [...prev, sub],
+                                )
+                              }
+                              className="accent-[#0B57D0]"
+                            />
+                            {sub}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold mb-1.5">الصفوف المسموح بها</div>
+                    <div className="flex flex-wrap gap-2">
+                      {GRADES.map((g) => {
+                        const checked = editStaffGrades.includes(g.id);
+                        return (
+                          <label key={g.id} className="inline-flex items-center gap-1.5 text-xs cursor-pointer rounded border border-slate-200 dark:border-slate-700 px-2.5 py-1">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setEditStaffGrades((prev) =>
+                                  checked ? prev.filter((x) => x !== g.id) : [...prev, g.id],
+                                )
+                              }
+                              className="accent-[#0B57D0]"
+                            />
+                            {g.shortName}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={editStaffActive} onChange={(e) => setEditStaffActive(e.target.checked)} className="accent-[#0B57D0]" />
+                  الحساب مفعّل (إلغاء = تجميد مؤقت)
+                </label>
+                {editStaffRole === 'teacher' && (
+                  <>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={editStaffRequireApproval} onChange={(e) => setEditStaffRequireApproval(e.target.checked)} className="accent-[#0B57D0]" />
+                      يتطلب موافقة قبل نشر الامتحان
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={editStaffCanLive} onChange={(e) => setEditStaffCanLive(e.target.checked)} className="accent-[#0B57D0]" />
+                      السماح بالحصص المباشرة
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={editStaffCanBroadcast} onChange={(e) => setEditStaffCanBroadcast(e.target.checked)} className="accent-[#0B57D0]" />
+                      السماح بإرسال إشعارات
+                    </label>
+                  </>
+                )}
+                {(editStaffRole === 'teacher' || editStaffRole === 'librarian') && (
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={editStaffCanDeleteOwn} onChange={(e) => setEditStaffCanDeleteOwn(e.target.checked)} className="accent-[#0B57D0]" />
+                    السماح بحذف محتواه فقط
+                  </label>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button type="button" onClick={() => setEditingStaff(null)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold cursor-pointer">
+                إلغاء
+              </button>
+              <button type="submit" disabled={savingStaff} className="rounded-lg bg-[#0B57D0] px-5 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-60">
+                {savingStaff ? 'جاري الحفظ...' : 'حفظ التعديلات'}
               </button>
             </div>
           </form>

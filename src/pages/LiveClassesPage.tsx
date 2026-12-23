@@ -51,6 +51,7 @@ import {downloadCsv, formatArabicDate, formatCountdown} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {JitsiMeetRoom} from '../components/JitsiMeetRoom';
 import {LiveKitRoomView} from '../components/LiveKitRoomView';
+import {TeachersStrip} from '../components/TeachersStrip';
 
 interface ActiveLiveConnection {
   sessionId: string;
@@ -83,7 +84,8 @@ function tsToMs(ts?: TimestampLike | null): number {
 }
 
 export const LiveClassesPage: React.FC = () => {
-  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, loginWithGoogle, showToast} = useApp();
+  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, isTeacher, adminMember, loginWithGoogle, showToast} = useApp();
+  const canManageLiveNav = isAdmin || (isTeacher && adminMember?.canLive !== false);
 
   const [sessions, setSessions] = useState<LiveSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -740,8 +742,18 @@ export const LiveClassesPage: React.FC = () => {
               </Link>
             </>
           )}
+          {!isAdmin && canManageLiveNav && (
+            <Link
+              to="/admin?tab=live"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0]"
+            >
+              إدارة وجدولة حصصي
+            </Link>
+          )}
         </div>
       </div>
+
+      <TeachersStrip compact />
 
       {isKickedFromActive && (
         <div className="rounded-xl border border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/40 px-4 py-3 text-xs font-bold text-red-800 dark:text-red-300">

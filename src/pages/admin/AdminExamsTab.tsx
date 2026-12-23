@@ -147,7 +147,10 @@ export const AdminExamsTab: React.FC<Props> = ({
     disconnectGoogleDrive,
     activeSubjectNames,
     addSubjectQuick,
+    isTeacher,
+    adminMember,
   } = useApp();
+  const needsApproval = isTeacher && adminMember?.requireApproval === true;
   const formRef = useRef<HTMLFormElement | null>(null);
 
   // Google Drive archiving state (uploaded strictly on Save!)
@@ -680,7 +683,7 @@ export const AdminExamsTab: React.FC<Props> = ({
         questionsCount: cleanQuestions.length,
         questions: cleanQuestions,
         sourceFileName: sourceFileName.slice(0, 180),
-        isPublished,
+        isPublished: needsApproval ? false : isPublished,
       };
       if (finalSourceUrl) {
         payload.sourceFileUrl = finalSourceUrl;
@@ -713,7 +716,7 @@ export const AdminExamsTab: React.FC<Props> = ({
         });
 
         // Automatically notify target grade only if published on creation
-        if (isPublished) {
+        if (!needsApproval && isPublished) {
           const examNotifTitle = `امتحان جديد: ${String(payload.title).slice(0, 100)}`;
           const examNotifBody = `تم إضافة ${getExamTypeLabel(examType)} في مادة ${finalSubject} لطلاب ${getGradeName(gradeId)}.`;
           try {
@@ -744,10 +747,14 @@ export const AdminExamsTab: React.FC<Props> = ({
           'create_exam',
           'exam',
           ref.id,
-          `${isPublished ? 'نشر' : 'حفظ مسودة'} امتحان "${String(payload.title)}" لصف ${getGradeName(gradeId)} (${finalSubject})`,
+          `${!needsApproval && isPublished ? 'نشر' : 'حفظ مسودة'} امتحان "${String(payload.title)}" لصف ${getGradeName(gradeId)} (${finalSubject})`,
         );
         showToast(
-          isPublished ? 'تم نشر الامتحان بنجاح وإرساله لطلاب الصف' : 'تم حفظ الامتحان كمسودة بنجاح',
+          !needsApproval && isPublished
+            ? 'تم نشر الامتحان بنجاح وإرساله لطلاب الصف'
+            : needsApproval
+              ? 'تم حفظ الامتحان كمسودة بانتظار اعتماد ومراجعة الإدارة'
+              : 'تم حفظ الامتحان كمسودة بنجاح',
           'success',
         );
       }
@@ -779,7 +786,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleTogglePublish = async (ex: Exam) => {
-    if (!isFullAdmin) return;
+    if (!isFullAdmin || needsApproval) return;
     setTogglingId(ex.id);
     const nextState = !ex.isPublished;
     try {
@@ -1329,15 +1336,21 @@ export const AdminExamsTab: React.FC<Props> = ({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isPublished}
-                onChange={(e) => setIsPublished(e.target.checked)}
-                className="w-4 h-4 accent-[#0B57D0]"
-              />
-              نشر الامتحان وإتاحته لطلاب الصف مباشرة
-            </label>
+            {needsApproval ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                سيُحفظ الامتحان كمسودة تلقائيًا بانتظار مراجعة واعتماد الإدارة قبل ظهوره للطلاب.
+              </div>
+            ) : (
+              <label className="inline-flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isPublished}
+                  onChange={(e) => setIsPublished(e.target.checked)}
+                  className="w-4 h-4 accent-[#0B57D0]"
+                />
+                نشر الامتحان وإتاحته لطلاب الصف مباشرة
+              </label>
+            )}
             {pendingDocxFile && (
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
                 <input
@@ -1700,7 +1713,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                       <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">{ex.durationMinutes} د</td>
                       <td className="py-3 px-4 font-mono tabular-nums">{cnt}</td>
                       <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
-                        {isFullAdmin ? (
+                        {isFullAdmin && !needsApproval ? (
                           <button
                             type="button"
                             disabled={togglingId === ex.id}

@@ -9,11 +9,123 @@
         "email": { "type": "string", "maxLength": 160 },
         "displayName": { "type": "string", "maxLength": 120 },
         "photoURL": { "type": "string", "maxLength": 500 },
-        "role": { "type": "string", "enum": ["admin", "viewer"] },
+        "role": { "type": "string", "enum": ["admin", "viewer", "teacher", "librarian"] },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "allowedSubjects": { "type": "array", "description": "Optional list of subject names assigned to a teacher." },
+        "allowedGrades": { "type": "array", "description": "Optional list of grade IDs (4..9) assigned to a teacher." },
+        "isActive": { "type": "boolean" },
+        "requireApproval": { "type": "boolean" },
+        "canBroadcast": { "type": "boolean" },
+        "canLive": { "type": "boolean" },
+        "canDeleteOwn": { "type": "boolean" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "displayName", "role", "createdAt"]
+    },
+    "PublicStaffMember": {
+      "title": "PublicStaffMember",
+      "description": "Non-PII public staff directory entry showing teacher specialization and librarian info to everyone.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["teacher", "librarian"] },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "allowedSubjects": { "type": "array" },
+        "allowedGrades": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "specialty", "isActive", "updatedAt"]
+    },
+    "LibraryInfoSettings": {
+      "title": "LibraryInfoSettings",
+      "description": "Public library contact phone, WhatsApp, working hours, and print toggle.",
+      "type": "object",
+      "properties": {
+        "libraryName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "workingHours": { "type": "string", "maxLength": 160 },
+        "printEnabled": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["libraryName", "phone", "printEnabled", "updatedAt"]
+    },
+    "LibraryProduct": {
+      "title": "LibraryProduct",
+      "description": "Library product displayed with view and price only (no online checkout).",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "price": { "type": "number" },
+        "currencyLabel": { "type": "string", "maxLength": 16 },
+        "description": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "isAvailable": { "type": "boolean" },
+        "orderIndex": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "price", "currencyLabel", "isAvailable", "orderIndex", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PrintOrder": {
+      "title": "PrintOrder",
+      "description": "Print request submitted by students, teachers, or admins to the library with pickup time and status signals.",
+      "type": "object",
+      "properties": {
+        "requesterUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requesterRole": { "type": "string", "enum": ["student", "admin", "viewer", "teacher", "librarian"] },
+        "requesterPhone": { "type": "string", "maxLength": 25 },
+        "gradeId": { "type": "integer" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "fileSource": { "type": "string", "enum": ["upload", "link"] },
+        "fileUrl": { "type": "string", "maxLength": 1000 },
+        "fileMimeType": { "type": "string", "maxLength": 120 },
+        "fileSizeBytes": { "type": "integer" },
+        "hasStoredFile": { "type": "boolean" },
+        "copies": { "type": "integer" },
+        "colorMode": { "type": "string", "enum": ["bw", "color"] },
+        "sides": { "type": "string", "enum": ["single", "double"] },
+        "paperSize": { "type": "string", "enum": ["A4", "A3", "A5"] },
+        "pickupAtMs": { "type": "integer" },
+        "pickupLabel": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "received", "ready", "delivered", "cancelled"] },
+        "estimatedPrice": { "type": "number" },
+        "libraryNote": { "type": "string", "maxLength": 400 },
+        "handledByUid": { "type": "string", "maxLength": 128 },
+        "handledByName": { "type": "string", "maxLength": 120 },
+        "receivedAt": { "type": "string", "format": "date-time" },
+        "readyAt": { "type": "string", "format": "date-time" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterUid", "requesterName", "requesterRole", "fileName", "fileSource", "hasStoredFile", "copies", "colorMode", "sides", "paperSize", "pickupAtMs", "pickupLabel", "status", "createdAt", "updatedAt"]
+    },
+    "PrintOrderFile": {
+      "title": "PrintOrderFile",
+      "description": "Separate binary payload (data URL <= 920 KB) for a print order uploaded directly without external storage.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "dataUrl": { "type": "string", "maxLength": 920000 },
+        "sizeBytes": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "requesterUid", "fileName", "mimeType", "dataUrl", "sizeBytes", "createdAt"]
     },
     "StudentProfile": {
       "title": "StudentProfile",
@@ -210,7 +322,7 @@
         "gradeId": { "type": "integer" },
         "title": { "type": "string", "maxLength": 140 },
         "body": { "type": "string", "maxLength": 500 },
-        "type": { "type": "string", "enum": ["new_exam", "manual_grade", "ai_graded", "announcement", "reply_mention"] },
+        "type": { "type": "string", "enum": ["new_exam", "manual_grade", "ai_graded", "announcement", "reply_mention", "live_session", "print_order"] },
         "link": { "type": "string", "maxLength": 240 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -236,7 +348,7 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "photoURL": { "type": "string", "maxLength": 500 },
-        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer", "teacher", "librarian"] },
         "gradeId": { "type": "integer" },
         "emoji": { "type": "string", "maxLength": 16 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -252,7 +364,7 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "photoURL": { "type": "string", "maxLength": 500 },
-        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer", "teacher", "librarian"] },
         "gradeId": { "type": "integer" },
         "text": { "type": "string", "minLength": 1, "maxLength": 600 },
         "replyToId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -273,7 +385,7 @@
         "notifTitle": { "type": "string", "maxLength": 140 },
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer", "teacher", "librarian"] },
         "gradeId": { "type": "integer" },
         "kind": { "type": "string", "enum": ["reaction", "comment", "comment_reaction"] },
         "emoji": { "type": "string", "maxLength": 16 },
@@ -447,7 +559,7 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "maxLength": 100 },
         "photoURL": { "type": "string", "maxLength": 500 },
-        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer", "teacher", "librarian"] },
         "gradeId": { "type": "integer" },
         "isOnline": { "type": "boolean" },
         "lastSeenAt": { "type": "string", "format": "date-time" },
@@ -475,7 +587,7 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer", "teacher", "librarian"] },
         "gradeId": { "type": "integer" },
         "endpoint": { "type": "string", "maxLength": 1000 },
         "p256dh": { "type": "string", "maxLength": 300 },
@@ -617,7 +729,7 @@
         "deviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "maxLength": 100 },
-        "role": { "type": "string", "enum": ["student", "admin", "viewer"] },
+        "role": { "type": "string", "enum": ["student", "admin", "viewer", "teacher", "librarian"] },
         "gradeId": { "type": "integer" },
         "platform": { "type": "string", "enum": ["android", "ios", "desktop", "other"] },
         "status": { "type": "string", "enum": ["not_installed", "installed", "uninstalled"] },
@@ -786,6 +898,26 @@
     "/liveSessions/{sessionId}/kicked/{uid}": {
       "schema": { "$ref": "#/entities/LiveKick" },
       "description": "Students removed from a live session by an admin or assigned host."
+    },
+    "/publicStaff/{uid}": {
+      "schema": { "$ref": "#/entities/PublicStaffMember" },
+      "description": "Public non-PII staff directory showing teacher specialization and library staff."
+    },
+    "/settings/libraryInfo": {
+      "schema": { "$ref": "#/entities/LibraryInfoSettings" },
+      "description": "Public library phone number, WhatsApp, working hours, and print toggle."
+    },
+    "/libraryProducts/{productId}": {
+      "schema": { "$ref": "#/entities/LibraryProduct" },
+      "description": "Library products catalog (display and price only)."
+    },
+    "/printOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/PrintOrder" },
+      "description": "Print requests with pickup schedule and received/ready status signals."
+    },
+    "/printOrderFiles/{orderId}": {
+      "schema": { "$ref": "#/entities/PrintOrderFile" },
+      "description": "Isolated uploaded file payloads for print orders."
     },
     "/pwaDevices/{deviceId}": {
       "schema": { "$ref": "#/entities/PwaDevice" },

@@ -1,6 +1,6 @@
 import {deleteDoc, doc, serverTimestamp, setDoc} from 'firebase/firestore';
 import {authedFetch, db, makeSafeId} from '../lib/firebase';
-import type {TimestampLike} from '../types';
+import type {TimestampLike, UserRoleTag} from '../types';
 
 export type AppNotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported';
 
@@ -210,7 +210,7 @@ export interface SubscribeWebPushResult {
 
 export async function subscribeToWebPush(params: {
   uid: string;
-  role: 'student' | 'admin' | 'viewer';
+  role: UserRoleTag;
   gradeId?: number;
   forceResubscribe?: boolean;
 }): Promise<SubscribeWebPushResult> {
@@ -367,13 +367,30 @@ export function triggerPushToSelf(params: {
 }): void {
   void (async () => {
     const subscription = await getCurrentPushSubscriptionJson();
-    await authedFetch('/api/push/notify-self', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...params,
-        tag: params.tag || `self-event-${Date.now()}`,
-        ...(subscription ? {subscription} : {}),
-      }),
-    }).catch(() => {});
+      await authedFetch('/api/push/notify-self', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...params,
+          tag: params.tag || `self-event-${Date.now()}`,
+          ...(subscription ? {subscription} : {}),
+        }),
+      }).catch(() => {});
   })();
+}
+
+export function triggerPushForPrintOrder(params: {
+  direction: 'to_library' | 'to_requester';
+  targetUid?: string;
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}): void {
+  void authedFetch('/api/push/notify-print', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params,
+      tag: params.tag || `print-order-${Date.now()}`,
+    }),
+  }).catch(() => {});
 }

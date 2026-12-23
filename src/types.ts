@@ -1,8 +1,23 @@
 export type LibraryCategory = 'textbooks' | 'external' | 'notes' | 'summaries';
 export type ExamType = 'lesson' | 'unit' | 'comprehensive' | 'models' | 'timed';
 export type QuestionType = 'true_false' | 'mcq' | 'order' | 'essay';
-export type AdminRole = 'admin' | 'viewer';
+export type AdminRole = 'admin' | 'viewer' | 'teacher' | 'librarian';
+export type UserRoleTag = 'student' | 'admin' | 'viewer' | 'teacher' | 'librarian';
 export type GradingStatus = 'graded' | 'grading_ai' | 'pending' | 'manual';
+
+export const ADMIN_ROLE_LABELS: Record<AdminRole, string> = {
+  admin: 'مدير',
+  viewer: 'مشاهد',
+  teacher: 'معلم',
+  librarian: 'مكتبة',
+};
+
+export const isAdminOrViewerRole = (role?: AdminRole | null): boolean =>
+  role === 'admin' || role === 'viewer';
+export const isTeacherRole = (role?: AdminRole | null): boolean => role === 'teacher';
+export const isLibrarianRole = (role?: AdminRole | null): boolean => role === 'librarian';
+export const isStaffRole = (role?: AdminRole | null): boolean =>
+  role === 'admin' || role === 'viewer' || role === 'teacher' || role === 'librarian';
 
 export interface GradeInfo {
   id: number;
@@ -61,7 +76,120 @@ export interface AdminMember {
   displayName: string;
   photoURL?: string;
   role: AdminRole;
+  specialty?: string;
+  allowedSubjects?: string[];
+  allowedGrades?: number[];
+  isActive?: boolean;
+  requireApproval?: boolean;
+  canBroadcast?: boolean;
+  canLive?: boolean;
+  canDeleteOwn?: boolean;
   createdBy?: string;
+  createdAt?: TimestampLike | null;
+}
+
+export interface PublicStaffMember {
+  uid: string;
+  displayName: string;
+  photoURL?: string;
+  role: 'teacher' | 'librarian';
+  specialty: string;
+  allowedSubjects?: string[];
+  allowedGrades?: number[];
+  isActive: boolean;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface LibraryInfoSettings {
+  libraryName: string;
+  phone: string;
+  whatsapp?: string;
+  address?: string;
+  workingHours?: string;
+  printEnabled: boolean;
+  notes?: string;
+  updatedBy?: string;
+  updatedAt?: TimestampLike | null;
+}
+
+export const DEFAULT_LIBRARY_INFO: LibraryInfoSettings = {
+  libraryName: 'مكتبة منصة المذاكرة',
+  phone: '',
+  whatsapp: '',
+  address: '',
+  workingHours: 'يومياً من 9 صباحاً حتى 9 مساءً',
+  printEnabled: true,
+  notes: '',
+};
+
+export interface LibraryProduct {
+  id: string;
+  title: string;
+  category: string;
+  price: number;
+  currencyLabel: string;
+  description?: string;
+  imageUrl?: string;
+  isAvailable: boolean;
+  orderIndex: number;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export type PrintOrderStatus = 'pending' | 'received' | 'ready' | 'delivered' | 'cancelled';
+export type PrintColorMode = 'bw' | 'color';
+export type PrintSides = 'single' | 'double';
+export type PrintPaperSize = 'A4' | 'A3' | 'A5';
+export type PrintFileSource = 'upload' | 'link';
+
+export const PRINT_STATUS_LABELS: Record<PrintOrderStatus, string> = {
+  pending: 'في انتظار الاستلام',
+  received: 'تم الاستلام وجاري الطباعة',
+  ready: 'تم الانتهاء وجاهز للاستلام',
+  delivered: 'تم التسليم',
+  cancelled: 'ملغي',
+};
+
+export interface PrintOrder {
+  id: string;
+  requesterUid: string;
+  requesterName: string;
+  requesterRole: UserRoleTag;
+  requesterPhone?: string;
+  gradeId?: number;
+  fileName: string;
+  fileSource: PrintFileSource;
+  fileUrl?: string;
+  fileMimeType?: string;
+  fileSizeBytes?: number;
+  hasStoredFile: boolean;
+  copies: number;
+  colorMode: PrintColorMode;
+  sides: PrintSides;
+  paperSize: PrintPaperSize;
+  pickupAtMs: number;
+  pickupLabel: string;
+  notes?: string;
+  status: PrintOrderStatus;
+  estimatedPrice?: number;
+  libraryNote?: string;
+  handledByUid?: string;
+  handledByName?: string;
+  receivedAt?: TimestampLike | null;
+  readyAt?: TimestampLike | null;
+  deliveredAt?: TimestampLike | null;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface PrintOrderFile {
+  orderId: string;
+  requesterUid: string;
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+  sizeBytes: number;
   createdAt?: TimestampLike | null;
 }
 
@@ -231,7 +359,7 @@ export interface NotificationItem {
   gradeId?: number;
   title: string;
   body: string;
-  type: 'new_exam' | 'manual_grade' | 'ai_graded' | 'announcement' | 'reply_mention' | 'live_session';
+  type: 'new_exam' | 'manual_grade' | 'ai_graded' | 'announcement' | 'reply_mention' | 'live_session' | 'print_order';
   link: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
@@ -244,7 +372,7 @@ export interface NotificationReaction {
   uid: string;
   userName: string;
   photoURL?: string;
-  role: 'student' | 'admin' | 'viewer';
+  role: UserRoleTag;
   gradeId?: number;
   emoji: string;
   createdAt?: TimestampLike | null;
@@ -256,7 +384,7 @@ export interface NotificationComment {
   uid: string;
   userName: string;
   photoURL?: string;
-  role: 'student' | 'admin' | 'viewer';
+  role: UserRoleTag;
   gradeId?: number;
   text: string;
   replyToId?: string;
@@ -273,7 +401,7 @@ export interface NotificationActivityItem {
   notifTitle: string;
   uid: string;
   userName: string;
-  role: 'student' | 'admin' | 'viewer';
+  role: UserRoleTag;
   gradeId?: number;
   kind: 'reaction' | 'comment' | 'comment_reaction';
   emoji?: string;
@@ -400,7 +528,7 @@ export interface PresenceDoc {
   uid: string;
   displayName: string;
   photoURL?: string;
-  role: 'student' | 'admin' | 'viewer';
+  role: UserRoleTag;
   gradeId?: number;
   isOnline: boolean;
   lastSeenAt?: TimestampLike | null;
@@ -423,7 +551,7 @@ export interface PwaDeviceDoc {
   deviceId: string;
   uid: string;
   displayName: string;
-  role: 'student' | 'admin' | 'viewer';
+  role: UserRoleTag;
   gradeId?: number;
   status: PwaInstallStatus;
   everInstalled: boolean;
@@ -440,7 +568,7 @@ export interface PwaDeviceDoc {
 
 export interface PushSubscriptionDoc {
   uid: string;
-  role: 'student' | 'admin' | 'viewer';
+  role: UserRoleTag;
   gradeId?: number;
   endpoint: string;
   p256dh: string;

@@ -16,6 +16,7 @@ import {
 import {normalizeArabicSearch} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
+import {TeachersStrip} from '../components/TeachersStrip';
 
 export const ExamsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -183,6 +184,9 @@ export const ExamsPage: React.FC = () => {
         onSelect={handleSelectSubject}
         label="اختر المادة الدراسية:"
       />
+
+      {/* Public Teachers & Specializations */}
+      <TeachersStrip filterSubject={activeSubject} compact />
 
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">

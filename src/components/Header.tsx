@@ -2,11 +2,13 @@ import React, {useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
 import {Bell, ChevronDown, LogOut, Menu, Moon, ShieldCheck, Sun, User, X} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
+import {ADMIN_ROLE_LABELS} from '../types';
 import {UserAvatar} from './UserAvatar';
 
 const NAV_LINKS = [
   {to: '/', label: 'الرئيسية'},
   {to: '/library', label: 'المكتبة'},
+  {to: '/print', label: 'الطباعة والمنتجات'},
   {to: '/exams', label: 'الامتحانات'},
   {to: '/live', label: 'الحصص المباشرة'},
   {to: '/results', label: 'نتايجي'},
@@ -22,6 +24,11 @@ export const Header: React.FC = () => {
     profile,
     isAdmin,
     isFullAdmin,
+    isTeacher,
+    isLibrarian,
+    isStaff,
+    adminRole,
+    adminMember,
     adminDisplayName,
     adminPhotoURL,
     unreadCount,
@@ -37,12 +44,20 @@ export const Header: React.FC = () => {
   const isActive = (path: string) =>
     path === '/' ? location.pathname === '/' : location.pathname.startsWith(path);
 
-  const effectiveIsAdmin = authReady ? isAdmin : Boolean(cachedUiHint?.isAdmin);
+  const effectiveIsStaff = authReady ? isStaff : Boolean(cachedUiHint?.isAdmin);
+  const panelLabel = isTeacher ? 'لوحة المعلم' : isLibrarian ? 'لوحة المكتبة' : 'لوحة الإدارة';
+  const roleHeaderLabel = (() => {
+    if (isFullAdmin) return 'حساب إدارة المنصة';
+    if (isAdmin) return 'حساب مشرف (عرض فقط)';
+    if (adminRole) return `حساب ${ADMIN_ROLE_LABELS[adminRole]}`;
+    return 'حساب فريق المنصة';
+  })();
+
   const displayName = (() => {
     if (!authReady) return cachedUiHint?.displayName || '';
     if (!user) return '';
-    if (isAdmin) {
-      return adminDisplayName || (cachedUiHint?.uid === user.uid ? cachedUiHint.displayName : '') || 'الإدارة';
+    if (isStaff) {
+      return adminDisplayName || (cachedUiHint?.uid === user.uid ? cachedUiHint.displayName : '') || (isTeacher ? 'المعلم' : isLibrarian ? 'المكتبة' : 'الإدارة');
     }
     // Never flash Google's email displayName for students — only platform profile name or cached hint
     if (profile?.displayName) return profile.displayName;
@@ -53,11 +68,11 @@ export const Header: React.FC = () => {
   const avatarPhotoURL = (() => {
     if (!authReady) return cachedUiHint?.photoURL || '';
     if (!user) return '';
-    if (isAdmin) return adminPhotoURL || user.photoURL || '';
+    if (isStaff) return adminPhotoURL || user.photoURL || '';
     return profile?.photoURL || user.photoURL || (cachedUiHint?.uid === user.uid ? cachedUiHint.photoURL : '') || '';
   })();
 
-  const showStudentUnread = !effectiveIsAdmin && unreadCount > 0;
+  const showStudentUnread = !effectiveIsStaff && unreadCount > 0;
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
@@ -137,11 +152,16 @@ export const Header: React.FC = () => {
                 <>
                   <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
                   <div className="absolute left-0 mt-2 w-56 z-20 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg py-1.5">
-                    {isAdmin && (
+                    {isStaff && (
                       <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800 mb-1">
                         <div className="text-xs font-bold text-[#0B57D0] dark:text-blue-400">
-                          {isFullAdmin ? 'حساب إدارة المنصة' : 'حساب مشرف (عرض فقط)'}
+                          {roleHeaderLabel}
                         </div>
+                        {adminMember?.specialty && (
+                          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
+                            {adminMember.specialty}
+                          </div>
+                        )}
                         <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
                       </div>
                     )}
@@ -151,7 +171,7 @@ export const Header: React.FC = () => {
                       className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                     >
                       <User className="w-4 h-4 text-slate-500" />
-                      {isAdmin ? 'بيانات حساب الإدارة' : 'الملف الشخصي'}
+                      {isStaff ? 'بيانات حسابي' : 'الملف الشخصي'}
                     </Link>
                     <Link
                       to="/notifications"
@@ -168,7 +188,7 @@ export const Header: React.FC = () => {
                         </span>
                       )}
                     </Link>
-                    {!isAdmin && (
+                    {!isStaff && (
                       <Link
                         to="/practice"
                         onClick={() => setMenuOpen(false)}
@@ -177,14 +197,14 @@ export const Header: React.FC = () => {
                         تدريب على الأخطاء
                       </Link>
                     )}
-                    {isAdmin && (
+                    {isStaff && (
                       <Link
                         to="/admin"
                         onClick={() => setMenuOpen(false)}
                         className="flex items-center gap-2.5 px-4 py-2 text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50/70 dark:hover:bg-slate-800"
                       >
                         <ShieldCheck className="w-4 h-4" />
-                        لوحة الإدارة
+                        {panelLabel}
                       </Link>
                     )}
                     <button
@@ -260,13 +280,13 @@ export const Header: React.FC = () => {
               {link.label}
             </Link>
           ))}
-          {isAdmin && (
+          {isStaff && (
             <Link
               to="/admin"
               onClick={() => setMobileNavOpen(false)}
               className="rounded-lg px-3 py-2.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800"
             >
-              لوحة الإدارة
+              {panelLabel}
             </Link>
           )}
         </div>

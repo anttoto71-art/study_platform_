@@ -39,15 +39,20 @@ import {
 } from '../lib/firebase';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
+  DEFAULT_LIBRARY_INFO,
   DEFAULT_SETTINGS,
   DEFAULT_SUBJECT_NAMES,
   getGradeShort,
   isSupportedGrade,
+  type AdminMember,
   type AdminRole,
+  type LibraryInfoSettings,
   type NotificationActivityItem,
   type PlatformSettings,
+  type PublicStaffMember,
   type StudentProfile,
   type SubjectItem,
+  type UserRoleTag,
 } from '../types';
 import {getStoredSubject, getStoredTheme, setStoredSubject, setStoredTheme} from '../utils/storage';
 import {isValidEgyptianPhone, naturalCompareAr, normalizeArabicSearch} from '../utils/arabic';
@@ -92,7 +97,13 @@ function readUiHint(): UiUserHint | null {
       displayName: typeof parsed.displayName === 'string' ? parsed.displayName.slice(0, 100) : '',
       photoURL: typeof parsed.photoURL === 'string' ? parsed.photoURL.slice(0, 500) : '',
       isAdmin: Boolean(parsed.isAdmin),
-      role: parsed.role === 'admin' || parsed.role === 'viewer' ? parsed.role : null,
+      role:
+        parsed.role === 'admin' ||
+        parsed.role === 'viewer' ||
+        parsed.role === 'teacher' ||
+        parsed.role === 'librarian'
+          ? parsed.role
+          : null,
     };
   } catch {
     return null;
@@ -119,11 +130,18 @@ interface AppContextValue {
   profile: StudentProfile | null;
   needsProfileCompletion: boolean;
   adminRole: AdminRole | null;
+  adminMember: AdminMember | null;
   adminDisplayName: string;
   adminPhotoURL: string;
   updateAdminDisplayName: (newName: string) => Promise<boolean>;
   isAdmin: boolean;
   isFullAdmin: boolean;
+  isTeacher: boolean;
+  isLibrarian: boolean;
+  isStaff: boolean;
+  isStaffSuspended: boolean;
+  libraryInfo: LibraryInfoSettings;
+  publicStaff: PublicStaffMember[];
   settings: PlatformSettings;
   theme: 'light' | 'dark';
   unreadCount: number;
@@ -156,8 +174,11 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const [cachedUiHint, setCachedUiHint] = useState<UiUserHint | null>(() => readUiHint());
   const [profile, setProfile] = useState<StudentProfile | null>(null);
   const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
+  const [adminMember, setAdminMember] = useState<AdminMember | null>(null);
   const [adminDisplayName, setAdminDisplayName] = useState('');
   const [adminPhotoURL, setAdminPhotoURL] = useState('');
+  const [libraryInfo, setLibraryInfo] = useState<LibraryInfoSettings>(DEFAULT_LIBRARY_INFO);
+  const [publicStaff, setPublicStaff] = useState<PublicStaffMember[]>([]);
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => getStoredTheme());
   const [unreadCount, setUnreadCount] = useState(0);
@@ -273,8 +294,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const loadUserRecords = useCallback(
     async (firebaseUser: User) => {
-      // 1. Check Admin/Viewer role
+      // 1. Check Admin/Viewer/Teacher/Librarian role
       let role: AdminRole | null = null;
+      let loadedMember: AdminMember | null = null;
       let existingAdminName = '';
       let existingAdminPhoto = '';
       if (firebaseUser.emailVerified && firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL) {
@@ -283,33 +305,84 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       try {
         const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
         if (adminSnap.exists()) {
-          const data = adminSnap.data() as {role?: AdminRole; displayName?: string; photoURL?: string};
-          if (!role && (data.role === 'admin' || data.role === 'viewer')) {
+          const data = adminSnap.data() as AdminMember;
+          loadedMember = {...data, uid: firebaseUser.uid};
+          if (
+            !role &&
+            (data.role === 'admin' ||
+              data.role === 'viewer' ||
+              data.role === 'teacher' ||
+              data.role === 'librarian')
+          ) {
             role = data.role;
           }
           existingAdminName = (data.displayName || '').trim().slice(0, 100);
           existingAdminPhoto = (data.photoURL || '').trim().slice(0, 500);
         }
       } catch {
-        // non-admin user
+        // non-staff user
       }
       setAdminRole(role);
+      setAdminMember(loadedMember);
 
-      // 2. Admins are NEVER students (no grade, no school, no student profile).
+      // 2. Staff accounts (admin/viewer/teacher/librarian) are NEVER students.
       if (role !== null) {
         setProfile(null);
-        const resolvedName = (existingAdminName || firebaseUser.displayName || 'الإدارة').trim().slice(0, 100);
+        const googleProviderName = (
+          firebaseUser.providerData?.find((p) => p.providerId === 'google.com')?.displayName || ''
+        )
+          .trim()
+          .slice(0, 100);
+        const authDisplayName = (firebaseUser.displayName || '').trim().slice(0, 100);
+        const latestGoogleName = googleProviderName || authDisplayName;
+        const lastGoogleKey = `study_admin_last_google_name_${firebaseUser.uid}`;
+        const customFlagKey = `study_admin_custom_name_${firebaseUser.uid}`;
+
+        let lastGoogleName = '';
+        let hasCustomName = false;
+        try {
+          lastGoogleName = (localStorage.getItem(lastGoogleKey) || '').trim();
+          hasCustomName = localStorage.getItem(customFlagKey) === '1';
+        } catch {
+          // ignore storage errors
+        }
+
+        const googleNameChanged =
+          Boolean(latestGoogleName) &&
+          ((Boolean(lastGoogleName) && latestGoogleName !== lastGoogleName) ||
+            (!hasCustomName && Boolean(existingAdminName) && latestGoogleName !== existingAdminName));
+
+        const resolvedName = (
+          googleNameChanged
+            ? latestGoogleName
+            : existingAdminName || latestGoogleName || (role === 'teacher' ? 'المعلم' : role === 'librarian' ? 'المكتبة' : 'الإدارة')
+        )
+          .trim()
+          .slice(0, 100);
         const resolvedPhoto = (firebaseUser.photoURL || existingAdminPhoto || '').trim().slice(0, 500);
+
         setAdminDisplayName(resolvedName);
         setAdminPhotoURL(resolvedPhoto);
         updateHint({
           uid: firebaseUser.uid,
           displayName: resolvedName,
           photoURL: resolvedPhoto,
-          isAdmin: true,
+          isAdmin: role === 'admin' || role === 'viewer',
           role,
         });
-        // Seed or refresh admin record photoURL (never overwrite a customized displayName)
+
+        try {
+          if (latestGoogleName) {
+            localStorage.setItem(lastGoogleKey, latestGoogleName);
+          }
+          if (googleNameChanged) {
+            localStorage.removeItem(customFlagKey);
+          }
+        } catch {
+          // ignore storage errors
+        }
+
+        // Seed or sync admin record displayName/photoURL across Firestore when missing or Google name changed
         if (role === 'admin' && firebaseUser.emailVerified) {
           const adminRef = doc(db, 'admins', firebaseUser.uid);
           if (!existingAdminName) {
@@ -322,8 +395,21 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
               createdBy: firebaseUser.uid,
               createdAt: serverTimestamp(),
             }).catch(() => {});
+          } else if (googleNameChanged) {
+            const patch: Record<string, unknown> = {displayName: resolvedName};
+            if (resolvedPhoto) patch.photoURL = resolvedPhoto;
+            void updateDoc(adminRef, patch).catch(() => {});
+            void propagateAdminDisplayName({
+              uid: firebaseUser.uid,
+              newName: resolvedName,
+              oldName: existingAdminName,
+              photoURL: resolvedPhoto,
+            });
           } else if (resolvedPhoto && resolvedPhoto !== existingAdminPhoto) {
             void updateDoc(adminRef, {photoURL: resolvedPhoto}).catch(() => {});
+          }
+          if (googleNameChanged && authDisplayName !== resolvedName && auth.currentUser) {
+            void updateProfile(auth.currentUser, {displayName: resolvedName}).catch(() => {});
           }
           void deleteDoc(doc(db, 'students', firebaseUser.uid)).catch(() => {});
           void deleteDoc(doc(db, 'leaderboardEntries', firebaseUser.uid)).catch(() => {});
@@ -383,9 +469,8 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   );
 
   const refreshUnreadCount = useCallback(async () => {
-    const isAdminAccount = adminRole === 'admin' || adminRole === 'viewer';
-    // Admins create platform notifications — do not display unread badges for them.
-    if (!user || isAdminAccount || !profile) {
+    const isAnyStaff = adminRole !== null;
+    if (!user || isAnyStaff || !profile) {
       setUnreadCount(0);
       return;
     }
@@ -411,6 +496,35 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         if (snap.exists()) {
           setSettings({...DEFAULT_SETTINGS, ...(snap.data() as PlatformSettings)});
         }
+      },
+      () => {},
+    );
+    return unsub;
+  }, []);
+
+  // Live real-time listener for public library phone/contact info
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'libraryInfo'),
+      (snap) => {
+        if (snap.exists()) {
+          setLibraryInfo({...DEFAULT_LIBRARY_INFO, ...(snap.data() as LibraryInfoSettings)});
+        }
+      },
+      () => {},
+    );
+    return unsub;
+  }, []);
+
+  // Live real-time listener for public staff directory (teachers' specialization visible to everyone)
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'publicStaff'), limit(80)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({...(d.data() as PublicStaffMember), uid: d.id}))
+          .sort((a, b) => naturalCompareAr(a.displayName, b.displayName));
+        setPublicStaff(list);
       },
       () => {},
     );
@@ -452,6 +566,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         } else {
           setProfile(null);
           setAdminRole(null);
+          setAdminMember(null);
           setAdminDisplayName('');
           setAdminPhotoURL('');
           setUnreadCount(0);
@@ -474,12 +589,18 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const userEmailVerified = Boolean(user?.emailVerified);
   const isAdminAccount = adminRole === 'admin' || adminRole === 'viewer';
   const isFullAdminFlag = adminRole === 'admin';
+  const isTeacherFlag = adminRole === 'teacher' && adminMember?.isActive !== false;
+  const isLibrarianFlag = adminRole === 'librarian' && adminMember?.isActive !== false;
+  const isStaffSuspendedFlag =
+    (adminRole === 'teacher' || adminRole === 'librarian') && adminMember?.isActive === false;
+  const isAnyStaffAccount = adminRole !== null;
+  const isActiveStaffAccount = isAdminAccount || isTeacherFlag || isLibrarianFlag;
   const studentGradeForBadge = profile?.gradeId ?? null;
   const hasProfile = Boolean(profile);
 
-  // Live real-time listener for non-admin student profile (keeps name, photo & grade synced everywhere)
+  // Live real-time listener for non-staff student profile (keeps name, photo & grade synced everywhere)
   useEffect(() => {
-    if (!authReady || !userUid || isAdminAccount) return;
+    if (!authReady || !userUid || isAnyStaffAccount) return;
     const unsub = onSnapshot(
       doc(db, 'students', userUid),
       (snap) => {
@@ -502,17 +623,28 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       () => {},
     );
     return unsub;
-  }, [authReady, userUid, isAdminAccount, updateHint, user?.photoURL]);
+  }, [authReady, userUid, isAnyStaffAccount, updateHint, user?.photoURL]);
 
-  // Live real-time listener for admin/viewer doc (propagates name changes instantly across tabs/devices)
+  // Live real-time listener for staff doc (propagates role, specialty, permissions & active status instantly)
   useEffect(() => {
-    if (!authReady || !userUid || !isAdminAccount) return;
+    if (!authReady || !userUid || !isAnyStaffAccount) return;
     const unsub = onSnapshot(
       doc(db, 'admins', userUid),
       (snap) => {
         if (!snap.exists()) return;
-        const data = snap.data() as {displayName?: string; photoURL?: string; role?: AdminRole};
-        const nextName = (data.displayName || user?.displayName || 'الإدارة').trim().slice(0, 100);
+        const data = snap.data() as AdminMember;
+        setAdminMember({...data, uid: userUid});
+        const nextRole: AdminRole =
+          data.role === 'admin' ||
+          data.role === 'viewer' ||
+          data.role === 'teacher' ||
+          data.role === 'librarian'
+            ? data.role
+            : adminRole ?? 'viewer';
+        setAdminRole(nextRole);
+        const fallbackLabel =
+          nextRole === 'teacher' ? 'المعلم' : nextRole === 'librarian' ? 'المكتبة' : 'الإدارة';
+        const nextName = (data.displayName || user?.displayName || fallbackLabel).trim().slice(0, 100);
         const nextPhoto = (user?.photoURL || data.photoURL || '').trim().slice(0, 500);
         setAdminDisplayName(nextName);
         setAdminPhotoURL(nextPhoto);
@@ -520,21 +652,21 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           uid: userUid,
           displayName: nextName,
           photoURL: nextPhoto,
-          isAdmin: true,
-          role: data.role === 'admin' || data.role === 'viewer' ? data.role : adminRole,
+          isAdmin: nextRole === 'admin' || nextRole === 'viewer',
+          role: nextRole,
         });
       },
       () => {},
     );
     return unsub;
-  }, [authReady, userUid, isAdminAccount, adminRole, updateHint, user?.displayName, user?.photoURL]);
+  }, [authReady, userUid, isAnyStaffAccount, adminRole, updateHint, user?.displayName, user?.photoURL]);
 
   const studentDisplayName = profile?.displayName ?? '';
   const studentPhotoForSync = (profile?.photoURL || user?.photoURL || '').trim().slice(0, 500);
 
   // Sync non-PII classmate directory entry for same-grade @mentions (guarded against no-op writes)
   useEffect(() => {
-    if (!authReady || !profileReady || !userUid || !userEmailVerified || isAdminAccount || !hasProfile) return;
+    if (!authReady || !profileReady || !userUid || !userEmailVerified || isAnyStaffAccount || !hasProfile) return;
     const cleanName = studentDisplayName.trim().slice(0, 100);
     if (!cleanName || studentGradeForBadge === null || !isSupportedGrade(studentGradeForBadge)) return;
     const syncKey = `classmate_synced_${userUid}`;
@@ -562,11 +694,11 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       .catch((err) => {
         console.warn('Classmate directory sync failed:', err);
       });
-  }, [authReady, profileReady, userUid, userEmailVerified, isAdminAccount, hasProfile, studentDisplayName, studentGradeForBadge, studentPhotoForSync]);
+  }, [authReady, profileReady, userUid, userEmailVerified, isAnyStaffAccount, hasProfile, studentDisplayName, studentGradeForBadge, studentPhotoForSync]);
 
-  // Live real-time listener for student unread notification count (admins always see 0)
+  // Live real-time listener for student unread notification count (staff accounts always see 0)
   useEffect(() => {
-    if (!authReady || !profileReady || !userUid || isAdminAccount || !hasProfile) {
+    if (!authReady || !profileReady || !userUid || isAnyStaffAccount || !hasProfile) {
       setUnreadCount(0);
       return;
     }
@@ -631,19 +763,19 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       unsubReads();
       unsubHidden();
     };
-  }, [authReady, profileReady, userUid, isAdminAccount, hasProfile, studentGradeForBadge]);
+  }, [authReady, profileReady, userUid, isAnyStaffAccount, hasProfile, studentGradeForBadge]);
 
   // Real-time presence heartbeat (presence/{uid} + presence/admin_status for full admin)
   const presenceDisplayName = (
-    isAdminAccount
-      ? adminDisplayName || user?.displayName || 'الإدارة'
+    isAnyStaffAccount
+      ? adminDisplayName || user?.displayName || (isTeacherFlag ? 'المعلم' : isLibrarianFlag ? 'المكتبة' : 'الإدارة')
       : profile?.displayName || (cachedUiHint?.uid === userUid ? cachedUiHint.displayName : '') || 'طالب'
   )
     .trim()
     .slice(0, 100);
 
   const presencePhotoURL = (
-    isAdminAccount
+    isAnyStaffAccount
       ? adminPhotoURL || user?.photoURL || ''
       : profile?.photoURL || user?.photoURL || ''
   )
@@ -652,13 +784,18 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   useEffect(() => {
     if (!authReady || !profileReady || !userUid || !userEmailVerified) return;
-    if (!isAdminAccount && !hasProfile) return;
+    if (!isActiveStaffAccount && !hasProfile) return;
+    if (isStaffSuspendedFlag) return;
 
-    const role: 'student' | 'admin' | 'viewer' = isFullAdminFlag
+    const role: UserRoleTag = isFullAdminFlag
       ? 'admin'
       : isAdminAccount
         ? 'viewer'
-        : 'student';
+        : isTeacherFlag
+          ? 'teacher'
+          : isLibrarianFlag
+            ? 'librarian'
+            : 'student';
 
     let hideTimer: number | null = null;
     let lastOnlineWriteAt = 0;
@@ -772,8 +909,12 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     profileReady,
     userUid,
     userEmailVerified,
+    isActiveStaffAccount,
+    isStaffSuspendedFlag,
     isAdminAccount,
     isFullAdminFlag,
+    isTeacherFlag,
+    isLibrarianFlag,
     hasProfile,
     studentGradeForBadge,
     presenceDisplayName,
@@ -783,13 +924,18 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   // Silently ensure Web Push subscription stays synced once user already granted permission
   useEffect(() => {
     if (!authReady || !profileReady || !userUid || !userEmailVerified) return;
-    if (!isAdminAccount && !hasProfile) return;
+    if (!isActiveStaffAccount && !hasProfile) return;
+    if (isStaffSuspendedFlag) return;
     if (getNotificationPermission() !== 'granted') return;
-    const role: 'student' | 'admin' | 'viewer' = isFullAdminFlag
+    const role: UserRoleTag = isFullAdminFlag
       ? 'admin'
       : isAdminAccount
         ? 'viewer'
-        : 'student';
+        : isTeacherFlag
+          ? 'teacher'
+          : isLibrarianFlag
+            ? 'librarian'
+            : 'student';
     const syncPush = () => {
       void subscribeToWebPush({
         uid: userUid,
@@ -809,7 +955,20 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
     }
     return undefined;
-  }, [authReady, profileReady, userUid, userEmailVerified, isAdminAccount, isFullAdminFlag, hasProfile, studentGradeForBadge]);
+  }, [
+    authReady,
+    profileReady,
+    userUid,
+    userEmailVerified,
+    isActiveStaffAccount,
+    isStaffSuspendedFlag,
+    isAdminAccount,
+    isFullAdminFlag,
+    isTeacherFlag,
+    isLibrarianFlag,
+    hasProfile,
+    studentGradeForBadge,
+  ]);
 
   // Real-time admin alert listener for student reactions & comments on notifications
   useEffect(() => {
@@ -883,11 +1042,15 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const logout = useCallback(async () => {
     try {
       if (user?.uid && user.emailVerified) {
-        const role: 'student' | 'admin' | 'viewer' = isFullAdminFlag
+        const role: UserRoleTag = isFullAdminFlag
           ? 'admin'
           : isAdminAccount
             ? 'viewer'
-            : 'student';
+            : isTeacherFlag
+              ? 'teacher'
+              : isLibrarianFlag
+                ? 'librarian'
+                : 'student';
         const offlinePayload: Record<string, unknown> = {
           uid: user.uid,
           displayName: presenceDisplayName || (role === 'student' ? 'طالب' : 'الإدارة'),
@@ -909,7 +1072,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         };
         if (presencePhotoURL) adminOfflineStatus.photoURL = presencePhotoURL;
         await Promise.allSettled([
-          setDoc(doc(db, 'presence', user.uid), offlinePayload),
+          !isStaffSuspendedFlag ? setDoc(doc(db, 'presence', user.uid), offlinePayload) : Promise.resolve(),
           isFullAdminFlag
             ? setDoc(doc(db, 'presence', 'admin_status'), adminOfflineStatus)
             : Promise.resolve(),
@@ -921,6 +1084,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       setDriveConnected(false);
       setProfile(null);
       setAdminRole(null);
+      setAdminMember(null);
       setAdminDisplayName('');
       setAdminPhotoURL('');
       setUnreadCount(0);
@@ -929,7 +1093,19 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     } catch {
       showToast('حدث خطأ أثناء تسجيل الخروج', 'error');
     }
-  }, [user, isFullAdminFlag, isAdminAccount, presenceDisplayName, presencePhotoURL, studentGradeForBadge, updateHint, showToast]);
+  }, [
+    user,
+    isFullAdminFlag,
+    isAdminAccount,
+    isTeacherFlag,
+    isLibrarianFlag,
+    isStaffSuspendedFlag,
+    presenceDisplayName,
+    presencePhotoURL,
+    studentGradeForBadge,
+    updateHint,
+    showToast,
+  ]);
 
   const updateAdminDisplayName = useCallback(
     async (rawName: string): Promise<boolean> => {
@@ -974,7 +1150,22 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           });
         }
 
-        // 3. Update local UI immediately
+        // 3. Update local UI immediately & mark custom override against current Google name
+        try {
+          const currentGoogleName = (
+            user.providerData?.find((p) => p.providerId === 'google.com')?.displayName ||
+            user.displayName ||
+            ''
+          )
+            .trim()
+            .slice(0, 100);
+          if (currentGoogleName) {
+            localStorage.setItem(`study_admin_last_google_name_${user.uid}`, currentGoogleName);
+          }
+          localStorage.setItem(`study_admin_custom_name_${user.uid}`, '1');
+        } catch {
+          // ignore storage errors
+        }
         setAdminDisplayName(cleanName);
         if (photo) setAdminPhotoURL(photo);
         updateHint({
@@ -1065,12 +1256,16 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const isAdmin = adminRole === 'admin' || adminRole === 'viewer';
   const isFullAdmin = adminRole === 'admin';
+  const isTeacher = isTeacherFlag;
+  const isLibrarian = isLibrarianFlag;
+  const isStaff = isAdmin || isTeacher || isLibrarian;
+  const isStaffSuspended = isStaffSuspendedFlag;
 
   const needsProfileCompletion = Boolean(
     authReady &&
       profileReady &&
       user &&
-      !isAdmin &&
+      !isAnyStaffAccount &&
       (!profile ||
         !profile.phone ||
         !/^01[0-9]{9}$/.test(profile.phone) ||
@@ -1089,11 +1284,18 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         profile,
         needsProfileCompletion,
         adminRole,
+        adminMember,
         adminDisplayName,
         adminPhotoURL,
         updateAdminDisplayName,
         isAdmin,
         isFullAdmin,
+        isTeacher,
+        isLibrarian,
+        isStaff,
+        isStaffSuspended,
+        libraryInfo,
+        publicStaff,
         settings,
         theme,
         unreadCount,
