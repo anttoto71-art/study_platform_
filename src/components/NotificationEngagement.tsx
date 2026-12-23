@@ -50,6 +50,7 @@ interface NotificationEngagementProps {
   user: User;
   isAdmin: boolean;
   isFullAdmin: boolean;
+  userRoleTag?: UserRoleTag;
   displayName: string;
   photoURL?: string;
   studentGradeId?: number | null;
@@ -99,6 +100,7 @@ interface CommentReactionsProps {
   user: User;
   isAdmin: boolean;
   isFullAdmin: boolean;
+  userRoleTag: UserRoleTag;
   canWrite: boolean;
   safeName: string;
   safePhotoURL: string;
@@ -114,7 +116,7 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
   comment,
   user,
   isAdmin,
-  isFullAdmin,
+  userRoleTag,
   canWrite,
   safeName,
   safePhotoURL,
@@ -227,7 +229,7 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
         const createPayload: Record<string, unknown> = {
           uid: user.uid,
           userName: safeName,
-          role: isFullAdmin ? 'admin' : 'student',
+          role: userRoleTag,
           emoji,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -371,6 +373,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   user,
   isAdmin,
   isFullAdmin,
+  userRoleTag,
   displayName,
   photoURL,
   studentGradeId,
@@ -408,8 +411,9 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const commentsListRef = useRef<HTMLDivElement | null>(null);
 
+  const resolvedRoleTag: UserRoleTag = userRoleTag ?? (isFullAdmin ? 'admin' : isAdmin ? 'viewer' : 'student');
   const isViewerOnly = isAdmin && !isFullAdmin;
-  const canWrite = !isViewerOnly && (isFullAdmin || !isCurrentUserBlocked);
+  const canWrite = !isViewerOnly && (isFullAdmin || resolvedRoleTag === 'teacher' || resolvedRoleTag === 'librarian' || !isCurrentUserBlocked);
 
   useEffect(() => {
     const unsubReactions = onSnapshot(
@@ -649,7 +653,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
         const createPayload: Record<string, unknown> = {
           uid: user.uid,
           userName: safeName,
-          role: isFullAdmin ? 'admin' : 'student',
+          role: resolvedRoleTag,
           emoji,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -728,7 +732,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       const payload: Record<string, unknown> = {
         uid: user.uid,
         userName: safeName,
-        role: isFullAdmin ? 'admin' : 'student',
+        role: resolvedRoleTag,
         text,
         createdAt: serverTimestamp(),
       };
@@ -1361,6 +1365,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                         user={user}
                         isAdmin={isAdmin}
                         isFullAdmin={isFullAdmin}
+                        userRoleTag={resolvedRoleTag}
                         canWrite={canWrite}
                         safeName={safeName}
                         safePhotoURL={safePhotoURL}

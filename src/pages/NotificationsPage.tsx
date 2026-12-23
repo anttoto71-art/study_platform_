@@ -30,6 +30,10 @@ export const NotificationsPage: React.FC = () => {
     profile,
     isAdmin,
     isFullAdmin,
+    isStaff,
+    isTeacher,
+    isLibrarian,
+    adminRole,
     adminDisplayName,
     adminPhotoURL,
     unreadCount,
@@ -59,7 +63,7 @@ export const NotificationsPage: React.FC = () => {
   });
 
   const userUid = user?.uid ?? null;
-  const studentGradeId = !isAdmin && profile ? profile.gradeId : null;
+  const studentGradeId = !isStaff && profile ? profile.gradeId : null;
 
   useEffect(() => {
     if (!authReady) return;
@@ -513,22 +517,33 @@ export const NotificationsPage: React.FC = () => {
                   user={user}
                   isAdmin={isAdmin}
                   isFullAdmin={isFullAdmin}
+                  userRoleTag={
+                    adminRole === 'admin'
+                      ? 'admin'
+                      : adminRole === 'viewer'
+                        ? 'viewer'
+                        : isTeacher
+                          ? 'teacher'
+                          : isLibrarian
+                            ? 'librarian'
+                            : 'student'
+                  }
                   displayName={
-                    isAdmin
-                      ? adminDisplayName || user.displayName || 'إدارة المنصة'
+                    isStaff
+                      ? adminDisplayName || user.displayName || (isTeacher ? 'المعلم' : isLibrarian ? 'المكتبة' : 'إدارة المنصة')
                       : profile?.displayName || user.displayName || 'طالب'
                   }
                   photoURL={
-                    isAdmin
+                    isStaff
                       ? adminPhotoURL || user.photoURL || ''
                       : profile?.photoURL || user.photoURL || ''
                   }
-                  studentGradeId={!isAdmin ? profile?.gradeId : null}
+                  studentGradeId={!isStaff ? profile?.gradeId : null}
                   gradeClassmates={gradeClassmates}
-                  isCurrentUserBlocked={!isAdmin && isCurrentUserBlocked}
+                  isCurrentUserBlocked={!isStaff && isCurrentUserBlocked}
                   blockedUids={isAdmin ? blockedUids : undefined}
                   onToggleBlockStudent={isFullAdmin ? handleToggleBlockStudent : undefined}
-                  onStudentInteract={isAdmin ? undefined : () => void markRead(n.id)}
+                  onStudentInteract={isStaff ? undefined : () => void markRead(n.id)}
                   defaultOpenComments={n.id === targetNotifId && Boolean(targetCommentId)}
                   initialHighlightCommentId={n.id === targetNotifId ? targetCommentId : null}
                   showToast={showToast}

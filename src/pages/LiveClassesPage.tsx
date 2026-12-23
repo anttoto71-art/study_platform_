@@ -84,7 +84,7 @@ function tsToMs(ts?: TimestampLike | null): number {
 }
 
 export const LiveClassesPage: React.FC = () => {
-  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, isTeacher, adminMember, loginWithGoogle, showToast} = useApp();
+  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, isTeacher, isStaff, adminDisplayName, adminMember, loginWithGoogle, showToast} = useApp();
   const canManageLiveNav = isAdmin || (isTeacher && adminMember?.canLive !== false);
 
   const [sessions, setSessions] = useState<LiveSession[]>([]);
@@ -107,7 +107,7 @@ export const LiveClassesPage: React.FC = () => {
   });
 
   const userUid = user?.uid ?? null;
-  const studentGradeId = !isAdmin && profile ? profile.gradeId : null;
+  const studentGradeId = !isStaff && profile ? profile.gradeId : null;
 
   const activeSession = useMemo(
     () => (activeSessionId ? sessions.find((s) => s.id === activeSessionId) ?? null : null),
@@ -261,14 +261,14 @@ export const LiveClassesPage: React.FC = () => {
 
   const visibleSessions = useMemo(() => {
     return sessions.filter((s) => {
-      if (isAdmin) {
+      if (isAdmin || isTeacher) {
         return gradeFilter === 'all' ? true : s.gradeId === gradeFilter;
       }
       // Assigned host always sees their hosted session even if another grade
       if (userUid && s.hostUid === userUid) return true;
       return s.gradeId === 0 || (studentGradeId !== null && s.gradeId === studentGradeId);
     });
-  }, [sessions, isAdmin, gradeFilter, studentGradeId, userUid]);
+  }, [sessions, isAdmin, isTeacher, gradeFilter, studentGradeId, userUid]);
 
   const liveNow = useMemo(
     () => visibleSessions.filter((s) => s.status === 'live'),
@@ -357,7 +357,9 @@ export const LiveClassesPage: React.FC = () => {
         }
 
         const joinName = (
-          isAdmin ? user.displayName || 'المعلم / الإدارة' : profile?.displayName || user.displayName || 'طالب'
+          isStaff
+            ? adminDisplayName || user.displayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')
+            : profile?.displayName || user.displayName || 'طالب'
         )
           .trim()
           .slice(0, 80);
@@ -414,7 +416,7 @@ export const LiveClassesPage: React.FC = () => {
         setJoiningId(null);
       }
     },
-    [user, isAdmin, isFullAdmin, profile, recordAttendance, recordProviderUsageTick, showToast],
+    [user, isAdmin, isFullAdmin, isStaff, isTeacher, adminDisplayName, profile, recordAttendance, recordProviderUsageTick, showToast],
   );
 
   const handleToggleSessionStatus = useCallback(
@@ -518,11 +520,11 @@ export const LiveClassesPage: React.FC = () => {
 
   const kickedUidSet = useMemo(() => new Set(kickedList.map((k) => k.uid)), [kickedList]);
 
-  const displayName = isAdmin
-    ? user?.displayName || 'المعلم / الإدارة'
+  const displayName = isStaff
+    ? adminDisplayName || user?.displayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')
     : profile?.displayName || user?.displayName || 'طالب';
 
-  if (!authReady || (user && !profileReady && !isAdmin)) {
+  if (!authReady || (user && !profileReady && !isStaff)) {
     return (
       <main className="mx-auto max-w-6xl px-4 sm:px-6 py-10 space-y-4">
         <div className="h-10 w-56 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />

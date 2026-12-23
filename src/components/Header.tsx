@@ -5,7 +5,7 @@ import {useApp} from '../contexts/AppContext';
 import {ADMIN_ROLE_LABELS} from '../types';
 import {UserAvatar} from './UserAvatar';
 
-const NAV_LINKS = [
+const STUDENT_NAV_LINKS = [
   {to: '/', label: 'الرئيسية'},
   {to: '/library', label: 'المكتبة'},
   {to: '/print', label: 'الطباعة والمنتجات'},
@@ -13,6 +13,20 @@ const NAV_LINKS = [
   {to: '/live', label: 'الحصص المباشرة'},
   {to: '/results', label: 'نتايجي'},
   {to: '/leaderboard', label: 'لوحة الشرف'},
+];
+
+const STAFF_NAV_LINKS = [
+  {to: '/', label: 'الرئيسية'},
+  {to: '/library', label: 'المكتبة'},
+  {to: '/print', label: 'الطباعة والمنتجات'},
+  {to: '/exams', label: 'الامتحانات'},
+  {to: '/live', label: 'الحصص المباشرة'},
+];
+
+const LIBRARIAN_NAV_LINKS = [
+  {to: '/', label: 'الرئيسية'},
+  {to: '/print', label: 'الطباعة والمنتجات'},
+  {to: '/library', label: 'المكتبة'},
 ];
 
 export const Header: React.FC = () => {
@@ -58,6 +72,13 @@ export const Header: React.FC = () => {
     user && !isStaff && staffRequest && (staffRequest.status === 'pending' || staffRequest.status === 'rejected'),
   );
 
+  const navLinks = (() => {
+    if (isPendingStaff) return [];
+    if (isLibrarian) return LIBRARIAN_NAV_LINKS;
+    if (effectiveIsStaff) return STAFF_NAV_LINKS;
+    return STUDENT_NAV_LINKS;
+  })();
+
   const displayName = (() => {
     if (!authReady) return cachedUiHint?.displayName || '';
     if (!user) return '';
@@ -93,9 +114,9 @@ export const Header: React.FC = () => {
           منصة المذاكرة
         </Link>
 
-        {/* Zone 2: 5 concise single-line navigation links */}
-        <nav className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium min-w-0">
-          {NAV_LINKS.map((link) => (
+        {/* Zone 2: Role-tailored single-line navigation links */}
+        <nav className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium min-w-0">
+          {navLinks.map((link) => (
             <Link
               key={link.to}
               to={link.to}
@@ -110,8 +131,21 @@ export const Header: React.FC = () => {
           ))}
         </nav>
 
-        {/* Zone 3: Single primary action */}
+        {/* Zone 3: Direct panel shortcut for staff + primary actions */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+          {authReady && user && isStaff && (
+            <Link
+              to="/admin"
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                isActive('/admin')
+                  ? 'bg-[#0842A0] text-white'
+                  : 'bg-[#0B57D0] text-white hover:bg-[#0842A0]'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {panelLabel}
+            </Link>
+          )}
           {!authReady ? (
             cachedUiHint ? (
               <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 sm:px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0">
@@ -274,7 +308,17 @@ export const Header: React.FC = () => {
       {/* Mobile Navigation Panel */}
       {mobileNavOpen && (
         <div className="md:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 flex flex-col gap-1">
-          {NAV_LINKS.map((link) => (
+          {isStaff && (
+            <Link
+              to="/admin"
+              onClick={() => setMobileNavOpen(false)}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-3 py-2.5 text-sm font-bold text-white mb-1"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {panelLabel}
+            </Link>
+          )}
+          {navLinks.map((link) => (
             <Link
               key={link.to}
               to={link.to}
@@ -288,14 +332,10 @@ export const Header: React.FC = () => {
               {link.label}
             </Link>
           ))}
-          {isStaff && (
-            <Link
-              to="/admin"
-              onClick={() => setMobileNavOpen(false)}
-              className="rounded-lg px-3 py-2.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800"
-            >
-              {panelLabel}
-            </Link>
+          {isPendingStaff && (
+            <div className="px-3 py-2 text-xs text-amber-700 dark:text-amber-300 font-medium">
+              حسابك قيد مراجعة الإدارة. بيانات التواصل بالأسفل.
+            </div>
           )}
         </div>
       )}

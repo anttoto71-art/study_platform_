@@ -952,9 +952,9 @@ service cloud.firestore {
     match /libraryItems/{itemId} {
       allow get: if isValidId(itemId);
       allow list: if true;
-      allow create: if (isFullAdmin() || isActiveLibrarian()) && isValidId(itemId) && isValidLibraryItem(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if (isFullAdmin() || isActiveLibrarian()) && isValidId(itemId) && isValidLibraryItem(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'gradeId', 'folder', 'subject', 'description', 'fileUrl', 'fileSizeMb', 'pagesCount', 'orderIndex', 'isHealthy', 'updatedAt']);
-      allow delete: if isValidId(itemId) && (isFullAdmin() || (isActiveLibrarian() && existing().createdBy == request.auth.uid && staffCanDeleteOwn()));
+      allow create: if isFullAdmin() && isValidId(itemId) && isValidLibraryItem(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isFullAdmin() && isValidId(itemId) && isValidLibraryItem(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'gradeId', 'folder', 'subject', 'description', 'fileUrl', 'fileSizeMb', 'pagesCount', 'orderIndex', 'isHealthy', 'updatedAt']);
+      allow delete: if isValidId(itemId) && isFullAdmin();
     }
 
     match /exams/{examId} {

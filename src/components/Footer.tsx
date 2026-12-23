@@ -35,12 +35,16 @@ export const Footer: React.FC = () => {
             <Link to="/print" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
               المكتبة والطباعة ومنتجاتها
             </Link>
-            <Link to="/exams" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
-              الامتحانات الإلكترونية
-            </Link>
-            <Link to="/practice" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
-              تدريب على الأخطاء
-            </Link>
+            {!isLibrarian && (
+              <Link to="/exams" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+                الامتحانات الإلكترونية
+              </Link>
+            )}
+            {!isStaff && (
+              <Link to="/practice" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
+                تدريب على الأخطاء
+              </Link>
+            )}
           </div>
 
           <div className="flex flex-col items-start gap-3">

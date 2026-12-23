@@ -210,7 +210,7 @@ export const AdminPage: React.FC = () => {
       list.push('support');
       return list;
     }
-    if (isLibrarian) return ['print', 'content'];
+    if (isLibrarian) return ['print'];
     return [];
   }, [isAdmin, isTeacher, isLibrarian, adminMember?.canLive]);
 
@@ -536,7 +536,7 @@ export const AdminPage: React.FC = () => {
       );
     }
 
-    if (isAdmin || isLibrarian) {
+    if (isAdmin) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'libraryItems'), limit(200)),
