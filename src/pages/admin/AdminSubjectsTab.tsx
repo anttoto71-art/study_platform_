@@ -138,7 +138,7 @@ export const AdminSubjectsTab: React.FC<Props> = ({
         accessToken: token,
         onStatus: (msg) => setFolderStatus(msg),
       });
-      showToast(`تم تجهيز مجلدات «${sub.name}» داخل static data بنجاح`, 'success');
+      showToast(`تم تجهيز مجلدات «${sub.name}» بنجاح`, 'success');
     } catch (err) {
       if (err instanceof DriveAuthExpiredError) disconnectGoogleDrive();
       showToast(err instanceof Error ? err.message : 'تعذر إنشاء مجلدات المادة في Drive.', 'error');
@@ -202,9 +202,11 @@ export const AdminSubjectsTab: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">المواد الدراسية</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            كل مادة تقابل مجلدًا رئيسيًا داخل <span className="font-mono">static data</span> وبداخله نفس تقسيمة الصفوف والأقسام والامتحانات.
-          </p>
+          {isFullAdmin && (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              كل مادة تقابل مجلدًا رئيسيًا داخل <span className="font-mono">static data</span> وبداخله نفس تقسيمة الصفوف والأقسام والامتحانات.
+            </p>
+          )}
         </div>
         {isFullAdmin && subjects.length === 0 && (
           <button

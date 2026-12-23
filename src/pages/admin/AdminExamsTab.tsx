@@ -721,7 +721,10 @@ export const AdminExamsTab: React.FC<Props> = ({
               uploaded.fileId,
               `رفع ملف امتحان Word "${pendingDocxFile.name}" عند الحفظ إلى ${uploaded.drivePathLabel}`,
             );
-            showToast(`تم رفع نسخة Word في: ${uploaded.drivePathLabel}`, 'success');
+            showToast(
+              isFullAdmin ? `تم رفع نسخة Word في: ${uploaded.drivePathLabel}` : 'تم رفع نسخة Word بنجاح.',
+              'success',
+            );
             if (uploaded.shareWarning) {
               showToast(uploaded.shareWarning, 'info');
             }

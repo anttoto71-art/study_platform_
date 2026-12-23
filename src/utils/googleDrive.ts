@@ -377,56 +377,115 @@ export async function uploadFileToDrive(params: {
     mimeType: file.type || 'application/octet-stream',
   };
 
-  const form = new FormData();
-  form.append('metadata', new Blob([JSON.stringify(metadata)], {type: 'application/json'}));
-  form.append('file', file);
-
-  const uploaded = await new Promise<{
+  let uploaded: {
     id: string;
     name: string;
     mimeType?: string;
     size?: string;
-  }>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open(
-      'POST',
-      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size&supportsAllDrives=true',
+  };
+
+  if (file.size > 4 * 1024 * 1024) {
+    // Resumable upload handles arbitrarily large files reliably with live progress
+    const initResp = await fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size&supportsAllDrives=true',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': metadata.mimeType,
+          'X-Upload-Content-Length': String(file.size),
+        },
+        body: JSON.stringify(metadata),
+      },
     );
-    xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
-
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && ev.total > 0) {
-        onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
-      }
-    };
-
-    xhr.onload = () => {
-      if (xhr.status === 401) {
-        clearDriveAccessToken();
-        reject(new DriveAuthExpiredError());
-        return;
-      }
-      if (xhr.status < 200 || xhr.status >= 300) {
-        let errBody: DriveErrorPayload | null = null;
-        try {
-          errBody = JSON.parse(xhr.responseText) as DriveErrorPayload;
-        } catch {
-          errBody = null;
-        }
-        console.error('Google Drive upload error:', xhr.status, errBody);
-        reject(new Error(formatDriveError(xhr.status, errBody)));
-        return;
-      }
+    if (initResp.status === 401) {
+      clearDriveAccessToken();
+      throw new DriveAuthExpiredError();
+    }
+    if (!initResp.ok) {
+      let errBody: DriveErrorPayload | null = null;
       try {
-        resolve(JSON.parse(xhr.responseText));
+        errBody = (await initResp.json()) as DriveErrorPayload;
       } catch {
-        reject(new Error('تعذر قراءة استجابة Google Drive بعد الرفع.'));
+        errBody = null;
       }
-    };
+      throw new Error(formatDriveError(initResp.status, errBody));
+    }
+    const uploadUrl = initResp.headers.get('location');
+    if (!uploadUrl) {
+      throw new Error('تعذر بدء جلسة رفع الملف الكبير إلى Google Drive.');
+    }
+    uploaded = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', uploadUrl);
+      xhr.setRequestHeader('Content-Type', metadata.mimeType);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status < 200 || xhr.status >= 300) {
+          reject(new Error(`فشل رفع الملف الكبير (${xhr.status}).`));
+          return;
+        }
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new Error('تعذر قراءة استجابة Google Drive بعد الرفع.'));
+        }
+      };
+      xhr.onerror = () => reject(new Error('انقطع الاتصال أثناء رفع الملف إلى Google Drive.'));
+      xhr.send(file);
+    });
+  } else {
+    const form = new FormData();
+    form.append('metadata', new Blob([JSON.stringify(metadata)], {type: 'application/json'}));
+    form.append('file', file);
 
-    xhr.onerror = () => reject(new Error('انقطع الاتصال أثناء رفع الملف إلى Google Drive.'));
-    xhr.send(form);
-  });
+    uploaded = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(
+        'POST',
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size&supportsAllDrives=true',
+      );
+      xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+
+      xhr.onload = () => {
+        if (xhr.status === 401) {
+          clearDriveAccessToken();
+          reject(new DriveAuthExpiredError());
+          return;
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          let errBody: DriveErrorPayload | null = null;
+          try {
+            errBody = JSON.parse(xhr.responseText) as DriveErrorPayload;
+          } catch {
+            errBody = null;
+          }
+          console.error('Google Drive upload error:', xhr.status, errBody);
+          reject(new Error(formatDriveError(xhr.status, errBody)));
+          return;
+        }
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new Error('تعذر قراءة استجابة Google Drive بعد الرفع.'));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('انقطع الاتصال أثناء رفع الملف إلى Google Drive.'));
+      xhr.send(form);
+    });
+  }
 
   onProgress?.(100);
   const shareWarning = await makeDriveReaderLinkPermission(accessToken, uploaded.id);
@@ -732,4 +791,138 @@ export async function trashDriveFile(fileId: string, accessToken?: string | null
     },
   );
 }
+
+export function getDrivePreviewUrl(fileId: string): string {
+  return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
+}
+
+export function getDriveDirectDownloadUrl(fileId: string): string {
+  return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+}
+
+/**
+ * Initiates a server-authorized resumable Drive upload session so ANY user
+ * can upload arbitrarily large files straight into Google Drive without needing Drive login.
+ * Returns null if server-side Drive service account is not configured (HTTP 503).
+ */
+export async function uploadPrintFileViaServerResumable(params: {
+  file: File;
+  libraryName: string;
+  idToken: string;
+  onProgress?: (percent: number) => void;
+}): Promise<DriveUploadedFile | null> {
+  const {file, libraryName, idToken, onProgress} = params;
+  const initResp = await fetch('/api/print/drive/init-upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      libraryName,
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      fileSize: file.size,
+    }),
+  });
+
+  if (initResp.status === 503) {
+    return null;
+  }
+
+  const initJson = (await initResp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    uploadUrl?: string;
+    drivePathLabel?: string;
+    error?: string;
+  };
+  if (!initResp.ok || !initJson.ok || !initJson.uploadUrl) {
+    throw new Error(initJson.error || 'تعذر بدء رفع الملف إلى الخادم السحابي.');
+  }
+
+  const mimeType = file.type || 'application/octet-stream';
+  const uploaded = await new Promise<{id: string; name?: string; mimeType?: string; size?: string}>(
+    (resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', initJson.uploadUrl!);
+      xhr.setRequestHeader('Content-Type', mimeType);
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(96, Math.round((ev.loaded / ev.total) * 96)));
+        }
+      };
+
+      xhr.onload = () => {
+        if (xhr.status < 200 || xhr.status >= 300) {
+          reject(new Error(`تعذر رفع الملف إلى Google Drive (${xhr.status}).`));
+          return;
+        }
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new Error('تعذر قراءة استجابة Google Drive بعد اكتمال الرفع.'));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('انقطع الاتصال أثناء رفع الملف إلى Google Drive.'));
+      xhr.send(file);
+    },
+  );
+
+  if (!uploaded.id) {
+    throw new Error('لم يتم استلام معرّف الملف بعد الرفع.');
+  }
+
+  const finResp = await fetch('/api/print/drive/finalize-upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({fileId: uploaded.id}),
+  });
+  const finJson = (await finResp.json().catch(() => ({}))) as {
+    viewUrl?: string;
+    previewUrl?: string;
+  };
+
+  onProgress?.(100);
+  const byteSize = Number(uploaded.size) || file.size;
+  return {
+    fileId: uploaded.id,
+    fileName: uploaded.name || file.name,
+    viewUrl: finJson.viewUrl || `https://drive.google.com/file/d/${uploaded.id}/view`,
+    previewUrl: finJson.previewUrl || getDrivePreviewUrl(uploaded.id),
+    sizeMb: Math.max(0.01, Math.round((byteSize / (1024 * 1024)) * 100) / 100),
+    mimeType: uploaded.mimeType || mimeType,
+    drivePathLabel: initJson.drivePathLabel || `static data / ${DRIVE_LIBRARIES_ROOT_FOLDER} / ${libraryName}`,
+  };
+}
+
+/**
+ * Deletes (or trashes as fallback) a print-order file from Google Drive automatically via the server.
+ * Returns true if deleted/trashed via server, false if server Drive credentials are not configured.
+ */
+export async function deletePrintDriveFileViaServer(params: {
+  orderId: string;
+  fileId: string;
+  idToken: string;
+}): Promise<boolean> {
+  const resp = await fetch('/api/print/drive/delete', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.idToken}`,
+    },
+    body: JSON.stringify({orderId: params.orderId, fileId: params.fileId}),
+  });
+  if (resp.status === 503) return false;
+  if (!resp.ok) {
+    const err = (await resp.json().catch(() => ({}))) as {error?: string};
+    throw new Error(err.error || 'تعذر حذف الملف من Google Drive.');
+  }
+  return true;
+}
+
 

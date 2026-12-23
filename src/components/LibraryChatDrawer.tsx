@@ -46,6 +46,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
   const {user, profile, adminRole, adminDisplayName, loginWithGoogle, showToast} = useApp();
   const [threadData, setThreadData] = useState<LibraryChatThread | null>(null);
   const [messages, setMessages] = useState<LibraryChatMessage[]>([]);
+  const [optimisticMessages, setOptimisticMessages] = useState<LibraryChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -71,9 +72,17 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     .trim()
     .slice(0, 120);
 
-  // Subscribe to thread metadata first; attach messages listener only once thread exists
+  // Merge confirmed Firestore messages with any still-pending local optimistic sends
+  const displayMessages = useMemo(() => {
+    const seenIds = new Set(messages.map((m) => m.id));
+    const pending = optimisticMessages.filter((m) => !seenIds.has(m.id));
+    return pending.length > 0 ? [...messages, ...pending] : messages;
+  }, [messages, optimisticMessages]);
+
+  // Subscribe to thread metadata first; attach messages listener ONLY once thread is committed on server
   useEffect(() => {
     lastMarkedKeyRef.current = '';
+    setOptimisticMessages([]);
     if (!threadId || !user || !library) {
       setThreadData(null);
       setMessages([]);
@@ -82,6 +91,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     setLoading(true);
     let active = true;
     let unsubMsgs: (() => void) | null = null;
+    let retryTimer: number | null = null;
 
     const threadRef = doc(db, 'libraryChatThreads', threadId);
     const msgsQuery = query(
@@ -90,15 +100,61 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
       limit(120),
     );
 
-    const unsubThread = onSnapshot(
-      threadRef,
-      (snap) => {
-        if (!active) return;
-        if (!snap.exists()) {
+    const detachMsgs = () => {
+      if (unsubMsgs) {
+        unsubMsgs();
+        unsubMsgs = null;
+      }
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const attachMsgs = (attempt = 0) => {
+      if (!active || unsubMsgs) return;
+      unsubMsgs = onSnapshot(
+        msgsQuery,
+        (msgSnap) => {
+          if (!active) return;
+          const serverList = msgSnap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<LibraryChatMessage, 'id'>),
+          }));
+          setMessages(serverList);
+          // Drop optimistic entries that are now present in the server snapshot
+          const confirmedIds = new Set(serverList.map((m) => m.id));
+          setOptimisticMessages((prev) =>
+            prev.some((m) => confirmedIds.has(m.id)) ? prev.filter((m) => !confirmedIds.has(m.id)) : prev,
+          );
+          setLoading(false);
+          window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
+        },
+        () => {
+          if (!active) return;
+          // Detach broken listener so it can re-attach once thread creation propagates on the server
           if (unsubMsgs) {
             unsubMsgs();
             unsubMsgs = null;
           }
+          setLoading(false);
+          if (attempt < 5) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              attachMsgs(attempt + 1);
+            }, 450 * (attempt + 1));
+          }
+        },
+      );
+    };
+
+    const unsubThread = onSnapshot(
+      threadRef,
+      {includeMetadataChanges: true},
+      (snap) => {
+        if (!active) return;
+        if (!snap.exists()) {
+          detachMsgs();
           setThreadData(null);
           setMessages([]);
           setLoading(false);
@@ -106,27 +162,18 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
         }
         const data = snap.data() as LibraryChatThread;
         setThreadData(data);
-        if (!unsubMsgs) {
-          unsubMsgs = onSnapshot(
-            msgsQuery,
-            (msgSnap) => {
-              if (!active) return;
-              setMessages(msgSnap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryChatMessage, 'id'>)})));
-              setLoading(false);
-              window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
-            },
-            () => {
-              if (!active) return;
-              setMessages([]);
-              setLoading(false);
-            },
-          );
+        // Wait until the thread exists on the server before querying subcollection messages
+        // (avoids permission-denied race on the very first message when isLibraryChatParticipant checks exists())
+        if (!snap.metadata.hasPendingWrites && !unsubMsgs) {
+          attachMsgs(0);
+        } else if (!unsubMsgs) {
+          setLoading(false);
         }
       },
       () => {
         if (!active) return;
+        detachMsgs();
         setThreadData(null);
-        setMessages([]);
         setLoading(false);
       },
     );
@@ -134,7 +181,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     return () => {
       active = false;
       unsubThread();
-      if (unsubMsgs) unsubMsgs();
+      detachMsgs();
     };
   }, [threadId, user, library]);
 
@@ -168,11 +215,11 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
 
   const lastOutgoingMsgId = useMemo(() => {
     if (!user) return null;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].senderUid === user.uid) return messages[i].id;
+    for (let i = displayMessages.length - 1; i >= 0; i--) {
+      if (displayMessages[i].senderUid === user.uid) return displayMessages[i].id;
     }
     return null;
-  }, [messages, user]);
+  }, [displayMessages, user]);
 
   if (!library) return null;
 
@@ -186,7 +233,22 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
       showToast('يرجى توثيق بريدك الإلكتروني أولًا لإرسال رسالة للمكتبة.', 'error');
       return;
     }
+
+    const msgRef = doc(collection(db, 'libraryChatThreads', threadId, 'messages'));
+    const optimisticMsg: LibraryChatMessage = {
+      id: msgRef.id,
+      senderUid: user.uid,
+      senderName: senderName || 'مستخدم',
+      senderRole,
+      text: clean,
+      createdAt: null,
+    };
+
     setSending(true);
+    setText('');
+    setOptimisticMessages((prev) => [...prev, optimisticMsg]);
+    window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 30);
+
     try {
       const threadRef = doc(db, 'libraryChatThreads', threadId);
       const snap = await getDoc(threadRef);
@@ -224,7 +286,6 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
         });
       }
 
-      const msgRef = doc(collection(db, 'libraryChatThreads', threadId, 'messages'));
       await setDoc(msgRef, {
         senderUid: user.uid,
         senderName: senderName || 'مستخدم',
@@ -241,10 +302,11 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
         tag: `lib-chat-${threadId}`,
       });
 
-      setText('');
       window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
     } catch (err) {
       console.error('Library chat send error:', err);
+      setOptimisticMessages((prev) => prev.filter((m) => m.id !== msgRef.id));
+      setText(clean);
       showToast('تعذر إرسال الرسالة للمكتبة. حاول مرة أخرى.', 'error');
     } finally {
       setSending(false);
@@ -329,12 +391,12 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
         ) : (
           <>
             <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40 dark:bg-slate-950/30">
-              {loading ? (
+              {loading && displayMessages.length === 0 ? (
                 <div className="flex items-center justify-center py-12 text-xs text-slate-500 gap-2">
                   <Loader2 className="w-4 h-4 animate-spin" />
                   جاري تحميل المحادثة...
                 </div>
-              ) : messages.length === 0 ? (
+              ) : displayMessages.length === 0 ? (
                 <div className="text-center py-12 space-y-2">
                   <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
                   <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">
@@ -342,7 +404,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
                   </div>
                 </div>
               ) : (
-                messages.map((m) => {
+                displayMessages.map((m) => {
                   const isMine = m.senderUid === user.uid;
                   const msgMs = tsToMs(m.createdAt);
                   const seenByLibrary = isMine && msgMs > 0 && libraryReadMs >= msgMs;
@@ -369,7 +431,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
                             isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
                           }`}
                         >
-                          <span>{formatArabicDate(m.createdAt)}</span>
+                          <span>{m.createdAt ? formatArabicDate(m.createdAt) : 'الآن'}</span>
                           {isMine && renderReceipt(msgMs, seenByLibrary, m.id === lastOutgoingMsgId)}
                         </div>
                       </div>

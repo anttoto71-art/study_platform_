@@ -52,7 +52,14 @@ import {formatArabicDate} from '../../utils/arabic';
 import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
 import {compressImageToDataUrl} from '../../utils/imageCompress';
 import {buildResolvedLibraries, doesProductBelongToLibrary} from '../../utils/libraries';
-import {getLibraryPrintDrivePath, uploadFileToDrive} from '../../utils/googleDrive';
+import {
+  deletePrintDriveFileViaServer,
+  getDriveDirectDownloadUrl,
+  getDrivePreviewUrl,
+  getLibraryPrintDrivePath,
+  trashDriveFile,
+  uploadFileToDrive,
+} from '../../utils/googleDrive';
 import {AdminLibraryChatsPanel} from './AdminLibraryChatsPanel';
 
 interface Props {
@@ -84,6 +91,7 @@ const VALID_INNER_TABS: InnerTab[] = ['orders', 'products', 'messages', 'info'];
 
 export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, onAudit, showToast}) => {
   const {
+    user,
     libraryInfo,
     libraryLogoUrl,
     publicStaff,
@@ -93,7 +101,9 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [searchParams, setSearchParams] = useSearchParams();
   const sectionParam = searchParams.get('section') as InnerTab | null;
   const innerTab: InnerTab =
-    sectionParam && VALID_INNER_TABS.includes(sectionParam) ? sectionParam : 'orders';
+    sectionParam && VALID_INNER_TABS.includes(sectionParam) && (sectionParam !== 'messages' || isFullAdmin)
+      ? sectionParam
+      : 'orders';
 
   const setInnerTab = useCallback(
     (next: InnerTab) => {
@@ -264,6 +274,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [previewOrder, setPreviewOrder] = useState<PrintOrder | null>(null);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -304,15 +315,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     };
   }, [products, productImageMap]);
 
-  // Live direct chat threads for this library (or all for admin)
+  // Live direct chat threads (only needed inside AdminPrintTab for full admin; librarians use FloatingLibraryChat)
   useEffect(() => {
-    const q = isFullAdmin
-      ? query(collection(db, 'libraryChatThreads'), limit(100))
-      : query(
-          collection(db, 'libraryChatThreads'),
-          where('libraryUid', 'in', [actorUid, 'main']),
-          limit(100),
-        );
+    if (!isFullAdmin) {
+      setChatThreads([]);
+      return;
+    }
+    const q = query(collection(db, 'libraryChatThreads'), limit(100));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -321,7 +330,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       () => setChatThreads([]),
     );
     return unsub;
-  }, [isFullAdmin, actorUid]);
+  }, [isFullAdmin]);
 
   useEffect(() => {
     const q = isFullAdmin
@@ -696,7 +705,10 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         updatedAt: serverTimestamp(),
       });
       await onAudit('archive_print_order_drive', 'printOrder', order.id, `حفظ ملف "${order.fileName}" في ${drivePathLabel}`);
-      showToast(`تم حفظ الملف في ${drivePathLabel} بنجاح!`, 'success');
+      showToast(
+        isFullAdmin ? `تم حفظ الملف في ${drivePathLabel} بنجاح!` : 'تم حفظ الملف على التخزين السحابي بنجاح!',
+        'success',
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'تعذر حفظ الملف في Google Drive.', 'error');
     } finally {
@@ -724,7 +736,44 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       }
       if (nextStatus === 'received') patch.receivedAt = serverTimestamp();
       if (nextStatus === 'ready') patch.readyAt = serverTimestamp();
-      if (nextStatus === 'delivered') patch.deliveredAt = serverTimestamp();
+      let deletedFromStorage = false;
+      if (nextStatus === 'delivered') {
+        patch.deliveredAt = serverTimestamp();
+
+        // Automatically remove the print file from Google Drive and/or Firestore on delivery confirmation
+        if (order.driveFileId) {
+          try {
+            let removed = false;
+            if (user) {
+              const idToken = await user.getIdToken();
+              removed = await deletePrintDriveFileViaServer({
+                orderId: order.id,
+                fileId: order.driveFileId,
+                idToken,
+              });
+            }
+            if (!removed) {
+              const browserToken = getDriveAccessToken();
+              if (browserToken) {
+                await trashDriveFile(order.driveFileId, browserToken);
+                removed = true;
+              }
+            }
+            if (removed) {
+              patch.fileUrl = '';
+              patch.driveFileId = '';
+              deletedFromStorage = true;
+            }
+          } catch (delErr) {
+            console.warn('Auto-delete Drive file on delivery failed:', delErr);
+          }
+        }
+        if (order.hasStoredFile) {
+          await deleteDoc(doc(db, 'printOrderFiles', order.id)).catch(() => {});
+          patch.hasStoredFile = false;
+          deletedFromStorage = true;
+        }
+      }
 
       await updateDoc(doc(db, 'printOrders', order.id), patch);
 
@@ -780,7 +829,12 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         order.id,
         `تحديث طلب "${order.fileName}" إلى ${PRINT_STATUS_LABELS[nextStatus]}`,
       );
-      showToast(`تم تحديث الحالة إلى «${PRINT_STATUS_LABELS[nextStatus]}» وإرسال إشارة لصاحب الطلب.`, 'success');
+      showToast(
+        nextStatus === 'delivered' && deletedFromStorage
+          ? 'تم تأكيد التسليم وحذف الملف تلقائيًا من التخزين السحابي!'
+          : `تم تحديث الحالة إلى «${PRINT_STATUS_LABELS[nextStatus]}» وإرسال إشارة لصاحب الطلب.`,
+        'success',
+      );
     } catch {
       showToast('تعذر تحديث حالة الطلب.', 'error');
     } finally {
@@ -849,23 +903,25 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           <ShoppingBag className="w-4 h-4" />
           المنتجات والأسعار ({visibleProducts.length})
         </button>
-        <button
-          type="button"
-          onClick={() => setInnerTab('messages')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
-            innerTab === 'messages'
-              ? 'bg-[#0B57D0] text-white'
-              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-          }`}
-        >
-          <MessageCircle className="w-4 h-4" />
-          المحادثات ({chatThreads.length})
-          {unreadChatCount > 0 && (
-            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
-              {unreadChatCount}
-            </span>
-          )}
-        </button>
+        {isFullAdmin && (
+          <button
+            type="button"
+            onClick={() => setInnerTab('messages')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+              innerTab === 'messages'
+                ? 'bg-[#0B57D0] text-white'
+                : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <MessageCircle className="w-4 h-4" />
+            المحادثات ({chatThreads.length})
+            {unreadChatCount > 0 && (
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
+                {unreadChatCount}
+              </span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setInnerTab('info')}
@@ -982,25 +1038,44 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                           {order.libraryName}
                         </span>
                       )}
-                      {order.drivePath && (
+                      {isFullAdmin && order.drivePath && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 dark:bg-blue-950/40 px-2 py-1 text-[11px] font-mono text-[#0B57D0] dark:text-blue-300">
                           <FolderOpen className="w-3 h-3 shrink-0" />
                           {order.drivePath}
                           {order.driveFileId && ' ✓'}
                         </span>
                       )}
-                      {order.fileUrl && (
-                        <a
-                          href={order.fileUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          فتح الملف في Drive
-                        </a>
+                      {order.status !== 'delivered' && (order.driveFileId || order.fileUrl) && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewOrder(order)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            معاينة وطباعة
+                          </button>
+                          <a
+                            href={order.driveFileId ? getDriveDirectDownloadUrl(order.driveFileId) : order.fileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            تحميل الملف
+                          </a>
+                          <a
+                            href={order.fileUrl || (order.driveFileId ? getDrivePreviewUrl(order.driveFileId) : '#')}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            فتح خارجيًا
+                          </a>
+                        </>
                       )}
-                      {order.hasStoredFile && (
+                      {order.status !== 'delivered' && order.hasStoredFile && (
                         <button
                           type="button"
                           disabled={downloadingId === order.id}
@@ -1011,7 +1086,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                           {downloadingId === order.id ? 'جاري التحميل...' : 'تحميل الملف'}
                         </button>
                       )}
-                      {canEdit && order.hasStoredFile && !order.driveFileId && (
+                      {order.status === 'delivered' && !order.driveFileId && !order.hasStoredFile && !order.fileUrl && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          <Trash2 className="w-3 h-3" />
+                          تم حذف الملف تلقائيًا بعد التسليم
+                        </span>
+                      )}
+                      {isFullAdmin && order.status !== 'delivered' && order.hasStoredFile && !order.driveFileId && (
                         <button
                           type="button"
                           disabled={archivingDriveId === order.id}
@@ -1388,8 +1469,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         </div>
       )}
 
-      {/* INNER TAB 3: DIRECT MESSAGES */}
-      {innerTab === 'messages' && (
+      {/* INNER TAB 3: DIRECT MESSAGES (full admin only; librarians use floating chat) */}
+      {isFullAdmin && innerTab === 'messages' && (
         <AdminLibraryChatsPanel
           threads={chatThreads}
           actorUid={actorUid}
@@ -1400,7 +1481,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         />
       )}
 
-      {/* INNER TAB 3: PUBLIC LIBRARY PHONE & INFO */}
+      {/* INNER TAB 4: PUBLIC LIBRARY PHONE & INFO */}
       {innerTab === 'info' && (
         <form
           onSubmit={(e) => void handleSaveInfo(e)}
@@ -1409,7 +1490,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           <div>
             <h3 className="text-base font-extrabold text-slate-900 dark:text-white">بيانات وصورة المكتبة (ظاهرة في دليل المكتبات)</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              تظهر هذه البيانات في صفحة «الطباعة والمنتجات» وفي الصفحة الخاصة بالمكتبة، كما تُحفظ ملفات الطباعة تحت <span className="font-mono">static data / المكتبات / {libName || activeLibrary.name}</span>.
+              تظهر هذه البيانات في صفحة «الطباعة والمنتجات» وفي الصفحة الخاصة بالمكتبة
+              {isFullAdmin && (
+                <>
+                  ، كما تُحفظ ملفات الطباعة تحت <span className="font-mono">static data / المكتبات / {libName || activeLibrary.name}</span>
+                </>
+              )}
+              .
             </p>
           </div>
           {isFullAdmin && allLibraries.length > 0 && (
@@ -1558,6 +1645,54 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
             </div>
           )}
         </form>
+      )}
+      {/* In-app Print Preview & Download Modal */}
+      {previewOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-[2px] p-3 sm:p-6">
+          <div className="w-full max-w-4xl h-[88vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
+                  {previewOrder.fileName}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {previewOrder.copies} نسخة · {previewOrder.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'} · {previewOrder.sides === 'double' ? 'وش وظهر' : 'وش واحد'} · {previewOrder.paperSize}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewOrder.driveFileId ? getDriveDirectDownloadUrl(previewOrder.driveFileId) : previewOrder.fileUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0]"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  تحميل مباشر
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewOrder(null)}
+                  className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="إغلاق المعاينة"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-100 dark:bg-slate-950 min-h-0">
+              <iframe
+                title={previewOrder.fileName}
+                src={
+                  previewOrder.driveFileId
+                    ? getDrivePreviewUrl(previewOrder.driveFileId)
+                    : previewOrder.fileUrl
+                }
+                className="w-full h-full border-0"
+                allow="autoplay"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

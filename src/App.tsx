@@ -7,6 +7,7 @@ import {Footer} from './components/Footer';
 import {OfflineIndicator, PWAInstallModal} from './components/PWAInstallButton';
 import {AppUpdateBanner} from './components/AppUpdateBanner';
 import {FloatingSupportChat} from './components/FloatingSupportChat';
+import {FloatingLibraryChat} from './components/FloatingLibraryChat';
 import {TimedExamBanner} from './components/TimedExamBanner';
 import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
 import {HomePage} from './pages/HomePage';
@@ -68,6 +69,7 @@ const AppShell: React.FC = () => {
       <PWAInstallModal />
       <AppUpdateBanner />
       {!showPendingStaff && !isLibrarian && <FloatingSupportChat />}
+      {!showPendingStaff && isLibrarian && <FloatingLibraryChat />}
     </div>
   );
 };

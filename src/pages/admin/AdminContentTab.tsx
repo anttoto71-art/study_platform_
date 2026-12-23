@@ -691,16 +691,18 @@ export const AdminContentTab: React.FC<Props> = ({
             </span>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            تُحفَظ الملفات داخل المجلد المخصص وتُعرَض للطلاب عند فتحها فقط لتوفير الإنترنت.{' '}
-            <a
-              href={`https://drive.google.com/drive/folders/${DRIVE_ROOT_FOLDER_ID}`}
-              target="_blank"
-              rel="noreferrer"
-              className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline inline-flex items-center gap-0.5"
-            >
-              فتح مجلد Drive
-              <ExternalLink className="w-3 h-3" />
-            </a>
+            تُحفَظ الملفات بأمان وتُعرَض للطلاب عند فتحها فقط لتوفير الإنترنت.{' '}
+            {isFullAdmin && (
+              <a
+                href={`https://drive.google.com/drive/folders/${DRIVE_ROOT_FOLDER_ID}`}
+                target="_blank"
+                rel="noreferrer"
+                className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline inline-flex items-center gap-0.5"
+              >
+                فتح مجلد Drive
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
           </p>
           {syncStatus && <p className="text-xs font-semibold text-[#0B57D0] dark:text-blue-300">{syncStatus}</p>}
         </div>
@@ -847,9 +849,11 @@ export const AdminContentTab: React.FC<Props> = ({
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {editingId ? `تعديل الملف: ${title}` : 'رفع ملف جديد مباشرة إلى Google Drive'}
               </h3>
-              <p className="text-[11px] text-slate-500 mt-0.5 font-mono" dir="ltr">
-                static data / {targetDrivePath}
-              </p>
+              {isFullAdmin && (
+                <p className="text-[11px] text-slate-500 mt-0.5 font-mono" dir="ltr">
+                  static data / {targetDrivePath}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100 dark:bg-slate-950">

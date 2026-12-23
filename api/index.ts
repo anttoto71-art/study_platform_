@@ -1919,6 +1919,365 @@ export function createApiApp(): express.Express {
     res.json({ok: true});
   });
 
+  // -------------------------------------------------------------------------
+  // Google Drive Resumable Upload & Auto-Delete for Print Library Orders
+  // Supports arbitrary file sizes (browser uploads directly to Drive via session URL)
+  // using GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON (or FIREBASE_SERVICE_ACCOUNT_JSON fallback).
+  // -------------------------------------------------------------------------
+  const DRIVE_ROOT_FOLDER_ID = '1hMrtF3pm45RruUVvYOcvdvHV8A7uMKng';
+  const DRIVE_LIBRARIES_ROOT_FOLDER = 'المكتبات';
+  let cachedDriveServiceToken: {token: string; expiresAt: number} | null = null;
+  const serverDriveFolderCache = new Map<string, string>();
+
+  function getDriveServiceAccountRaw(): string {
+    return (
+      (process.env.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON || '').trim() ||
+      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim()
+    );
+  }
+
+  async function getDriveServiceAccountToken(): Promise<{token: string; clientEmail: string} | null> {
+    const raw = getDriveServiceAccountRaw();
+    if (!raw) return null;
+    try {
+      const sa = JSON.parse(raw) as {client_email?: string; private_key?: string; token_uri?: string};
+      if (!sa.client_email || !sa.private_key) return null;
+      if (cachedDriveServiceToken && Date.now() < cachedDriveServiceToken.expiresAt - 60_000) {
+        return {token: cachedDriveServiceToken.token, clientEmail: sa.client_email};
+      }
+      const nowSec = Math.floor(Date.now() / 1000);
+      const header = Buffer.from(JSON.stringify({alg: 'RS256', typ: 'JWT'})).toString('base64url');
+      const claim = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope: 'https://www.googleapis.com/auth/drive',
+          aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+          exp: nowSec + 3600,
+          iat: nowSec,
+        }),
+      ).toString('base64url');
+      const signingInput = `${header}.${claim}`;
+      const privateKey = sa.private_key.replace(/\\n/g, '\n');
+      const sig = crypto.createSign('RSA-SHA256').update(signingInput).sign(privateKey, 'base64url');
+      const jwt = `${signingInput}.${sig}`;
+
+      const tokenRes = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: jwt,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!tokenRes.ok) return null;
+      const tokenJson = (await tokenRes.json()) as {access_token?: string; expires_in?: number};
+      if (!tokenJson.access_token) return null;
+      cachedDriveServiceToken = {
+        token: tokenJson.access_token,
+        expiresAt: Date.now() + Math.max(300, Number(tokenJson.expires_in || 3600)) * 1000,
+      };
+      return {token: tokenJson.access_token, clientEmail: sa.client_email};
+    } catch {
+      console.error('Failed to mint Google Drive service account token');
+      return null;
+    }
+  }
+
+  function escapeDriveQuery(val: string): string {
+    return val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  }
+
+  function normalizeServerFolderName(name: string): string {
+    return name.normalize('NFC').replace(/[\\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  async function findOrCreateDriveFolderServer(
+    accessToken: string,
+    parentId: string,
+    folderName: string,
+  ): Promise<string> {
+    const cleanName = normalizeServerFolderName(folderName);
+    const cacheKey = `${parentId}::${cleanName}`;
+    const cached = serverDriveFolderCache.get(cacheKey);
+    if (cached) return cached;
+
+    const q = `'${escapeDriveQuery(parentId)}' in parents and name = '${escapeDriveQuery(
+      cleanName,
+    )}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const listResp = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+        q,
+      )}&fields=files(id,name)&pageSize=10&includeItemsFromAllDrives=true&supportsAllDrives=true`,
+      {
+        headers: {Authorization: `Bearer ${accessToken}`},
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!listResp.ok) {
+      const errText = await listResp.text().catch(() => '');
+      throw new Error(`Drive list failed (${listResp.status}): ${errText.slice(0, 200)}`);
+    }
+    const listJson = (await listResp.json()) as {files?: Array<{id: string; name: string}>};
+    const found = listJson.files?.[0]?.id;
+    if (found) {
+      serverDriveFolderCache.set(cacheKey, found);
+      return found;
+    }
+
+    const createResp = await fetch('https://www.googleapis.com/drive/v3/files?fields=id&supportsAllDrives=true', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: cleanName,
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: [parentId],
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!createResp.ok) {
+      const errText = await createResp.text().catch(() => '');
+      throw new Error(`Drive create folder failed (${createResp.status}): ${errText.slice(0, 200)}`);
+    }
+    const created = (await createResp.json()) as {id?: string};
+    if (!created.id) {
+      throw new Error('Drive create folder returned empty id');
+    }
+    serverDriveFolderCache.set(cacheKey, created.id);
+    return created.id;
+  }
+
+  app.get('/api/print/drive/status', (_req, res) => {
+    res.json({ok: true, configured: Boolean(getDriveServiceAccountRaw())});
+  });
+
+  app.post('/api/print/drive/init-upload', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    if (!consumeRateLimit(`print_drive_init_${uid}`, 40, 15 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم إرسال طلبات رفع كثيرة، انتظر قليلًا ثم حاول مجددًا.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'خدمة رفع الملفات الكبيرة إلى Google Drive غير مفعّلة على الخادم بعد.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      libraryName?: unknown;
+      fileName?: unknown;
+      mimeType?: unknown;
+      fileSize?: unknown;
+    };
+    const libraryName = normalizeServerFolderName(String(body.libraryName || '')).slice(0, 120) || 'مكتبة عامة';
+    const rawFileName = String(body.fileName || '').replace(/[\\/]+/g, '_').trim().slice(0, 180);
+    const mimeType = String(body.mimeType || 'application/octet-stream').trim().slice(0, 140) || 'application/octet-stream';
+    const fileSize = Number(body.fileSize);
+
+    if (!rawFileName) {
+      res.status(400).json({ok: false, error: 'اسم الملف غير صالح.'});
+      return;
+    }
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > 2 * 1024 * 1024 * 1024) {
+      res.status(400).json({ok: false, error: 'حجم الملف غير صالح.'});
+      return;
+    }
+
+    try {
+      const libsRootId = await findOrCreateDriveFolderServer(
+        creds.token,
+        DRIVE_ROOT_FOLDER_ID,
+        DRIVE_LIBRARIES_ROOT_FOLDER,
+      );
+      const targetFolderId = await findOrCreateDriveFolderServer(creds.token, libsRootId, libraryName);
+
+      const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      const initHeaders: Record<string, string> = {
+        Authorization: `Bearer ${creds.token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': mimeType,
+        'X-Upload-Content-Length': String(Math.floor(fileSize)),
+      };
+      if (reqOrigin) {
+        initHeaders.Origin = reqOrigin;
+      }
+
+      const initResp = await fetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size&supportsAllDrives=true',
+        {
+          method: 'POST',
+          headers: initHeaders,
+          body: JSON.stringify({
+            name: rawFileName,
+            parents: [targetFolderId],
+            mimeType,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+
+      if (!initResp.ok) {
+        const errText = await initResp.text().catch(() => '');
+        console.error('Drive resumable init failed:', initResp.status, errText.slice(0, 300));
+        res.status(502).json({
+          ok: false,
+          error:
+            initResp.status === 403
+              ? 'تأكد من تفعيل Google Drive API ومنح حساب الخدمة صلاحية محرر على مجلد التخزين.'
+              : 'تعذر تجهيز جلسة الرفع إلى Google Drive.',
+        });
+        return;
+      }
+
+      const uploadUrl = initResp.headers.get('location') || '';
+      if (!uploadUrl) {
+        res.status(502).json({ok: false, error: 'لم يُرجِع Google Drive رابط جلسة الرفع.'});
+        return;
+      }
+
+      res.json({
+        ok: true,
+        uploadUrl,
+        drivePathLabel: `static data / ${DRIVE_LIBRARIES_ROOT_FOLDER} / ${libraryName}`,
+      });
+    } catch (err) {
+      console.error('Drive init-upload error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        ok: false,
+        error: 'تعذر الاتصال بخدمة Google Drive حاليًا.',
+      });
+    }
+  });
+
+  app.post('/api/print/drive/finalize-upload', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const fileId = String((req.body as {fileId?: unknown})?.fileId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{10,128}$/.test(fileId)) {
+      res.status(400).json({ok: false, error: 'معرّف الملف غير صالح.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({ok: false, configured: false, error: 'خدمة Google Drive غير مفعّلة على الخادم.'});
+      return;
+    }
+
+    try {
+      await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?supportsAllDrives=true`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({role: 'reader', type: 'anyone'}),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+
+      res.json({
+        ok: true,
+        fileId,
+        viewUrl: `https://drive.google.com/file/d/${fileId}/view`,
+        previewUrl: `https://drive.google.com/file/d/${fileId}/preview`,
+        downloadUrl: `https://drive.google.com/uc?export=download&id=${fileId}`,
+      });
+    } catch (err) {
+      console.error('Drive finalize-upload error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ok: false, error: 'تعذر إتمام صلاحية قراءة الملف.'});
+    }
+  });
+
+  app.post('/api/print/drive/delete', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    const idToken = req.rawIdToken!;
+    const body = (req.body || {}) as {orderId?: unknown; fileId?: unknown};
+    const orderId = String(body.orderId || '').trim();
+    const fileId = String(body.fileId || '').trim();
+
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(orderId) || !/^[a-zA-Z0-9_-]{10,128}$/.test(fileId)) {
+      res.status(400).json({ok: false, error: 'بيانات الحذف غير صالحة.'});
+      return;
+    }
+
+    const staff = await getCallerStaffRole(req.decodedToken!, idToken);
+    const isAdmin = Boolean(staff && staff.isActive && staff.role === 'admin');
+    const isActiveLib = Boolean(staff && staff.isActive && staff.role === 'librarian');
+    if (!isAdmin && !isActiveLib) {
+      res.status(403).json({ok: false, error: 'غير مصرح بحذف هذا الملف.'});
+      return;
+    }
+
+    const orderFields = await readFirestoreDocRest(`printOrders/${encodeURIComponent(orderId)}`, idToken);
+    if (!orderFields) {
+      res.status(404).json({ok: false, error: 'الطلب غير موجود.'});
+      return;
+    }
+    const orderLibraryUid = orderFields.libraryUid?.stringValue || '';
+    if (!isAdmin && orderLibraryUid && orderLibraryUid !== uid && orderLibraryUid !== 'main') {
+      res.status(403).json({ok: false, error: 'هذا الطلب لا يخص مكتبتك.'});
+      return;
+    }
+    const orderDriveFileId = orderFields.driveFileId?.stringValue || '';
+    if (orderDriveFileId && orderDriveFileId !== fileId) {
+      res.status(400).json({ok: false, error: 'معرّف الملف لا يطابق الطلب.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({ok: false, configured: false, error: 'خدمة Google Drive غير مفعّلة على الخادم.'});
+      return;
+    }
+
+    try {
+      const delResp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+        {
+          method: 'DELETE',
+          headers: {Authorization: `Bearer ${creds.token}`},
+          signal: AbortSignal.timeout(12_000),
+        },
+      );
+      if (delResp.ok || delResp.status === 404) {
+        res.json({ok: true, deleted: true, mode: 'deleted'});
+        return;
+      }
+      // Fallback to trash if service account has Editor (not Owner) on My Drive folder
+      const trashResp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({trashed: true}),
+          signal: AbortSignal.timeout(12_000),
+        },
+      );
+      if (trashResp.ok || trashResp.status === 404) {
+        res.json({ok: true, deleted: true, mode: 'trashed'});
+        return;
+      }
+      const errText = await trashResp.text().catch(() => '');
+      console.error('Drive delete/trash failed:', delResp.status, trashResp.status, errText.slice(0, 200));
+      res.status(502).json({ok: false, error: 'تعذر حذف الملف من Google Drive.'});
+    } catch (err) {
+      console.error('Drive delete error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ok: false, error: 'تعذر الاتصال بخدمة Google Drive للحذف.'});
+    }
+  });
+
   // Safe JSON error handler for API routes
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error('API error:', err instanceof Error ? err.message : 'unknown');

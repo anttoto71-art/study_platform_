@@ -63,13 +63,13 @@ import {
   DriveAuthExpiredError,
   getLibraryPrintDrivePath,
   uploadFileToDrive,
+  uploadPrintFileViaServerResumable,
 } from '../utils/googleDrive';
 import {useSEO} from '../utils/seo';
 
 type DetailTab = 'upload' | 'products' | 'orders';
 
 const MAX_DIRECT_BYTES = 650 * 1024; // ~650 KB raw file => < 890 KB base64 inside 1 MB Firestore doc
-const MAX_DRIVE_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB direct Drive upload limit
 
 function defaultPickupInput(): string {
   const d = new Date(Date.now() + 3 * 60 * 60 * 1000);
@@ -475,17 +475,6 @@ export const PrintCenterPage: React.FC = () => {
     if (!file) return;
     setSelectedFile(file);
     setFileName(file.name.slice(0, 180));
-    const hasDriveToken = Boolean(getDriveAccessToken());
-    if (hasDriveToken) {
-      if (file.size > MAX_DRIVE_UPLOAD_BYTES) {
-        showToast('حجم الملف يتجاوز 25 MB. يرجى اختيار ملف أصغر.', 'error');
-      }
-    } else if (!file.type.startsWith('image/') && file.size > MAX_DIRECT_BYTES) {
-      showToast(
-        'حجم الملف أكبر من 650 كيلوبايت. للرفع المباشر في الجلسة الحالية اختر ملفًا أصغر أو اربط Google Drive (للإدارة/المكتبات).',
-        'info',
-      );
-    }
   };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -534,14 +523,9 @@ export const PrintCenterPage: React.FC = () => {
       } | null = null;
       let preparedLocalFile: {dataUrl: string; mimeType: string; sizeBytes: number} | null = null;
 
-      // 1) If Google Drive token is active, upload directly to static data / المكتبات / {libraryName}
+      // 1) If browser has an active Google Drive token, upload directly (resumable for > 4 MB => any size)
       const activeDriveToken = getDriveAccessToken();
       if (activeDriveToken) {
-        if (selectedFile.size > MAX_DRIVE_UPLOAD_BYTES) {
-          showToast('حجم الملف يتجاوز 25 MB.', 'error');
-          setSubmitting(false);
-          return;
-        }
         try {
           setUploadProgress(5);
           const driveRes = await uploadFileToDrive({
@@ -559,21 +543,52 @@ export const PrintCenterPage: React.FC = () => {
           };
         } catch (driveErr) {
           if (driveErr instanceof DriveAuthExpiredError) {
-            showToast('انتهت جلسة Google Drive. سيتم محاولة حفظ الملف داخل الطلب مباشرة.', 'info');
+            showToast('انتهت جلسة Google Drive. سيتم استخدام الرفع التلقائي السحابي.', 'info');
           } else {
             throw driveErr;
           }
         }
       }
 
-      // 2) Otherwise store compressed/direct file in printOrderFiles so students can upload without Drive login
+      // 2) Otherwise use server-authorized resumable upload to Google Drive (supports arbitrary file sizes!)
+      if (!uploadedDriveFile) {
+        try {
+          const idToken = await user.getIdToken();
+          setUploadProgress(3);
+          const serverDriveRes = await uploadPrintFileViaServerResumable({
+            file: selectedFile,
+            libraryName: selectedLibrary.name,
+            idToken,
+            onProgress: (pct) => setUploadProgress(pct),
+          });
+          if (serverDriveRes) {
+            uploadedDriveFile = {
+              fileId: serverDriveRes.fileId,
+              viewUrl: serverDriveRes.viewUrl,
+              sizeBytes: selectedFile.size,
+              mimeType: serverDriveRes.mimeType,
+              drivePathLabel: serverDriveRes.drivePathLabel,
+            };
+          } else {
+            setUploadProgress(null);
+          }
+        } catch (srvErr) {
+          setUploadProgress(null);
+          // Only fall back to Firestore if the file is small enough; otherwise surface the real Drive error
+          if (!selectedFile.type.startsWith('image/') && selectedFile.size > MAX_DIRECT_BYTES) {
+            throw srvErr;
+          }
+        }
+      }
+
+      // 3) Fallback for small files when server Drive service account is not configured yet
       if (!uploadedDriveFile) {
         if (selectedFile.type.startsWith('image/')) {
           preparedLocalFile = await compressImageIfNeeded(selectedFile);
         } else {
           if (selectedFile.size > MAX_DIRECT_BYTES) {
             showToast(
-              'حجم ملف PDF/Word يتجاوز 650 KB للرفع المباشر من المتصفح حاليًا. اضغط الملف ليكون أصغر من 650 KB أو تواصل مع المكتبة عبر المحادثة المباشرة.',
+              'خدمة رفع الملفات الكبيرة إلى Google Drive غير مفعّلة على الخادم بعد. يرجى تفعيل GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON أو رفع ملف أصغر من 650 KB مؤقتًا.',
               'error',
             );
             setSubmitting(false);
@@ -651,7 +666,7 @@ export const PrintCenterPage: React.FC = () => {
       setPickupValue(defaultPickupInput());
       if (fileInputRef.current) fileInputRef.current.value = '';
       showToast(
-        uploadedDriveFile
+        uploadedDriveFile && isFullAdmin
           ? `تم رفع الملف وحفظه تلقائيًا داخل ${uploadedDriveFile.drivePathLabel} وإرسال الطلب للمكتبة!`
           : 'تم رفع الملف وإرسال طلب الطباعة للمكتبة بنجاح!',
         'success',
@@ -1108,16 +1123,18 @@ export const PrintCenterPage: React.FC = () => {
                 <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
                   رفع ملف للطباعة (رفع مباشر فقط)
                 </h2>
-                <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <FolderOpen className="w-3.5 h-3.5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
-                  <span>مسار الحفظ التلقائي:</span>
-                  <span
-                    dir="rtl"
-                    className="font-mono font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded"
-                  >
-                    {targetDrivePathLabel}
-                  </span>
-                </div>
+                {isFullAdmin && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <FolderOpen className="w-3.5 h-3.5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                    <span>مسار الحفظ التلقائي:</span>
+                    <span
+                      dir="rtl"
+                      className="font-mono font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded"
+                    >
+                      {targetDrivePathLabel}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {isFullAdmin && !driveConnected && (
@@ -1506,7 +1523,7 @@ export const PrintCenterPage: React.FC = () => {
                           <span className="font-mono">· {formatBytes(order.fileSizeBytes)}</span>
                         ) : null}
                       </div>
-                      {order.drivePath && (
+                      {isFullAdmin && order.drivePath && (
                         <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                           <FolderOpen className="w-3 h-3 text-[#0B57D0] shrink-0" />
                           <span className="font-mono truncate">{order.drivePath}</span>
@@ -1515,6 +1532,11 @@ export const PrintCenterPage: React.FC = () => {
                               (محفوظ على Drive)
                             </span>
                           )}
+                        </div>
+                      )}
+                      {order.status === 'delivered' && !order.driveFileId && !order.hasStoredFile && !order.fileUrl && (
+                        <div className="text-[11px] font-semibold text-slate-400">
+                          تم حذف الملف تلقائيًا بعد تأكيد التسليم
                         </div>
                       )}
                     </div>

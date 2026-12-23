@@ -335,11 +335,11 @@ service cloud.firestore {
         data.fileSource in ['upload', 'link'] &&
         (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() <= 1000 && (data.fileUrl == '' || data.fileUrl.matches('^https?://.*')))) &&
         (!('fileMimeType' in data) || isOptString(data.fileMimeType, 120)) &&
-        (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 200000000)) &&
+        (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 2000000000)) &&
         data.hasStoredFile is bool &&
         (!('libraryUid' in data) || isValidId(data.libraryUid)) &&
         (!('libraryName' in data) || isOptString(data.libraryName, 120)) &&
-        (!('driveFileId' in data) || isValidId(data.driveFileId)) &&
+        (!('driveFileId' in data) || data.driveFileId == '' || isValidId(data.driveFileId)) &&
         (!('drivePath' in data) || isOptString(data.drivePath, 300)) &&
         data.copies is int && data.copies >= 1 && data.copies <= 200 &&
         data.colorMode in ['bw', 'color'] &&
@@ -1059,7 +1059,7 @@ service cloud.firestore {
       );
       allow create: if isVerifiedUser() && !isActiveLibrarian() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == existing().requesterUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (!('libraryUid' in existing()) || incoming().libraryUid == existing().libraryUid) && (
-        ((isFullAdmin() || (isActiveLibrarian() && (!('libraryUid' in existing()) || existing().libraryUid == request.auth.uid || existing().libraryUid == 'main'))) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'fileUrl', 'driveFileId', 'drivePath', 'updatedAt'])) ||
+        ((isFullAdmin() || (isActiveLibrarian() && (!('libraryUid' in existing()) || existing().libraryUid == request.auth.uid || existing().libraryUid == 'main'))) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'fileUrl', 'driveFileId', 'drivePath', 'hasStoredFile', 'updatedAt'])) ||
         (existing().requesterUid == request.auth.uid && existing().status == 'pending' && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
       );
       allow delete: if isFullAdmin() && isValidId(orderId);
@@ -1073,7 +1073,10 @@ service cloud.firestore {
       );
       allow list: if false;
       allow create: if isVerifiedUser() && isValidId(orderId) && isValidPrintOrderFile(incoming()) && incoming().orderId == orderId && incoming().requesterUid == request.auth.uid && incoming().createdAt == request.time;
-      allow delete: if isFullAdmin() && isValidId(orderId);
+      allow delete: if isValidId(orderId) && (
+        isFullAdmin() ||
+        (isActiveLibrarian() && exists(/databases/$(database)/documents/printOrders/$(orderId)) && (!('libraryUid' in get(/databases/$(database)/documents/printOrders/$(orderId)).data) || get(/databases/$(database)/documents/printOrders/$(orderId)).data.libraryUid == request.auth.uid || get(/databases/$(database)/documents/printOrders/$(orderId)).data.libraryUid == 'main'))
+      );
     }
 
     match /students/{studentId} {
