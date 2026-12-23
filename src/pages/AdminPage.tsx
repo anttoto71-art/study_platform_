@@ -14,6 +14,7 @@ import {
   Eye,
   FileBarChart,
   Flag,
+  GraduationCap,
   LayoutDashboard,
   MessageSquare,
   Pencil,
@@ -28,6 +29,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Store,
   Trash2,
   Users,
   Video,
@@ -74,13 +76,18 @@ import {
   type AiUsageLog,
   type Exam,
   type ExamAttempt,
+  type LibraryChatThread,
   type LibraryItem,
+  type LibraryProduct,
+  type LibraryProfileDoc,
+  type LiveSession,
   type NotificationActivityItem,
   type NotificationBlock,
   type NotificationItem,
   type NotificationTemplate,
   type PlatformSettings,
   type PresenceDoc,
+  type PrintOrder,
   type PwaDeviceDoc,
   type PwaInstallStatus,
   type QuestionReport,
@@ -111,6 +118,7 @@ import {AdminMonitorTab} from './admin/AdminMonitorTab';
 import {AdminLiveTab} from './admin/AdminLiveTab';
 import {AdminPrintTab} from './admin/AdminPrintTab';
 import {AdminStaffRequestsPanel} from './admin/AdminStaffRequestsPanel';
+import {AdminTeachersLibrariesTab} from './admin/AdminTeachersLibrariesTab';
 import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 
@@ -149,6 +157,7 @@ type AdminTab =
   | 'overview'
   | 'teacher_home'
   | 'students'
+  | 'teachers_libraries'
   | 'results'
   | 'exams'
   | 'monitor'
@@ -167,6 +176,7 @@ const VALID_TABS: AdminTab[] = [
   'overview',
   'teacher_home',
   'students',
+  'teachers_libraries',
   'results',
   'exams',
   'monitor',
@@ -183,7 +193,7 @@ const VALID_TABS: AdminTab[] = [
 ];
 
 const ADMIN_NAV_GROUPS: Array<{title: string; ids: AdminTab[]}> = [
-  {title: 'المتابعة اليومية', ids: ['overview', 'students', 'support']},
+  {title: 'المتابعة اليومية', ids: ['overview', 'students', 'teachers_libraries', 'support']},
   {title: 'التعليم والمحتوى', ids: ['subjects', 'content', 'exams', 'results', 'monitor', 'live']},
   {title: 'المطبعة والمنتجات', ids: ['print']},
   {title: 'النظام والإدارة', ids: ['notifications', 'ai', 'alerts', 'admins', 'settings']},
@@ -262,6 +272,11 @@ export const AdminPage: React.FC = () => {
   const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
   const [staffRequests, setStaffRequests] = useState<StaffRequest[]>([]);
   const [adminMembers, setAdminMembers] = useState<AdminMember[]>([]);
+  const [liveSessionsAdmin, setLiveSessionsAdmin] = useState<LiveSession[]>([]);
+  const [libraryProfilesAdmin, setLibraryProfilesAdmin] = useState<LibraryProfileDoc[]>([]);
+  const [libraryProductsAdmin, setLibraryProductsAdmin] = useState<LibraryProduct[]>([]);
+  const [printOrdersAdmin, setPrintOrdersAdmin] = useState<PrintOrder[]>([]);
+  const [libraryThreadsAdmin, setLibraryThreadsAdmin] = useState<LibraryChatThread[]>([]);
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceDoc>>({});
   const [pwaDevices, setPwaDevices] = useState<PwaDeviceDoc[]>([]);
   const [pwaFilter, setPwaFilter] = useState<'all' | PwaInstallStatus>('all');
@@ -562,6 +577,41 @@ export const AdminPage: React.FC = () => {
             console.error('Admin live library error:', err);
             markReady();
           },
+        ),
+        onSnapshot(
+          query(collection(db, 'liveSessions'), limit(150)),
+          (snap) => {
+            setLiveSessionsAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
+          },
+          (err) => console.error('Admin live sessions error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'libraryProfiles'), limit(100)),
+          (snap) => {
+            setLibraryProfilesAdmin(snap.docs.map((d) => d.data() as LibraryProfileDoc));
+          },
+          (err) => console.error('Admin live libraryProfiles error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'libraryProducts'), limit(200)),
+          (snap) => {
+            setLibraryProductsAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryProduct, 'id'>)})));
+          },
+          (err) => console.error('Admin live libraryProducts error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'printOrders'), orderBy('createdAt', 'desc'), limit(200)),
+          (snap) => {
+            setPrintOrdersAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)})));
+          },
+          (err) => console.error('Admin live printOrders error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'libraryChatThreads'), limit(150)),
+          (snap) => {
+            setLibraryThreadsAdmin(snap.docs.map((d) => ({threadId: d.id, ...(d.data() as Omit<LibraryChatThread, 'threadId'>)})));
+          },
+          (err) => console.error('Admin live libraryChatThreads error:', err),
         ),
       );
     } else if (isTeacher) {
@@ -1303,12 +1353,27 @@ export const AdminPage: React.FC = () => {
     try {
       await deleteDoc(doc(db, 'admins', m.uid));
       await deleteDoc(doc(db, 'publicStaff', m.uid)).catch(() => {});
+      if (m.role === 'librarian') {
+        await deleteDoc(doc(db, 'libraryProfiles', m.uid)).catch(() => {});
+      }
       setConfirmDeleteAdminId(null);
       await recordAudit('delete_admin', 'admin', m.uid, `إزالة ${ADMIN_ROLE_LABELS[m.role]} ${m.email}`);
-      showToast('تمت إزالة الحساب', 'info');
+      showToast('تم حذف الحساب بنجاح', 'info');
       await loadAll();
     } catch {
-      showToast('تعذر إزالة الحساب.', 'error');
+      showToast('تعذر حذف الحساب.', 'error');
+    }
+  };
+
+  const handleDeleteLibraryProfile = async (libraryUid: string, libraryName: string) => {
+    if (!isFullAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'libraryProfiles', libraryUid));
+      await deleteDoc(doc(db, 'publicStaff', libraryUid)).catch(() => {});
+      await recordAudit('delete_library_profile', 'libraryProfile', libraryUid, `حذف ملف مكتبة ${libraryName}`);
+      showToast('تم حذف ملف المكتبة بنجاح', 'info');
+    } catch {
+      showToast('تعذر حذف ملف المكتبة.', 'error');
     }
   };
 
@@ -1439,6 +1504,17 @@ export const AdminPage: React.FC = () => {
     {id: 'overview', label: 'ملخص المنصة', icon: <LayoutDashboard className="w-4 h-4" />},
     {id: 'teacher_home', label: 'ملخصي', icon: <LayoutDashboard className="w-4 h-4" />},
     {id: 'students', label: 'الطلاب', icon: <Users className="w-4 h-4" />, badge: students.length},
+    {
+      id: 'teachers_libraries',
+      label: 'المعلمون والمكتبات',
+      icon: <GraduationCap className="w-4 h-4" />,
+      badge:
+        adminMembers.filter((m) => m.role === 'teacher').length +
+          new Set([
+            ...adminMembers.filter((m) => m.role === 'librarian').map((m) => m.uid),
+            ...libraryProfilesAdmin.map((lp) => lp.libraryUid),
+          ]).size || undefined,
+    },
     {id: 'results', label: isTeacher ? 'نتائج طلابي' : 'النتائج والتصحيح', icon: <ClipboardList className="w-4 h-4" />, badge: pendingAttempts.length || undefined},
     {id: 'exams', label: isTeacher ? 'امتحاناتي' : 'الامتحانات', icon: <FileBarChart className="w-4 h-4" />, badge: exams.length},
     {id: 'monitor', label: 'مراقبة المؤقت', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
@@ -1689,6 +1765,150 @@ export const AdminPage: React.FC = () => {
                 </div>
               ))}
             </div>
+
+            {/* Teachers & Libraries Overview Card */}
+            {(() => {
+              const teacherMembers = adminMembers.filter((m) => m.role === 'teacher');
+              const librarianMembers = adminMembers.filter((m) => m.role === 'librarian');
+              const profileMap = new Map(libraryProfilesAdmin.map((p) => [p.libraryUid, p]));
+              const libUids = Array.from(
+                new Set([
+                  ...librarianMembers.map((m) => m.uid),
+                  ...libraryProfilesAdmin.map((p) => p.libraryUid),
+                ]),
+              );
+              const pendingOrdersCount = printOrdersAdmin.filter((o) => o.status === 'pending').length;
+
+              return (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <GraduationCap className="w-5 h-5 text-[#0B57D0]" />
+                      <div>
+                        <h2 className="text-base font-bold text-slate-900 dark:text-white">المعلمون والمكتبات</h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          ملخص سريع لنشاط المعلمين والمكتبات مع إمكانية التعديل والحذف من الإدارة الكاملة.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTab('teachers_libraries')}
+                      className="rounded-lg bg-[#0B57D0] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0842A0] cursor-pointer"
+                    >
+                      متابعة النشاط الكامل
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {/* Teachers Mini Summary */}
+                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <GraduationCap className="w-4 h-4 text-[#0B57D0]" />
+                          المعلمون ({teacherMembers.length})
+                        </div>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          {libraryItems.length} ملف · {exams.length} امتحان · {liveSessionsAdmin.length} حصة
+                        </span>
+                      </div>
+                      {teacherMembers.length === 0 ? (
+                        <p className="text-xs text-slate-500">لا يوجد معلمون مسجّلون حاليًا.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {teacherMembers.slice(0, 4).map((m) => {
+                            const filesCount = libraryItems.filter(
+                              (i) => i.teacherUid === m.uid || i.createdBy === m.uid,
+                            ).length;
+                            const examsCount = exams.filter(
+                              (ex) => ex.teacherUid === m.uid || ex.createdBy === m.uid,
+                            ).length;
+                            return (
+                              <div
+                                key={m.uid}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-3 py-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <UserAvatar name={m.displayName} photoURL={m.photoURL} size="xs" />
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-900 dark:text-white truncate">{m.displayName}</div>
+                                    <div className="text-[11px] text-slate-500 truncate">{m.specialty || 'معلم'}</div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="text-[11px] text-slate-500 tabular-nums">
+                                    {filesCount} ملف · {examsCount} امتحان
+                                  </span>
+                                  <span
+                                    className={`h-2 w-2 rounded-full ${
+                                      m.isActive !== false ? 'bg-emerald-500' : 'bg-red-500'
+                                    }`}
+                                    title={m.isActive !== false ? 'مفعّل' : 'مجمّد'}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Libraries Mini Summary */}
+                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Store className="w-4 h-4 text-indigo-600" />
+                          المكتبات ({libUids.length})
+                        </div>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          {libraryProductsAdmin.length} منتج · {printOrdersAdmin.length} طلب ({pendingOrdersCount} معلّق)
+                        </span>
+                      </div>
+                      {libUids.length === 0 ? (
+                        <p className="text-xs text-slate-500">لا توجد مكتبات مسجّلة حاليًا.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {libUids.slice(0, 4).map((uid) => {
+                            const prof = profileMap.get(uid);
+                            const libMember = librarianMembers.find((m) => m.uid === uid);
+                            const libName = prof?.libraryName || libMember?.specialty || libMember?.displayName || 'مكتبة';
+                            const ordersCount = printOrdersAdmin.filter(
+                              (o) => (o.libraryUid ? o.libraryUid === uid : uid === 'main' || libUids.length <= 1),
+                            ).length;
+                            const enabled = prof ? prof.printEnabled : true;
+                            return (
+                              <div
+                                key={uid}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-3 py-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div className="w-6 h-6 rounded-md bg-indigo-50 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                                    <Store className="w-3.5 h-3.5" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-900 dark:text-white truncate">{libName}</div>
+                                    <div className="text-[11px] text-slate-500 truncate" dir="ltr">
+                                      {prof?.phone || libMember?.email || '—'}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="text-[11px] text-slate-500 tabular-nums">{ordersCount} طلب</span>
+                                  <span
+                                    className={`h-2 w-2 rounded-full ${enabled ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                                    title={enabled ? 'متاح للطباعة' : 'متوقف مؤقتًا'}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* PWA Install Analytics Card */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
@@ -3211,6 +3431,30 @@ export const AdminPage: React.FC = () => {
               </div>
             )}
           </form>
+        )}
+
+        {tab === 'teachers_libraries' && isAdmin && (
+          <AdminTeachersLibrariesTab
+            adminMembers={adminMembers}
+            libraryItems={libraryItems}
+            exams={exams}
+            liveSessions={liveSessionsAdmin}
+            libraryProfiles={libraryProfilesAdmin}
+            libraryProducts={libraryProductsAdmin}
+            printOrders={printOrdersAdmin}
+            libraryThreads={libraryThreadsAdmin}
+            presenceMap={presenceMap}
+            nowTick={nowTick}
+            isFullAdmin={isFullAdmin}
+            currentUserUid={user.uid}
+            onEditStaff={openEditStaff}
+            onToggleActive={handleToggleStaffActive}
+            onDeleteStaff={handleDeleteAdmin}
+            onDeleteLibraryProfile={handleDeleteLibraryProfile}
+            onJumpToTab={(target) => setTab(target)}
+            showToast={showToast}
+            onAudit={recordAudit}
+          />
         )}
 
         {tab === 'admins' && (
