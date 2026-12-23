@@ -83,7 +83,6 @@ export const CompleteProfileModal: React.FC<Props> = ({
 
   // Library fields
   const [libraryName, setLibraryName] = useState(initialStaffRequest?.libraryName || '');
-  const [whatsapp, setWhatsapp] = useState(initialStaffRequest?.whatsapp || '');
   const [address, setAddress] = useState(initialStaffRequest?.address || '');
   const [workingHours, setWorkingHours] = useState(
     initialStaffRequest?.workingHours || 'يوميًا من 9 صباحًا حتى 9 مساءً',
@@ -266,7 +265,6 @@ export const CompleteProfileModal: React.FC<Props> = ({
         reqPayload.requestedGrades = selectedGrades.slice(0, 10);
       } else {
         reqPayload.libraryName = libraryName.trim().slice(0, 120);
-        reqPayload.whatsapp = normalizeDigits(whatsapp.trim()).slice(0, 30);
         reqPayload.address = address.trim().slice(0, 240);
         reqPayload.workingHours = workingHours.trim().slice(0, 160);
         reqPayload.hasLibraryImage = hasImg;
@@ -630,33 +628,18 @@ export const CompleteProfileModal: React.FC<Props> = ({
           {/* Library Fields */}
           {accountType === 'librarian' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    رقم واتساب (إن كان مختلفًا)
-                  </label>
-                  <input
-                    type="tel"
-                    value={whatsapp}
-                    onChange={(e) => setWhatsapp(e.target.value)}
-                    placeholder="01012345678"
-                    dir="ltr"
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-right font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    مواعيد العمل
-                  </label>
-                  <input
-                    type="text"
-                    value={workingHours}
-                    onChange={(e) => setWorkingHours(e.target.value)}
-                    placeholder="يوميًا من 9 صباحًا حتى 9 مساءً"
-                    maxLength={160}
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  مواعيد العمل
+                </label>
+                <input
+                  type="text"
+                  value={workingHours}
+                  onChange={(e) => setWorkingHours(e.target.value)}
+                  placeholder="يوميًا من 9 صباحًا حتى 9 مساءً"
+                  maxLength={160}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
+                />
               </div>
 
               <div className="space-y-1.5">

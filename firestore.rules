@@ -284,7 +284,7 @@ service cloud.firestore {
 
     function isValidLibraryChatThread(data) {
       return data.keys().hasAll(['threadId', 'libraryUid', 'libraryName', 'userUid', 'userName', 'userRole', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForLibrary', 'unreadForUser', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['threadId', 'libraryUid', 'libraryName', 'userUid', 'userName', 'userRole', 'userPhone', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForLibrary', 'unreadForUser', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['threadId', 'libraryUid', 'libraryName', 'userUid', 'userName', 'userRole', 'userPhone', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForLibrary', 'unreadForUser', 'userLastReadAt', 'libraryLastReadAt', 'createdAt', 'updatedAt']) &&
         data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 160 &&
         data.threadId.matches('^[a-zA-Z0-9_\\-]+$') &&
         isValidId(data.libraryUid) &&
@@ -298,6 +298,8 @@ service cloud.firestore {
         isOptString(data.lastSenderName, 120) &&
         data.unreadForLibrary is int && data.unreadForLibrary >= 0 && data.unreadForLibrary <= 9999 &&
         data.unreadForUser is int && data.unreadForUser >= 0 && data.unreadForUser <= 9999 &&
+        (!('userLastReadAt' in data) || data.userLastReadAt is timestamp) &&
+        (!('libraryLastReadAt' in data) || data.libraryLastReadAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }

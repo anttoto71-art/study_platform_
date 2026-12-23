@@ -189,7 +189,6 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   // Library Info form state synced to activeLibrary
   const [libName, setLibName] = useState(activeLibrary.name);
   const [libPhone, setLibPhone] = useState(activeLibrary.phone);
-  const [libWhatsapp, setLibWhatsapp] = useState(activeLibrary.whatsapp);
   const [libAddress, setLibAddress] = useState(activeLibrary.address);
   const [libHours, setLibHours] = useState(activeLibrary.workingHours);
   const [libPrintEnabled, setLibPrintEnabled] = useState(activeLibrary.printEnabled);
@@ -202,14 +201,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   useEffect(() => {
     setLibName(activeLibrary.name);
     setLibPhone(activeLibrary.phone);
-    setLibWhatsapp(activeLibrary.whatsapp);
     setLibAddress(activeLibrary.address);
     setLibHours(activeLibrary.workingHours);
     setLibPrintEnabled(activeLibrary.printEnabled);
     setLibNotes(activeLibrary.notes);
     setLibLogoDirty(false);
     setLibLogoDraft(activeLibrary.photoURL);
-  }, [activeLibrary.uid, activeLibrary.name, activeLibrary.phone, activeLibrary.whatsapp, activeLibrary.address, activeLibrary.workingHours, activeLibrary.printEnabled, activeLibrary.notes, activeLibrary.photoURL]);
+  }, [activeLibrary.uid, activeLibrary.name, activeLibrary.phone, activeLibrary.address, activeLibrary.workingHours, activeLibrary.printEnabled, activeLibrary.notes, activeLibrary.photoURL]);
 
   const handleSelectLibraryLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -420,7 +418,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         libraryUid: targetUid,
         libraryName: libName.trim().slice(0, 120),
         phone: libPhone.trim().slice(0, 30),
-        whatsapp: libWhatsapp.trim().slice(0, 30),
+        whatsapp: '',
         address: libAddress.trim().slice(0, 240),
         workingHours: libHours.trim().slice(0, 160),
         printEnabled: libPrintEnabled,
@@ -1500,18 +1498,6 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                 value={libPhone}
                 onChange={(e) => setLibPhone(e.target.value)}
                 placeholder="01012345678"
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-right font-mono disabled:opacity-70"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">رقم واتساب المكتبة (اختياري)</label>
-              <input
-                type="tel"
-                dir="ltr"
-                disabled={!canEdit}
-                value={libWhatsapp}
-                onChange={(e) => setLibWhatsapp(e.target.value)}
-                placeholder="اتركه فارغًا لاستخدام نفس الرقم"
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-right font-mono disabled:opacity-70"
               />
             </div>

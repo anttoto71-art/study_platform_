@@ -199,6 +199,8 @@
         "lastSenderName": { "type": "string", "maxLength": 120 },
         "unreadForLibrary": { "type": "integer" },
         "unreadForUser": { "type": "integer" },
+        "userLastReadAt": { "type": "string", "format": "date-time" },
+        "libraryLastReadAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

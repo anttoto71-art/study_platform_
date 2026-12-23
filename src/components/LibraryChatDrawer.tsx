@@ -1,5 +1,5 @@
-import React, {useEffect, useRef, useState} from 'react';
-import {Loader2, MessageCircle, Send, X} from 'lucide-react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {Check, CheckCheck, Clock, Loader2, MessageCircle, Send, X} from 'lucide-react';
 import {
   collection,
   doc,
@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import type {LibraryChatMessage, LibraryChatThread, UserRoleTag} from '../types';
+import type {LibraryChatMessage, LibraryChatThread, TimestampLike, UserRoleTag} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {triggerPushForPrintOrder} from '../utils/browserNotifications';
 import {UserAvatar} from './UserAvatar';
@@ -30,13 +30,27 @@ interface Props {
   onClose: () => void;
 }
 
+function tsToMs(ts?: TimestampLike | null): number {
+  if (!ts) return 0;
+  if (typeof (ts as {toMillis?: () => number}).toMillis === 'function') {
+    return (ts as {toMillis: () => number}).toMillis();
+  }
+  if (typeof ts.seconds === 'number') {
+    const nanos = (ts as {nanoseconds?: number}).nanoseconds || 0;
+    return ts.seconds * 1000 + Math.floor(nanos / 1e6);
+  }
+  return 0;
+}
+
 export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
   const {user, profile, adminRole, adminDisplayName, loginWithGoogle, showToast} = useApp();
+  const [threadData, setThreadData] = useState<LibraryChatThread | null>(null);
   const [messages, setMessages] = useState<LibraryChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastMarkedKeyRef = useRef<string>('');
 
   const threadId = library && user ? makeSafeId(`${library.uid}__${user.uid}`) : null;
 
@@ -59,14 +73,15 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
 
   // Subscribe to thread metadata first; attach messages listener only once thread exists
   useEffect(() => {
+    lastMarkedKeyRef.current = '';
     if (!threadId || !user || !library) {
+      setThreadData(null);
       setMessages([]);
       return;
     }
     setLoading(true);
     let active = true;
     let unsubMsgs: (() => void) | null = null;
-    let clearedUnread = false;
 
     const threadRef = doc(db, 'libraryChatThreads', threadId);
     const msgsQuery = query(
@@ -84,15 +99,13 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
             unsubMsgs();
             unsubMsgs = null;
           }
+          setThreadData(null);
           setMessages([]);
           setLoading(false);
           return;
         }
         const data = snap.data() as LibraryChatThread;
-        if (!clearedUnread && data.unreadForUser > 0 && user.emailVerified) {
-          clearedUnread = true;
-          void updateDoc(threadRef, {unreadForUser: 0, updatedAt: serverTimestamp()}).catch(() => {});
-        }
+        setThreadData(data);
         if (!unsubMsgs) {
           unsubMsgs = onSnapshot(
             msgsQuery,
@@ -112,6 +125,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
       },
       () => {
         if (!active) return;
+        setThreadData(null);
         setMessages([]);
         setLoading(false);
       },
@@ -124,7 +138,45 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     };
   }, [threadId, user, library]);
 
+  // Mark incoming library messages as read (updates unreadForUser & userLastReadAt only when needed)
+  useEffect(() => {
+    if (!threadId || !user || !user.emailVerified || !threadData) return;
+    let latestIncomingMs = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].senderUid !== user.uid) {
+        latestIncomingMs = tsToMs(messages[i].createdAt);
+        break;
+      }
+    }
+    const userReadMs = tsToMs(threadData.userLastReadAt);
+    const hasUnread = (threadData.unreadForUser || 0) > 0;
+    const needsReadReceipt = latestIncomingMs > 0 && userReadMs < latestIncomingMs;
+    if (!hasUnread && !needsReadReceipt) return;
+
+    const markKey = `${threadId}:${latestIncomingMs}:${hasUnread ? 1 : 0}`;
+    if (lastMarkedKeyRef.current === markKey) return;
+    lastMarkedKeyRef.current = markKey;
+
+    void updateDoc(doc(db, 'libraryChatThreads', threadId), {
+      unreadForUser: 0,
+      userLastReadAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {
+      lastMarkedKeyRef.current = '';
+    });
+  }, [threadId, user, threadData, messages]);
+
+  const lastOutgoingMsgId = useMemo(() => {
+    if (!user) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].senderUid === user.uid) return messages[i].id;
+    }
+    return null;
+  }, [messages, user]);
+
   if (!library) return null;
+
+  const libraryReadMs = tsToMs(threadData?.libraryLastReadAt);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -155,6 +207,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
           lastSenderName: senderName || 'مستخدم',
           unreadForLibrary: 1,
           unreadForUser: 0,
+          userLastReadAt: serverTimestamp(),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -166,6 +219,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
           lastSenderName: senderName || 'مستخدم',
           unreadForLibrary: Math.min(9999, (curr.unreadForLibrary || 0) + 1),
           unreadForUser: 0,
+          userLastReadAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
@@ -195,6 +249,31 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     } finally {
       setSending(false);
     }
+  };
+
+  const renderReceipt = (msgMs: number, seen: boolean, isLatest: boolean) => {
+    if (!msgMs) {
+      return (
+        <span className="inline-flex items-center gap-0.5 text-white/65" title="جاري الإرسال">
+          <Clock className="h-3 w-3" />
+          {isLatest && <span className="text-[10px]">جاري الإرسال</span>}
+        </span>
+      );
+    }
+    if (seen) {
+      return (
+        <span className="inline-flex items-center gap-0.5 text-[#7DD3FC] font-semibold" title="تمت القراءة">
+          <CheckCheck className="h-3.5 w-3.5" strokeWidth={2.5} />
+          {isLatest && <span className="text-[10px]">تمت القراءة</span>}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-0.5 text-white/80" title="تم الإرسال">
+        <Check className="h-3.5 w-3.5" strokeWidth={2.25} />
+        {isLatest && <span className="text-[10px]">تم الإرسال</span>}
+      </span>
+    );
   };
 
   return (
@@ -265,6 +344,8 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
               ) : (
                 messages.map((m) => {
                   const isMine = m.senderUid === user.uid;
+                  const msgMs = tsToMs(m.createdAt);
+                  const seenByLibrary = isMine && msgMs > 0 && libraryReadMs >= msgMs;
                   return (
                     <div
                       key={m.id}
@@ -282,11 +363,16 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
                             {m.senderName}
                           </div>
                         )}
-                        {m.text}
+                        <p>{m.text}</p>
+                        <div
+                          className={`mt-1 flex items-center gap-1.5 text-[10px] ${
+                            isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          <span>{formatArabicDate(m.createdAt)}</span>
+                          {isMine && renderReceipt(msgMs, seenByLibrary, m.id === lastOutgoingMsgId)}
+                        </div>
                       </div>
-                      <span className="text-[10px] text-slate-400 mt-0.5 px-1">
-                        {formatArabicDate(m.createdAt)}
-                      </span>
                     </div>
                   );
                 })

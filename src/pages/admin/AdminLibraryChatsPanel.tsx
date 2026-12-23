@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Loader2, MessageCircle, Phone, Send} from 'lucide-react';
+import {Check, CheckCheck, Clock, Loader2, MessageCircle, Phone, Send} from 'lucide-react';
 import {
   collection,
   doc,
@@ -17,6 +17,7 @@ import {
   type AdminRole,
   type LibraryChatMessage,
   type LibraryChatThread,
+  type TimestampLike,
 } from '../../types';
 import {formatArabicDate} from '../../utils/arabic';
 import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
@@ -29,6 +30,18 @@ interface Props {
   isFullAdmin: boolean;
   canReply: boolean;
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+function tsToMs(ts?: TimestampLike | null): number {
+  if (!ts) return 0;
+  if (typeof (ts as {toMillis?: () => number}).toMillis === 'function') {
+    return (ts as {toMillis: () => number}).toMillis();
+  }
+  if (typeof ts.seconds === 'number') {
+    const nanos = (ts as {nanoseconds?: number}).nanoseconds || 0;
+    return ts.seconds * 1000 + Math.floor(nanos / 1e6);
+  }
+  return 0;
 }
 
 export const AdminLibraryChatsPanel: React.FC<Props> = ({
@@ -55,6 +68,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastMarkedKeyRef = useRef<string>('');
 
   const selectedThread = useMemo(
     () => sortedThreads.find((t) => t.threadId === selectedThreadId) ?? sortedThreads[0] ?? null,
@@ -62,6 +76,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   );
 
   useEffect(() => {
+    lastMarkedKeyRef.current = '';
     if (!selectedThread) {
       setMessages([]);
       return;
@@ -81,15 +96,44 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
       },
     );
 
-    if (canReply && selectedThread.unreadForLibrary > 0) {
-      void updateDoc(doc(db, 'libraryChatThreads', tId), {
-        unreadForLibrary: 0,
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
-    }
-
     return unsub;
-  }, [selectedThread?.threadId, canReply]);
+  }, [selectedThread?.threadId]);
+
+  // Mark incoming user messages as read (updates unreadForLibrary & libraryLastReadAt only when needed)
+  useEffect(() => {
+    if (!selectedThread || !canReply) return;
+    let latestIncomingMs = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].senderUid === selectedThread.userUid) {
+        latestIncomingMs = tsToMs(messages[i].createdAt);
+        break;
+      }
+    }
+    const libReadMs = tsToMs(selectedThread.libraryLastReadAt);
+    const hasUnread = (selectedThread.unreadForLibrary || 0) > 0;
+    const needsReadReceipt = latestIncomingMs > 0 && libReadMs < latestIncomingMs;
+    if (!hasUnread && !needsReadReceipt) return;
+
+    const markKey = `${selectedThread.threadId}:${latestIncomingMs}:${hasUnread ? 1 : 0}`;
+    if (lastMarkedKeyRef.current === markKey) return;
+    lastMarkedKeyRef.current = markKey;
+
+    void updateDoc(doc(db, 'libraryChatThreads', selectedThread.threadId), {
+      unreadForLibrary: 0,
+      libraryLastReadAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {
+      lastMarkedKeyRef.current = '';
+    });
+  }, [selectedThread, messages, canReply]);
+
+  const lastOutgoingMsgId = useMemo(() => {
+    if (!selectedThread) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].senderUid !== selectedThread.userUid) return messages[i].id;
+    }
+    return null;
+  }, [messages, selectedThread]);
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,6 +159,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
         lastSenderName: safeName,
         unreadForLibrary: 0,
         unreadForUser: Math.min(9999, (selectedThread.unreadForUser || 0) + 1),
+        libraryLastReadAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
@@ -123,7 +168,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
         targetUid: selectedThread.userUid,
         title: `رد جديد من ${selectedThread.libraryName}`,
         body: clean.slice(0, 160),
-        url: '/print',
+        url: `/print/${encodeURIComponent(selectedThread.libraryUid)}`,
         tag: `lib-chat-reply-${tId}`,
       });
 
@@ -135,6 +180,31 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     } finally {
       setSending(false);
     }
+  };
+
+  const renderReceipt = (msgMs: number, seen: boolean, isLatest: boolean) => {
+    if (!msgMs) {
+      return (
+        <span className="inline-flex items-center gap-0.5 text-white/65" title="جاري الإرسال">
+          <Clock className="h-3 w-3" />
+          {isLatest && <span className="text-[10px]">جاري الإرسال</span>}
+        </span>
+      );
+    }
+    if (seen) {
+      return (
+        <span className="inline-flex items-center gap-0.5 text-[#7DD3FC] font-semibold" title="تمت القراءة">
+          <CheckCheck className="h-3.5 w-3.5" strokeWidth={2.5} />
+          {isLatest && <span className="text-[10px]">تمت القراءة</span>}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-0.5 text-white/80" title="تم الإرسال">
+        <Check className="h-3.5 w-3.5" strokeWidth={2.25} />
+        {isLatest && <span className="text-[10px]">تم الإرسال</span>}
+      </span>
+    );
   };
 
   if (sortedThreads.length === 0) {
@@ -149,6 +219,8 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     );
   }
 
+  const userReadMs = tsToMs(selectedThread?.userLastReadAt);
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
       {/* Threads list */}
@@ -159,6 +231,8 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
             t.userRole === 'student'
               ? 'طالب'
               : ADMIN_ROLE_LABELS[t.userRole as AdminRole] || 'مستخدم';
+          const lastFromLibrary = t.lastSenderUid !== t.userUid;
+          const lastReadByUser = lastFromLibrary && (t.unreadForUser || 0) === 0;
           return (
             <button
               key={t.threadId}
@@ -183,8 +257,20 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                 <div className="text-[10px] font-semibold text-[#0B57D0] dark:text-blue-400">
                   {roleLabel} · {t.libraryName}
                 </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {t.lastMessageText}
+                <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+                  {lastFromLibrary &&
+                    (lastReadByUser ? (
+                      <CheckCheck
+                        className="h-3.5 w-3.5 shrink-0 text-[#0B57D0] dark:text-sky-400"
+                        strokeWidth={2.5}
+                      />
+                    ) : (
+                      <Check
+                        className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                        strokeWidth={2.25}
+                      />
+                    ))}
+                  <span className="truncate">{t.lastMessageText}</span>
                 </div>
               </div>
             </button>
@@ -228,7 +314,9 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                 </div>
               ) : (
                 messages.map((m) => {
-                  const isMine = m.senderUid === actorUid || m.senderRole === 'librarian';
+                  const isMine = m.senderUid !== selectedThread.userUid;
+                  const msgMs = tsToMs(m.createdAt);
+                  const seenByUser = isMine && msgMs > 0 && userReadMs >= msgMs;
                   return (
                     <div
                       key={m.id}
@@ -248,11 +336,16 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                         >
                           {m.senderName}
                         </div>
-                        {m.text}
+                        <p>{m.text}</p>
+                        <div
+                          className={`mt-1 flex items-center gap-1.5 text-[10px] ${
+                            isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          <span>{formatArabicDate(m.createdAt)}</span>
+                          {isMine && renderReceipt(msgMs, seenByUser, m.id === lastOutgoingMsgId)}
+                        </div>
                       </div>
-                      <span className="text-[10px] text-slate-400 mt-0.5 px-1">
-                        {formatArabicDate(m.createdAt)}
-                      </span>
                     </div>
                   );
                 })

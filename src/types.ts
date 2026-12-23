@@ -228,6 +228,8 @@ export interface LibraryChatThread {
   lastSenderName: string;
   unreadForLibrary: number;
   unreadForUser: number;
+  userLastReadAt?: TimestampLike | null;
+  libraryLastReadAt?: TimestampLike | null;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
 }

@@ -215,7 +215,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
             libraryUid: req.uid,
             libraryName: libName,
             phone: (req.phone || '').trim().slice(0, 30),
-            whatsapp: (req.whatsapp || req.phone || '').trim().slice(0, 30),
+            whatsapp: '',
             address: (req.address || '').trim().slice(0, 240),
             workingHours: (req.workingHours || '').trim().slice(0, 160),
             printEnabled: true,
@@ -242,7 +242,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
             {
               libraryName: libName,
               phone: (req.phone || '').trim().slice(0, 30),
-              whatsapp: (req.whatsapp || req.phone || '').trim().slice(0, 30),
+              whatsapp: '',
               address: (req.address || '').trim().slice(0, 240),
               workingHours: (req.workingHours || '').trim().slice(0, 160),
               printEnabled: true,
@@ -477,7 +477,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                             <span dir="ltr">{req.phone}</span>
                           </a>
                         )}
-                        {waUrl && (
+                        {isTeacherReq && waUrl && (
                           <a
                             href={waUrl}
                             target="_blank"

@@ -350,10 +350,6 @@ export const ProfilePage: React.FC = () => {
   if (isLibrarian) {
     const libDisplayName = libraryInfo.libraryName || adminDisplayName || adminMember?.displayName || 'المكتبة';
     const libPhone = (libraryInfo.phone || '').trim();
-    const waDigits = (libraryInfo.whatsapp || libPhone).replace(/\D/g, '');
-    const waUrl = waDigits
-      ? `https://wa.me/${waDigits.startsWith('0') && waDigits.length === 11 ? `2${waDigits}` : waDigits}`
-      : '';
     return (
       <main className="mx-auto max-w-3xl px-4 sm:px-6 py-8 sm:py-12 space-y-6">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
@@ -400,17 +396,6 @@ export const ProfilePage: React.FC = () => {
                   {libPhone || 'غير مضاف بعد'}
                 </span>
               </span>
-              {waUrl && (
-                <a
-                  href={waUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  واتساب المكتبة
-                </a>
-              )}
               <span
                 className={`font-bold ${
                   libraryInfo.printEnabled ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'

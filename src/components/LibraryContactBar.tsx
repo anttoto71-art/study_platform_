@@ -1,14 +1,7 @@
 import React from 'react';
 import {Link} from 'react-router-dom';
-import {Clock, MapPin, MessageCircle, Phone, Printer, Settings} from 'lucide-react';
+import {Clock, MapPin, Phone, Printer, Settings} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
-
-function formatWhatsAppUrl(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  if (!digits) return '';
-  const normalized = digits.startsWith('0') && digits.length === 11 ? `2${digits}` : digits;
-  return `https://wa.me/${normalized}`;
-}
 
 interface Props {
   showPrintCta?: boolean;
@@ -18,8 +11,6 @@ interface Props {
 export const LibraryContactBar: React.FC<Props> = ({showPrintCta = false, compact = false}) => {
   const {libraryInfo, libraryLogoUrl, isFullAdmin, isLibrarian} = useApp();
   const phone = (libraryInfo.phone || '').trim();
-  const whatsappRaw = (libraryInfo.whatsapp || phone || '').trim();
-  const waUrl = formatWhatsAppUrl(whatsappRaw);
   const canManage = isFullAdmin || isLibrarian;
 
   if (!phone && !libraryInfo.address && !libraryInfo.workingHours && !libraryLogoUrl && !canManage && !showPrintCta) {
@@ -105,17 +96,6 @@ export const LibraryContactBar: React.FC<Props> = ({showPrintCta = false, compac
             >
               <Phone className="h-3.5 w-3.5 text-[#0B57D0] dark:text-blue-400" />
               اتصال بالمكتبة
-            </a>
-          )}
-          {waUrl && (
-            <a
-              href={waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/50 px-3.5 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              واتساب المكتبة
             </a>
           )}
           {showPrintCta && (
