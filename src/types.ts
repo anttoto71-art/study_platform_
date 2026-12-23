@@ -319,6 +319,8 @@ export interface LibraryItem {
   pagesCount: number;
   orderIndex: number;
   isHealthy: boolean;
+  teacherUid?: string;
+  teacherName?: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
@@ -350,6 +352,8 @@ export interface Exam {
   availableUntilMs?: number;
   singleAttempt?: boolean;
   isPublished: boolean;
+  teacherUid?: string;
+  teacherName?: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
@@ -389,6 +393,7 @@ export interface ExamAttempt {
   examId: string;
   examTitle: string;
   examType: ExamType;
+  examCreatedBy?: string;
   subject: string;
   items: AttemptItem[];
   objectiveScore: number;
@@ -665,6 +670,7 @@ export interface QuestionReport {
   gradeId: number;
   examId: string;
   examTitle: string;
+  examCreatedBy?: string;
   questionId: string;
   questionPrompt: string;
   reason: QuestionReportReason;
@@ -735,6 +741,8 @@ export interface LiveSession {
   allowStudentCamera?: boolean;
   allowStudentScreenShare?: boolean;
   isLocked?: boolean;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  adminNote?: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;

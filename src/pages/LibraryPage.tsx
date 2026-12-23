@@ -40,6 +40,7 @@ export const LibraryPage: React.FC = () => {
     activeSubjectNames,
     selectedSubject,
     setSelectedSubject,
+    publicStaff,
     showToast,
   } = useApp();
 
@@ -82,6 +83,23 @@ export const LibraryPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
+  const [teacherFilter, setTeacherFilter] = useState<string>('all');
+
+  const availableTeachers = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of publicStaff) {
+      if (s.role === 'teacher' && s.isActive && s.displayName.trim()) {
+        map.set(s.displayName.trim(), s.displayName.trim());
+      }
+    }
+    for (const it of items) {
+      const name = (it.teacherName || '').trim();
+      if (name && !map.has(name)) {
+        map.set(name, name);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'ar'));
+  }, [publicStaff, items]);
 
   const bookmarks = useMemo(() => {
     if (studentGradeId !== null) return allBookmarks.filter((b) => b.gradeId === studentGradeId);
@@ -156,10 +174,11 @@ export const LibraryPage: React.FC = () => {
         if (activeSubject !== 'all' && !matchesSubjectName(it.subject, activeSubject)) return false;
         if (studentGradeId !== null && it.gradeId !== studentGradeId) return false;
         if (studentGradeId === null && gradeFilter !== 'all' && it.gradeId !== gradeFilter) return false;
+        if (teacherFilter !== 'all' && (it.teacherName || '').trim() !== teacherFilter) return false;
         if (showBookmarksOnly && !bookmarkSet.has(it.id)) return false;
         if (showOfflineOnly && !offlineIds.has(it.id)) return false;
         if (q) {
-          const hay = normalizeArabicSearch(`${it.title} ${it.folder} ${it.subject} ${it.description || ''}`);
+          const hay = normalizeArabicSearch(`${it.title} ${it.folder} ${it.subject} ${it.teacherName || ''} ${it.description || ''}`);
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -170,7 +189,7 @@ export const LibraryPage: React.FC = () => {
         if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
         return naturalCompareAr(a.title, b.title);
       });
-  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, searchText, showBookmarksOnly, showOfflineOnly, offlineIds, bookmarkSet]);
+  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, teacherFilter, searchText, showBookmarksOnly, showOfflineOnly, offlineIds, bookmarkSet]);
 
   // Group filtered items by folder
   const grouped = useMemo(() => {
@@ -319,6 +338,22 @@ export const LibraryPage: React.FC = () => {
             </select>
           )}
 
+          {availableTeachers.length > 0 && (
+            <select
+              value={teacherFilter}
+              onChange={(e) => setTeacherFilter(e.target.value)}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+              aria-label="تصفية حسب المعلم"
+            >
+              <option value="all">كل المعلمين</option>
+              {availableTeachers.map((name) => (
+                <option key={name} value={name}>
+                  أ/ {name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <button
             onClick={() => setShowBookmarksOnly((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -390,6 +425,14 @@ export const LibraryPage: React.FC = () => {
                 عرض كل الصفوف الدراسية
               </button>
             )}
+            {teacherFilter !== 'all' && (
+              <button
+                onClick={() => setTeacherFilter('all')}
+                className="mt-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                عرض كل المعلمين
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -432,6 +475,11 @@ export const LibraryPage: React.FC = () => {
                         <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                           {getGradeName(item.gradeId)} · {item.pagesCount} صفحة{item.fileSizeMb ? ` · ${item.fileSizeMb} MB` : ''}
                         </div>
+                        {item.teacherName && (
+                          <div className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[11px] font-semibold text-[#0B57D0] dark:text-blue-300">
+                            أ/ {item.teacherName}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">

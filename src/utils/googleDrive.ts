@@ -55,34 +55,46 @@ function normalizeFolderMatch(name: string): string {
 }
 
 /**
- * Subject-first folder structure inside "static data":
- * static data / {subject} / {B_4..A_3} / {الكتاب المدرسي | الكتب الخارجية | الملازم | الملخصات}
+ * Teacher-aware folder structure inside "static data":
+ * static data / {subject} / {teacherName} / {B_4..A_3} / {الكتاب المدرسي | الكتب الخارجية | الملازم | الملخصات}
+ * (Falls back to static data / {subject} / {B_4..A_3} / {category} if no teacherName is supplied.)
  */
 export function getLibraryDrivePath(
   subject: string,
   gradeId: number,
   category: LibraryCategory,
+  teacherName?: string,
 ): string[] {
   const subjectFolder = safeDriveFolderName(subject);
   const gradeFolder = DRIVE_GRADE_FOLDER_MAP[gradeId] || `G_${gradeId}`;
   const catFolder = DRIVE_LIBRARY_FOLDER_MAP[category] || category;
+  const cleanTeacher = teacherName?.trim();
+  if (cleanTeacher) {
+    return [subjectFolder, safeDriveFolderName(cleanTeacher), gradeFolder, catFolder];
+  }
   return [subjectFolder, gradeFolder, catFolder];
 }
 
 /**
- * Subject-first exam folder structure inside "static data":
- * static data / {subject} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..نماذج_امتحانات_04}
+ * Teacher-aware exam folder structure inside "static data":
+ * static data / {subject} / {teacherName} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..امتحانات_مؤقتة_05}
+ * (Falls back to static data / {subject} / {B_4..A_3} / الامتحانات / {type} if no teacherName is supplied.)
  */
 export function getExamDrivePath(
   subject: string,
   gradeId: number,
   examType: ExamType,
+  teacherName?: string,
 ): string[] {
   const subjectFolder = safeDriveFolderName(subject);
   const gradeFolder = DRIVE_GRADE_FOLDER_MAP[gradeId] || `G_${gradeId}`;
   const typeFolder = DRIVE_EXAM_TYPE_FOLDER_MAP[examType];
   if (!typeFolder) {
     throw new Error(`نوع الامتحان غير معروف: ${examType}`);
+  }
+  const cleanTeacher = teacherName?.trim();
+  if (cleanTeacher) {
+    return [subjectFolder, safeDriveFolderName(cleanTeacher), gradeFolder, DRIVE_EXAMS_ROOT_FOLDER, typeFolder];
   }
   return [subjectFolder, gradeFolder, DRIVE_EXAMS_ROOT_FOLDER, typeFolder];
 }
@@ -260,24 +272,28 @@ export async function ensureDriveFolderPath(
 }
 
 /**
- * Creates the complete folder structure for a new subject inside static data:
- * static data / {subject} / {B_4..A_3} / {4 library folders + الامتحانات / 4 exam subfolders}
+ * Creates the complete folder structure for a new subject (optionally under a teacher folder) inside static data:
+ * static data / {subject} / [{teacherName} /] {B_4..A_3} / {4 library folders + الامتحانات / exam subfolders}
  */
 export async function ensureSubjectDriveStructure(params: {
   subject: string;
+  teacherName?: string;
   accessToken?: string | null;
   onStatus?: (msg: string) => void;
 }): Promise<void> {
   const accessToken = params.accessToken ?? getDriveAccessToken();
   if (!accessToken) throw new DriveAuthExpiredError();
   const subjectFolder = safeDriveFolderName(params.subject);
+  const teacherFolder = params.teacherName?.trim() ? safeDriveFolderName(params.teacherName) : '';
+  const baseSegments = teacherFolder ? [subjectFolder, teacherFolder] : [subjectFolder];
+  const baseLabel = baseSegments.join(' / ');
 
-  params.onStatus?.(`تجهيز مجلد المادة «${subjectFolder}»...`);
-  const subjectId = await ensureDriveFolderPath(accessToken, [subjectFolder]);
+  params.onStatus?.(`تجهيز مجلد «${baseLabel}»...`);
+  const parentId = await ensureDriveFolderPath(accessToken, baseSegments);
 
   for (const gradeFolder of Object.values(DRIVE_GRADE_FOLDER_MAP)) {
-    params.onStatus?.(`تجهيز ${subjectFolder} / ${gradeFolder}...`);
-    const gradeId = await ensureDriveFolderPath(accessToken, [gradeFolder], subjectId);
+    params.onStatus?.(`تجهيز ${baseLabel} / ${gradeFolder}...`);
+    const gradeId = await ensureDriveFolderPath(accessToken, [gradeFolder], parentId);
 
     for (const cat of LIBRARY_CATEGORIES) {
       await ensureDriveFolderPath(accessToken, [DRIVE_LIBRARY_FOLDER_MAP[cat.id]], gradeId);
@@ -426,13 +442,16 @@ export interface DriveListedFile {
   sizeMb: number;
   viewUrl: string;
   subject: string;
+  teacherName?: string;
   gradeId: number;
   category: LibraryCategory;
 }
 
 /**
  * Discovers ALL subject folders directly under "static data" and scans metadata ONLY
- * (zero file bytes downloaded!) across: {subject} / {B_4..A_3} / {category}.
+ * (zero file bytes downloaded!) across BOTH:
+ * - New layout:    static data / {subject} / {teacherName} / {B_4..A_3} / {category}
+ * - Legacy layout: static data / {subject} / {B_4..A_3} / {category}
  */
 export async function scanLibraryFilesInDrive(params: {
   accessToken?: string | null;
@@ -444,49 +463,72 @@ export async function scanLibraryFilesInDrive(params: {
   const rootFolderId = params.rootFolderId ?? DRIVE_ROOT_FOLDER_ID;
 
   const discovered: DriveListedFile[] = [];
-  const gradeFolderNames = new Set(Object.values(DRIVE_GRADE_FOLDER_MAP));
-  const grades = Object.entries(DRIVE_GRADE_FOLDER_MAP);
+  const gradeFolderToId = new Map<string, number>(
+    Object.entries(DRIVE_GRADE_FOLDER_MAP).map(([gIdStr, name]) => [normalizeFolderMatch(name), Number(gIdStr)]),
+  );
   const cats = Object.entries(DRIVE_LIBRARY_FOLDER_MAP) as Array<[LibraryCategory, string]>;
+
+  const scanGradeFolder = async (
+    subjectName: string,
+    gradeFolderId: string,
+    gradeFolderName: string,
+    gradeId: number,
+    teacherName?: string,
+  ) => {
+    const labelPrefix = teacherName ? `${subjectName} / ${teacherName} / ${gradeFolderName}` : `${subjectName} / ${gradeFolderName}`;
+    for (const [category, catFolderName] of cats) {
+      params.onStatus?.(`جاري فحص ${labelPrefix} / ${catFolderName}...`);
+      const catFolderId = await findChildFolder(accessToken, gradeFolderId, catFolderName);
+      if (!catFolderId) continue;
+
+      const q = `'${escapeDriveQueryValue(
+        catFolderId,
+      )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+        q,
+      )}&fields=files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+      const data = await driveFetchJson<{
+        files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
+      }>(url, accessToken);
+
+      for (const f of data.files || []) {
+        const bytes = Number(f.size) || 0;
+        discovered.push({
+          id: f.id,
+          name: f.name,
+          mimeType: f.mimeType || 'application/octet-stream',
+          sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
+          viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
+          subject: subjectName,
+          ...(teacherName ? {teacherName} : {}),
+          gradeId,
+          category,
+        });
+      }
+    }
+  };
 
   params.onStatus?.('جاري قراءة مجلدات المواد داخل static data...');
   const rootChildren = await listChildFolders(accessToken, rootFolderId);
-  // Skip legacy grade folders if any still sit directly under root
-  const subjectFolders = rootChildren.filter((f) => !gradeFolderNames.has(f.name.trim()));
+  const subjectFolders = rootChildren.filter((f) => !gradeFolderToId.has(normalizeFolderMatch(f.name)));
 
   for (const subjectFolder of subjectFolders) {
     const subjectName = subjectFolder.name.trim();
-    for (const [gIdStr, gradeFolderName] of grades) {
-      const gradeId = Number(gIdStr);
-      const gradeFolderId = await findChildFolder(accessToken, subjectFolder.id, gradeFolderName);
-      if (!gradeFolderId) continue;
-
-      for (const [category, catFolderName] of cats) {
-        params.onStatus?.(`جاري فحص ${subjectName} / ${gradeFolderName} / ${catFolderName}...`);
-        const catFolderId = await findChildFolder(accessToken, gradeFolderId, catFolderName);
-        if (!catFolderId) continue;
-
-        const q = `'${escapeDriveQueryValue(
-          catFolderId,
-        )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
-        const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-          q,
-        )}&fields=files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
-        const data = await driveFetchJson<{
-          files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
-        }>(url, accessToken);
-
-        for (const f of data.files || []) {
-          const bytes = Number(f.size) || 0;
-          discovered.push({
-            id: f.id,
-            name: f.name,
-            mimeType: f.mimeType || 'application/octet-stream',
-            sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
-            viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
-            subject: subjectName,
-            gradeId,
-            category,
-          });
+    const subjectChildren = await listChildFolders(accessToken, subjectFolder.id);
+    for (const child of subjectChildren) {
+      const childNorm = normalizeFolderMatch(child.name);
+      const directGradeId = gradeFolderToId.get(childNorm);
+      if (directGradeId !== undefined) {
+        // Legacy layout: subject / grade / category
+        await scanGradeFolder(subjectName, child.id, child.name.trim(), directGradeId);
+      } else {
+        // New teacher-aware layout: subject / teacherName / grade / category
+        const teacherName = child.name.trim();
+        const teacherChildren = await listChildFolders(accessToken, child.id);
+        for (const tChild of teacherChildren) {
+          const nestedGradeId = gradeFolderToId.get(normalizeFolderMatch(tChild.name));
+          if (nestedGradeId === undefined) continue;
+          await scanGradeFolder(subjectName, tChild.id, tChild.name.trim(), nestedGradeId, teacherName);
         }
       }
     }
@@ -513,6 +555,7 @@ export interface DriveListedExamFile {
   sizeMb: number;
   viewUrl: string;
   subject: string;
+  teacherName?: string;
   gradeId: number;
   examType: ExamType;
 }
@@ -520,8 +563,9 @@ export interface DriveListedExamFile {
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 /**
- * Discovers Word (.docx) exam files inside:
- * static data / {subject} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..امتحانات_مؤقتة_05}
+ * Discovers Word (.docx) exam files inside BOTH:
+ * - New layout:    static data / {subject} / {teacherName} / {B_4..A_3} / الامتحانات / {type}
+ * - Legacy layout: static data / {subject} / {B_4..A_3} / الامتحانات / {type}
  * Downloads metadata only; individual files are fetched one by one during sequential admin review.
  */
 export async function scanExamFilesInDrive(params: {
@@ -534,56 +578,80 @@ export async function scanExamFilesInDrive(params: {
   const rootFolderId = params.rootFolderId ?? DRIVE_ROOT_FOLDER_ID;
 
   const discovered: DriveListedExamFile[] = [];
-  const gradeFolderNames = new Set(Object.values(DRIVE_GRADE_FOLDER_MAP));
-  const grades = Object.entries(DRIVE_GRADE_FOLDER_MAP);
+  const gradeFolderToId = new Map<string, number>(
+    Object.entries(DRIVE_GRADE_FOLDER_MAP).map(([gIdStr, name]) => [normalizeFolderMatch(name), Number(gIdStr)]),
+  );
   const examTypes = Object.entries(DRIVE_EXAM_TYPE_FOLDER_MAP) as Array<[ExamType, string]>;
+
+  const scanGradeExamsFolder = async (
+    subjectName: string,
+    gradeFolderId: string,
+    gradeFolderName: string,
+    gradeId: number,
+    teacherName?: string,
+  ) => {
+    const examsRootId = await findChildFolder(accessToken, gradeFolderId, DRIVE_EXAMS_ROOT_FOLDER);
+    if (!examsRootId) return;
+
+    const labelPrefix = teacherName ? `${subjectName} / ${teacherName} / ${gradeFolderName}` : `${subjectName} / ${gradeFolderName}`;
+    for (const [examType, typeFolderName] of examTypes) {
+      params.onStatus?.(`جاري فحص امتحانات ${labelPrefix} / ${typeFolderName}...`);
+      const typeFolderId = await findChildFolder(accessToken, examsRootId, typeFolderName);
+      if (!typeFolderId) continue;
+
+      const q = `'${escapeDriveQueryValue(
+        typeFolderId,
+      )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+        q,
+      )}&fields=files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
+      const data = await driveFetchJson<{
+        files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
+      }>(url, accessToken);
+
+      for (const f of data.files || []) {
+        const isDocx =
+          f.name.toLowerCase().endsWith('.docx') ||
+          f.mimeType === DOCX_MIME ||
+          f.mimeType === 'application/vnd.google-apps.document';
+        if (!isDocx) continue;
+        const bytes = Number(f.size) || 0;
+        discovered.push({
+          id: f.id,
+          name: f.name,
+          mimeType: f.mimeType || DOCX_MIME,
+          sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
+          viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
+          subject: subjectName,
+          ...(teacherName ? {teacherName} : {}),
+          gradeId,
+          examType,
+        });
+      }
+    }
+  };
 
   params.onStatus?.('جاري قراءة مجلدات المواد داخل static data...');
   const rootChildren = await listChildFolders(accessToken, rootFolderId);
-  const subjectFolders = rootChildren.filter((f) => !gradeFolderNames.has(f.name.trim()));
+  const subjectFolders = rootChildren.filter((f) => !gradeFolderToId.has(normalizeFolderMatch(f.name)));
 
   for (const subjectFolder of subjectFolders) {
     const subjectName = subjectFolder.name.trim();
-    for (const [gIdStr, gradeFolderName] of grades) {
-      const gradeId = Number(gIdStr);
-      const gradeFolderId = await findChildFolder(accessToken, subjectFolder.id, gradeFolderName);
-      if (!gradeFolderId) continue;
-
-      const examsRootId = await findChildFolder(accessToken, gradeFolderId, DRIVE_EXAMS_ROOT_FOLDER);
-      if (!examsRootId) continue;
-
-      for (const [examType, typeFolderName] of examTypes) {
-        params.onStatus?.(`جاري فحص امتحانات ${subjectName} / ${gradeFolderName} / ${typeFolderName}...`);
-        const typeFolderId = await findChildFolder(accessToken, examsRootId, typeFolderName);
-        if (!typeFolderId) continue;
-
-        const q = `'${escapeDriveQueryValue(
-          typeFolderId,
-        )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
-        const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-          q,
-        )}&fields=files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
-        const data = await driveFetchJson<{
-          files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
-        }>(url, accessToken);
-
-        for (const f of data.files || []) {
-          const isDocx =
-            f.name.toLowerCase().endsWith('.docx') ||
-            f.mimeType === DOCX_MIME ||
-            f.mimeType === 'application/vnd.google-apps.document';
-          if (!isDocx) continue;
-          const bytes = Number(f.size) || 0;
-          discovered.push({
-            id: f.id,
-            name: f.name,
-            mimeType: f.mimeType || DOCX_MIME,
-            sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
-            viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
-            subject: subjectName,
-            gradeId,
-            examType,
-          });
+    const subjectChildren = await listChildFolders(accessToken, subjectFolder.id);
+    for (const child of subjectChildren) {
+      const childNorm = normalizeFolderMatch(child.name);
+      const directGradeId = gradeFolderToId.get(childNorm);
+      if (directGradeId !== undefined) {
+        // Legacy layout: subject / grade / الامتحانات / type
+        await scanGradeExamsFolder(subjectName, child.id, child.name.trim(), directGradeId);
+      } else {
+        // New teacher-aware layout: subject / teacherName / grade / الامتحانات / type
+        const teacherName = child.name.trim();
+        const teacherChildren = await listChildFolders(accessToken, child.id);
+        for (const tChild of teacherChildren) {
+          const nestedGradeId = gradeFolderToId.get(normalizeFolderMatch(tChild.name));
+          if (nestedGradeId === undefined) continue;
+          await scanGradeExamsFolder(subjectName, tChild.id, tChild.name.trim(), nestedGradeId, teacherName);
         }
       }
     }

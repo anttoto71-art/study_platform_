@@ -29,6 +29,7 @@ export const ExamsPage: React.FC = () => {
     activeSubjectNames,
     selectedSubject,
     setSelectedSubject,
+    publicStaff,
   } = useApp();
   const [exams, setExams] = useState<Exam[]>([]);
   const [enteredIds, setEnteredIds] = useState<Set<string>>(new Set());
@@ -36,7 +37,24 @@ export const ExamsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [searchText, setSearchText] = useState('');
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
+  const [teacherFilter, setTeacherFilter] = useState<string>('all');
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const availableTeachers = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of publicStaff) {
+      if (s.role === 'teacher' && s.isActive && s.displayName.trim()) {
+        map.set(s.displayName.trim(), s.displayName.trim());
+      }
+    }
+    for (const ex of exams) {
+      const name = (ex.teacherName || '').trim();
+      if (name && !map.has(name)) {
+        map.set(name, name);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'ar'));
+  }, [publicStaff, exams]);
 
   const studentGradeId = !isAdmin && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
   const userUid = user?.uid ?? null;
@@ -151,13 +169,14 @@ export const ExamsPage: React.FC = () => {
       if (activeSubject !== 'all' && !matchesSubjectName(ex.subject, activeSubject)) return false;
       if (studentGradeId !== null && ex.gradeId !== studentGradeId) return false;
       if (studentGradeId === null && gradeFilter !== 'all' && ex.gradeId !== gradeFilter) return false;
+      if (teacherFilter !== 'all' && (ex.teacherName || '').trim() !== teacherFilter) return false;
       if (q) {
-        const hay = normalizeArabicSearch(`${ex.title} ${ex.subject} ${getGradeName(ex.gradeId)}`);
+        const hay = normalizeArabicSearch(`${ex.title} ${ex.subject} ${ex.teacherName || ''} ${getGradeName(ex.gradeId)}`);
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [exams, activeType, activeSubject, studentGradeId, gradeFilter, searchText]);
+  }, [exams, activeType, activeSubject, studentGradeId, gradeFilter, teacherFilter, searchText]);
 
   const setType = (t: ExamType | 'all') => {
     const next = new URLSearchParams(searchParams);
@@ -216,24 +235,41 @@ export const ExamsPage: React.FC = () => {
           ))}
         </div>
 
-        {studentGradeId !== null ? (
-          <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-            امتحانات {getGradeName(studentGradeId)}
-          </span>
-        ) : (
-          <select
-            value={gradeFilter}
-            onChange={(e) => setGradeFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))}
-            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
-          >
-            <option value="all">كل الصفوف</option>
-            {GRADES.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {studentGradeId !== null ? (
+            <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+              امتحانات {getGradeName(studentGradeId)}
+            </span>
+          ) : (
+            <select
+              value={gradeFilter}
+              onChange={(e) => setGradeFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+            >
+              <option value="all">كل الصفوف</option>
+              {GRADES.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {availableTeachers.length > 0 && (
+            <select
+              value={teacherFilter}
+              onChange={(e) => setTeacherFilter(e.target.value)}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+              aria-label="تصفية حسب المعلم"
+            >
+              <option value="all">كل المعلمين</option>
+              {availableTeachers.map((name) => (
+                <option key={name} value={name}>
+                  أ/ {name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
       <div className="relative max-w-xl">
@@ -291,6 +327,14 @@ export const ExamsPage: React.FC = () => {
                 className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
               >
                 عرض كل الصفوف
+              </button>
+            )}
+            {teacherFilter !== 'all' && (
+              <button
+                onClick={() => setTeacherFilter('all')}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+              >
+                عرض كل المعلمين
               </button>
             )}
           </div>
@@ -363,6 +407,11 @@ export const ExamsPage: React.FC = () => {
                     <span>·</span>
                     <span>{ex.totalMarks} درجة</span>
                   </div>
+                  {ex.teacherName && (
+                    <div className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[11px] font-semibold text-[#0B57D0] dark:text-blue-300">
+                      أ/ {ex.teacherName}
+                    </div>
+                  )}
                   {isTimed && (
                     <div className="mt-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
                       <div>من: {formatWindow(ex.availableFromMs!)}</div>

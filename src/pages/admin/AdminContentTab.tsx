@@ -44,6 +44,11 @@ import {
 interface Props {
   items: LibraryItem[];
   isFullAdmin: boolean;
+  isTeacher?: boolean;
+  teacherName?: string;
+  allowedSubjects?: string[];
+  allowedGrades?: number[];
+  teachers?: Array<{uid: string; displayName: string}>;
   adminUid: string;
   onRefresh: () => Promise<void>;
   onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
@@ -62,6 +67,11 @@ const GoogleIcon: React.FC = () => (
 export const AdminContentTab: React.FC<Props> = ({
   items,
   isFullAdmin,
+  isTeacher = false,
+  teacherName = '',
+  allowedSubjects,
+  allowedGrades,
+  teachers = [],
   adminUid,
   onRefresh,
   onAudit,
@@ -74,8 +84,29 @@ export const AdminContentTab: React.FC<Props> = ({
     activeSubjectNames,
     addSubjectQuick,
   } = useApp();
+  const canSync = isFullAdmin && !isTeacher;
   const formRef = useRef<HTMLFormElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const availableSubjects = useMemo(() => {
+    if (isTeacher && allowedSubjects && allowedSubjects.length > 0) {
+      const merged = new Set(allowedSubjects.map((s) => s.trim()).filter(Boolean));
+      return Array.from(merged);
+    }
+    return activeSubjectNames;
+  }, [isTeacher, allowedSubjects, activeSubjectNames]);
+
+  const availableGrades = useMemo(() => {
+    if (isTeacher && allowedGrades && allowedGrades.length > 0) {
+      const set = new Set(allowedGrades);
+      const list = GRADES.filter((g) => set.has(g.id));
+      return list.length > 0 ? list : GRADES;
+    }
+    return GRADES;
+  }, [isTeacher, allowedGrades]);
+
+  const defaultGradeId = availableGrades[0]?.id ?? 4;
+  const defaultSubject = availableSubjects[0] || activeSubjectNames[0] || 'عربي';
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -100,10 +131,11 @@ export const AdminContentTab: React.FC<Props> = ({
 
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<LibraryCategory>('textbooks');
-  const [gradeId, setGradeId] = useState(4);
-  const [targetGrades, setTargetGrades] = useState<number[]>([4]);
+  const [gradeId, setGradeId] = useState(defaultGradeId);
+  const [targetGrades, setTargetGrades] = useState<number[]>([defaultGradeId]);
   const [folder, setFolder] = useState('الفصل الدراسي الأول');
-  const [subject, setSubject] = useState(() => activeSubjectNames[0] || 'عربي');
+  const [subject, setSubject] = useState(() => defaultSubject);
+  const [selectedTeacherUid, setSelectedTeacherUid] = useState<string>('');
   const [description, setDescription] = useState('');
   const [fileUrl, setFileUrl] = useState('');
   const [pagesCount, setPagesCount] = useState(0);
@@ -116,13 +148,24 @@ export const AdminContentTab: React.FC<Props> = ({
   const [deleteAlsoFromDrive, setDeleteAlsoFromDrive] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [copyingItem, setCopyingItem] = useState<LibraryItem | null>(null);
-  const [copyTargetGrade, setCopyTargetGrade] = useState<number>(4);
+  const [copyTargetGrade, setCopyTargetGrade] = useState<number>(defaultGradeId);
+
+  const effectiveTeacher = useMemo(() => {
+    if (isTeacher) {
+      return {uid: adminUid, name: teacherName.trim() || 'معلم'};
+    }
+    if (selectedTeacherUid) {
+      const found = teachers.find((t) => t.uid === selectedTeacherUid);
+      if (found) return {uid: found.uid, name: found.displayName.trim()};
+    }
+    return {uid: '', name: ''};
+  }, [isTeacher, adminUid, teacherName, selectedTeacherUid, teachers]);
 
   const targetDrivePath = useMemo(() => {
     const primaryGrade = editingId ? gradeId : targetGrades[0] ?? gradeId;
-    const activeSub = subject.trim() || activeSubjectNames[0] || 'عربي';
-    return getLibraryDrivePath(activeSub, primaryGrade, category).join(' / ');
-  }, [editingId, gradeId, targetGrades, category, subject, activeSubjectNames]);
+    const activeSub = subject.trim() || defaultSubject;
+    return getLibraryDrivePath(activeSub, primaryGrade, category, effectiveTeacher.name || undefined).join(' / ');
+  }, [editingId, gradeId, targetGrades, category, subject, defaultSubject, effectiveTeacher.name]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -134,10 +177,11 @@ export const AdminContentTab: React.FC<Props> = ({
     if (fileInputRef.current) fileInputRef.current.value = '';
     setTitle('');
     setCategory('textbooks');
-    setGradeId(4);
-    setTargetGrades([4]);
+    setGradeId(defaultGradeId);
+    setTargetGrades([defaultGradeId]);
     setFolder('الفصل الدراسي الأول');
-    setSubject(activeSubjectNames[0] || 'عربي');
+    setSubject(defaultSubject);
+    if (!isTeacher) setSelectedTeacherUid('');
     setDescription('');
     setFileUrl('');
     setPagesCount(0);
@@ -155,6 +199,7 @@ export const AdminContentTab: React.FC<Props> = ({
     setTargetGrades([it.gradeId]);
     setFolder(it.folder);
     setSubject(it.subject);
+    if (!isTeacher) setSelectedTeacherUid(it.teacherUid || '');
     setDescription(it.description || '');
     setFileUrl(it.fileUrl);
     setPagesCount(it.pagesCount);
@@ -208,7 +253,7 @@ export const AdminContentTab: React.FC<Props> = ({
   };
 
   const handleSyncFromDrive = async () => {
-    if (!isFullAdmin) return;
+    if (!canSync) return;
     setSyncingDrive(true);
     setSyncStatus('جاري تجهيز الاتصال بـ Google Drive...');
     try {
@@ -244,11 +289,14 @@ export const AdminContentTab: React.FC<Props> = ({
         const f = newFiles[i];
         const ref = doc(collection(db, 'libraryItems'));
         const cleanTitle = (stripFileExtension(f.name) || f.name).slice(0, 180);
+        const matchedTeacher = f.teacherName
+          ? teachers.find((t) => t.displayName.trim() === f.teacherName?.trim())
+          : undefined;
         await setDoc(ref, {
           title: cleanTitle,
           category: f.category,
           gradeId: f.gradeId,
-          folder: 'ملفات Google Drive',
+          folder: f.teacherName ? `ملفات ${f.teacherName}`.slice(0, 120) : 'ملفات Google Drive',
           subject: (f.subject || activeSubjectNames[0] || 'عربي').slice(0, 80),
           description: '',
           fileUrl: f.viewUrl,
@@ -256,6 +304,8 @@ export const AdminContentTab: React.FC<Props> = ({
           pagesCount: 0,
           orderIndex: items.length + i + 1,
           isHealthy: true,
+          ...(f.teacherName ? {teacherName: f.teacherName.slice(0, 120)} : {}),
+          ...(matchedTeacher?.uid ? {teacherUid: matchedTeacher.uid} : {}),
           createdBy: adminUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -353,7 +403,7 @@ export const AdminContentTab: React.FC<Props> = ({
           setUploadingLabel(`جاري رفع ${selectedFiles[0].name} إلى Google Drive...`);
           const res = await uploadFileToDrive({
             file: selectedFiles[0],
-            folderSegments: getLibraryDrivePath(cleanSubject, gradeId, category),
+            folderSegments: getLibraryDrivePath(cleanSubject, gradeId, category, effectiveTeacher.name || undefined),
             accessToken: token,
             onProgress: (p) => setUploadProgress(p),
           });
@@ -379,6 +429,8 @@ export const AdminContentTab: React.FC<Props> = ({
           isHealthy: true,
           updatedAt: serverTimestamp(),
         };
+        if (effectiveTeacher.uid) payload.teacherUid = effectiveTeacher.uid;
+        if (effectiveTeacher.name) payload.teacherName = effectiveTeacher.name.slice(0, 120);
         if (nextSizeMb !== undefined) payload.fileSizeMb = nextSizeMb;
         await updateDoc(doc(db, 'libraryItems', editingId), payload);
         await onAudit('update_library_item', 'libraryItem', editingId, `تعديل ملف "${title.trim()}"`);
@@ -419,7 +471,7 @@ export const AdminContentTab: React.FC<Props> = ({
 
         let createdCount = 0;
         let lastWarning: string | undefined;
-        const primaryFolderSegments = getLibraryDrivePath(cleanSubject, gradesToPublish[0], category);
+        const primaryFolderSegments = getLibraryDrivePath(cleanSubject, gradesToPublish[0], category, effectiveTeacher.name || undefined);
 
         for (let i = 0; i < selectedFiles.length; i++) {
           const file = selectedFiles[i];
@@ -454,6 +506,8 @@ export const AdminContentTab: React.FC<Props> = ({
               pagesCount: safePages,
               orderIndex: safeOrder + i,
               isHealthy: true,
+              ...(effectiveTeacher.uid ? {teacherUid: effectiveTeacher.uid} : {}),
+              ...(effectiveTeacher.name ? {teacherName: effectiveTeacher.name.slice(0, 120)} : {}),
               createdBy: adminUid,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -511,6 +565,8 @@ export const AdminContentTab: React.FC<Props> = ({
           pagesCount: safePages,
           orderIndex: safeOrder,
           isHealthy: true,
+          ...(effectiveTeacher.uid ? {teacherUid: effectiveTeacher.uid} : {}),
+          ...(effectiveTeacher.name ? {teacherName: effectiveTeacher.name.slice(0, 120)} : {}),
           createdBy: adminUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -553,6 +609,8 @@ export const AdminContentTab: React.FC<Props> = ({
         pagesCount: copyingItem.pagesCount,
         orderIndex: copyingItem.orderIndex,
         isHealthy: copyingItem.isHealthy,
+        ...(copyingItem.teacherUid ? {teacherUid: copyingItem.teacherUid} : {}),
+        ...(copyingItem.teacherName ? {teacherName: copyingItem.teacherName} : {}),
         createdBy: adminUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -651,15 +709,17 @@ export const AdminContentTab: React.FC<Props> = ({
           <div className="flex flex-wrap items-center gap-2">
             {driveConnected ? (
               <>
-                <button
-                  type="button"
-                  disabled={syncingDrive}
-                  onClick={() => void handleSyncFromDrive()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
-                >
-                  <FolderSync className="w-4 h-4" />
-                  {syncingDrive ? 'جاري المزامنة...' : 'مزامنة ملفات Drive'}
-                </button>
+                {canSync && (
+                  <button
+                    type="button"
+                    disabled={syncingDrive}
+                    onClick={() => void handleSyncFromDrive()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+                  >
+                    <FolderSync className="w-4 h-4" />
+                    {syncingDrive ? 'جاري المزامنة...' : 'مزامنة ملفات Drive'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={disconnectGoogleDrive}
@@ -675,7 +735,7 @@ export const AdminContentTab: React.FC<Props> = ({
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <GoogleIcon />
-                ربط Google Drive للرفع والمزامنة
+                {canSync ? 'ربط Google Drive للرفع والمزامنة' : 'ربط Google Drive لرفع الملفات'}
               </button>
             )}
           </div>
@@ -735,7 +795,7 @@ export const AdminContentTab: React.FC<Props> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {GRADES.map((g) => {
+            {availableGrades.map((g) => {
               let rowTotal = 0;
               return (
                 <tr key={g.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
@@ -936,7 +996,7 @@ export const AdminContentTab: React.FC<Props> = ({
                 onChange={(e) => setGradeId(Number(e.target.value))}
                 className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
               >
-                {GRADES.map((g) => (
+                {availableGrades.map((g) => (
                   <option key={g.id} value={g.id}>{g.name}</option>
                 ))}
               </select>
@@ -964,22 +1024,36 @@ export const AdminContentTab: React.FC<Props> = ({
                 onChange={(e) => setSubject(e.target.value)}
                 className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
               >
-                {activeSubjectNames.map((s) => (
+                {availableSubjects.map((s) => (
                   <option key={s} value={s}>{s}</option>
                 ))}
-                {subject && !activeSubjectNames.includes(subject) && (
+                {subject && !availableSubjects.includes(subject) && (
                   <option value={subject}>{subject}</option>
                 )}
               </select>
-              <button
-                type="button"
-                onClick={() => setAddingSubject((v) => !v)}
-                className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-bold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer shrink-0"
-                title="إضافة مادة جديدة"
-              >
-                + مادة
-              </button>
+              {!isTeacher && (
+                <button
+                  type="button"
+                  onClick={() => setAddingSubject((v) => !v)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-bold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer shrink-0"
+                  title="إضافة مادة جديدة"
+                >
+                  + مادة
+                </button>
+              )}
             </div>
+            {!isTeacher && teachers.length > 0 && (
+              <select
+                value={selectedTeacherUid}
+                onChange={(e) => setSelectedTeacherUid(e.target.value)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+              >
+                <option value="">بدون تحديد معلم (محتوى عام)</option>
+                {teachers.map((t) => (
+                  <option key={t.uid} value={t.uid}>المعلم: {t.displayName}</option>
+                ))}
+              </select>
+            )}
             {addingSubject && (
               <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2.5">
                 <input
@@ -1059,16 +1133,16 @@ export const AdminContentTab: React.FC<Props> = ({
                   type="button"
                   onClick={() =>
                     setTargetGrades(
-                      targetGrades.length === GRADES.length ? [4] : GRADES.map((g) => g.id),
+                      targetGrades.length === availableGrades.length ? [defaultGradeId] : availableGrades.map((g) => g.id),
                     )
                   }
                   className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline cursor-pointer"
                 >
-                  {targetGrades.length === GRADES.length ? 'إلغاء تحديد الكل' : 'تحديد كل الصفوف'}
+                  {targetGrades.length === availableGrades.length ? 'إلغاء تحديد الكل' : 'تحديد كل الصفوف'}
                 </button>
               </div>
               <div className="flex flex-wrap gap-2">
-                {GRADES.map((g) => {
+                {availableGrades.map((g) => {
                   const checked = targetGrades.includes(g.id);
                   return (
                     <label
@@ -1139,7 +1213,7 @@ export const AdminContentTab: React.FC<Props> = ({
           className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
         >
           <option value="all">كل المواد</option>
-          {activeSubjectNames.map((s) => (
+          {availableSubjects.map((s) => (
             <option key={s} value={s}>{s}</option>
           ))}
         </select>
@@ -1159,7 +1233,7 @@ export const AdminContentTab: React.FC<Props> = ({
           className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
         >
           <option value="all">كل الصفوف</option>
-          {GRADES.map((g) => (
+          {availableGrades.map((g) => (
             <option key={g.id} value={g.id}>{g.name}</option>
           ))}
         </select>
@@ -1202,6 +1276,7 @@ export const AdminContentTab: React.FC<Props> = ({
                       {it.title}
                       <div className="text-xs font-normal text-slate-500 tabular-nums">
                         {it.subject} · {it.folder}
+                        {it.teacherName ? ` · المعلم: ${it.teacherName}` : ''}
                         {it.pagesCount > 0 ? ` · ${it.pagesCount} ص` : ''}
                         {it.fileSizeMb ? ` · ${it.fileSizeMb} MB` : ''}
                       </div>
@@ -1239,7 +1314,7 @@ export const AdminContentTab: React.FC<Props> = ({
                               type="button"
                               onClick={() => {
                                 setCopyingItem(it);
-                                setCopyTargetGrade(GRADES.find((g) => g.id !== it.gradeId)?.id ?? 4);
+                                setCopyTargetGrade(availableGrades.find((g) => g.id !== it.gradeId)?.id ?? defaultGradeId);
                               }}
                               className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
                               title="نسخ لصف آخر"
@@ -1362,7 +1437,7 @@ export const AdminContentTab: React.FC<Props> = ({
                 onChange={(e) => setCopyTargetGrade(Number(e.target.value))}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
               >
-                {GRADES.map((g) => (
+                {availableGrades.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
                   </option>

@@ -34,6 +34,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {authedFetch, db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
@@ -142,20 +143,76 @@ export const LiveClassesPage: React.FC = () => {
       return;
     }
     setLoading(true);
-    const q = query(collection(db, 'liveSessions'), orderBy('scheduledAt', 'desc'), limit(80));
-    return onSnapshot(
-      q,
-      (snap) => {
-        setSessions(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
-        setLoading(false);
-      },
-      (err) => {
-        console.error('LiveClassesPage sessions error:', err);
-        setSessions([]);
-        setLoading(false);
-      },
-    );
-  }, [authReady, userUid]);
+    if (isAdmin) {
+      const q = query(collection(db, 'liveSessions'), orderBy('scheduledAt', 'desc'), limit(80));
+      return onSnapshot(
+        q,
+        (snap) => {
+          setSessions(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
+          setLoading(false);
+        },
+        (err) => {
+          console.error('LiveClassesPage sessions error:', err);
+          setSessions([]);
+          setLoading(false);
+        },
+      );
+    }
+
+    const approvedMap = new Map<string, LiveSession>();
+    const hostedMap = new Map<string, LiveSession>();
+    const createdMap = new Map<string, LiveSession>();
+    let doneCount = 0;
+    const markDone = () => {
+      doneCount += 1;
+      if (doneCount >= 1) setLoading(false);
+    };
+    const emit = () => {
+      const merged = new Map<string, LiveSession>();
+      approvedMap.forEach((v, k) => merged.set(k, v));
+      hostedMap.forEach((v, k) => merged.set(k, v));
+      createdMap.forEach((v, k) => merged.set(k, v));
+      const list = Array.from(merged.values()).sort((a, b) => tsToMs(b.scheduledAt) - tsToMs(a.scheduledAt));
+      setSessions(list);
+      markDone();
+    };
+
+    const unsubs = [
+      onSnapshot(
+        query(collection(db, 'liveSessions'), where('approvalStatus', '==', 'approved'), limit(80)),
+        (snap) => {
+          approvedMap.clear();
+          snap.docs.forEach((d) => approvedMap.set(d.id, {id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
+          emit();
+        },
+        (err) => {
+          console.error('LiveClassesPage approved sessions error:', err);
+          markDone();
+        },
+      ),
+      onSnapshot(
+        query(collection(db, 'liveSessions'), where('hostUid', '==', userUid), limit(40)),
+        (snap) => {
+          hostedMap.clear();
+          snap.docs.forEach((d) => hostedMap.set(d.id, {id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
+          emit();
+        },
+        () => {},
+      ),
+      onSnapshot(
+        query(collection(db, 'liveSessions'), where('createdBy', '==', userUid), limit(40)),
+        (snap) => {
+          createdMap.clear();
+          snap.docs.forEach((d) => createdMap.set(d.id, {id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
+          emit();
+        },
+        () => {},
+      ),
+    ];
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [authReady, userUid, isAdmin]);
 
   // Listen to live attendance & kicked rosters for admins and assigned hosts
   useEffect(() => {
@@ -261,6 +318,9 @@ export const LiveClassesPage: React.FC = () => {
 
   const visibleSessions = useMemo(() => {
     return sessions.filter((s) => {
+      const isPendingOrRejected = s.approvalStatus === 'pending' || s.approvalStatus === 'rejected';
+      const isOwn = Boolean(userUid && (s.createdBy === userUid || s.hostUid === userUid));
+      if (isPendingOrRejected && !isAdmin && !isOwn) return false;
       if (isAdmin || isTeacher) {
         return gradeFilter === 'all' ? true : s.gradeId === gradeFilter;
       }
@@ -558,9 +618,15 @@ export const LiveClassesPage: React.FC = () => {
     const isEnded = s.status === 'ended';
     const isAssignedHost = Boolean(userUid && s.hostUid && s.hostUid === userUid);
     const hasHostPower = isFullAdmin || isAssignedHost;
+    const isPending = s.approvalStatus === 'pending';
+    const isRejected = s.approvalStatus === 'rejected';
+    const blockedForApproval = (isPending || isRejected) && !isAdmin;
     const isStartingSoon = s.status === 'scheduled' && schedMs > nowMs && diffSec <= 15 * 60;
     const lockedForUser = Boolean(s.isLocked && !isAdmin && !isAssignedHost);
-    const canJoin = !lockedForUser && (isLive || isAdmin || isAssignedHost || (s.status === 'scheduled' && schedMs - nowMs <= 15 * 60 * 1000));
+    const canJoin =
+      !blockedForApproval &&
+      !lockedForUser &&
+      (isLive || isAdmin || isAssignedHost || (s.status === 'scheduled' && schedMs - nowMs <= 15 * 60 * 1000));
 
     return (
       <div
@@ -574,7 +640,16 @@ export const LiveClassesPage: React.FC = () => {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              {isLive ? (
+              {isPending ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2.5 py-0.5 font-bold">
+                  <Clock className="w-3 h-3" />
+                  بانتظار موافقة الإدارة
+                </span>
+              ) : isRejected ? (
+                <span className="rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2.5 py-0.5 font-bold">
+                  مرفوضة
+                </span>
+              ) : isLive ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2.5 py-0.5 font-bold">
                   <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
                   مباشر الآن
@@ -654,15 +729,19 @@ export const LiveClassesPage: React.FC = () => {
               <Video className="w-4 h-4" />
               {joiningId === s.id
                 ? 'جاري الدخول...'
-                : lockedForUser
-                  ? 'الغرفة مقفولة من المضيف'
-                  : hasHostPower
-                    ? 'دخول كمضيف'
-                    : isLive
-                      ? 'انضمام للحصة الآن'
-                      : canJoin
-                        ? 'دخول غرفة الانتظار'
-                        : 'يُفتح قبل الموعد بـ 15 دقيقة'}
+                : isPending && !isAdmin
+                  ? 'بانتظار موافقة الإدارة'
+                  : isRejected && !isAdmin
+                    ? 'تم رفض الطلب'
+                    : lockedForUser
+                      ? 'الغرفة مقفولة من المضيف'
+                      : hasHostPower
+                        ? 'دخول كمضيف'
+                        : isLive
+                          ? 'انضمام للحصة الآن'
+                          : canJoin
+                            ? 'دخول غرفة الانتظار'
+                            : 'يُفتح قبل الموعد بـ 15 دقيقة'}
             </button>
           ) : (isAdmin || isAssignedHost) ? (
             <button
@@ -675,7 +754,7 @@ export const LiveClassesPage: React.FC = () => {
             </button>
           ) : null}
 
-          {hasHostPower && s.status === 'scheduled' && (
+          {hasHostPower && !blockedForApproval && s.status === 'scheduled' && (
             <button
               type="button"
               disabled={updatingStatusId === s.id}

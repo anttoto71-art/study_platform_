@@ -56,6 +56,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {authedFetch, db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
@@ -205,7 +206,7 @@ export const AdminPage: React.FC = () => {
   const allowedTabIds = useMemo<AdminTab[]>(() => {
     if (isAdmin) return VALID_TABS;
     if (isTeacher) {
-      const list: AdminTab[] = ['exams', 'results'];
+      const list: AdminTab[] = ['exams', 'content', 'results'];
       if (adminMember?.canLive !== false) list.push('live');
       list.push('support');
       return list;
@@ -360,6 +361,14 @@ export const AdminPage: React.FC = () => {
     );
   }, [rawStudents, adminMembers, userUid]);
 
+  const teacherOptions = useMemo(
+    () =>
+      adminMembers
+        .filter((m) => m.role === 'teacher' && m.isActive !== false)
+        .map((m) => ({uid: m.uid, displayName: m.displayName})),
+    [adminMembers],
+  );
+
   // Live real-time listeners scoped strictly per role to prevent PII exposure & permission errors
   useEffect(() => {
     if (!authReady) return;
@@ -503,7 +512,7 @@ export const AdminPage: React.FC = () => {
       );
     }
 
-    if (isAdmin || isTeacher) {
+    if (isAdmin) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'attempts'), orderBy('submittedAt', 'desc'), limit(200)),
@@ -533,11 +542,6 @@ export const AdminPage: React.FC = () => {
           },
           (err) => console.error('Admin live questionReports error:', err),
         ),
-      );
-    }
-
-    if (isAdmin) {
-      unsubs.push(
         onSnapshot(
           query(collection(db, 'libraryItems'), limit(200)),
           (snap) => {
@@ -546,6 +550,61 @@ export const AdminPage: React.FC = () => {
           },
           (err) => {
             console.error('Admin live library error:', err);
+            markReady();
+          },
+        ),
+      );
+    } else if (isTeacher) {
+      const tsMs = (v: unknown): number => {
+        if (!v || typeof v !== 'object') return 0;
+        const t = v as {toMillis?: () => number; seconds?: number};
+        if (typeof t.toMillis === 'function') return t.toMillis();
+        return typeof t.seconds === 'number' ? t.seconds * 1000 : 0;
+      };
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attempts'), where('examCreatedBy', '==', userUid), limit(200)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)}))
+              .sort((a, b) => tsMs(b.submittedAt) - tsMs(a.submittedAt));
+            setAttempts(list);
+            markReady();
+          },
+          (err) => {
+            console.error('Teacher live attempts error:', err);
+            markReady();
+          },
+        ),
+        onSnapshot(
+          query(collection(db, 'exams'), where('createdBy', '==', userUid), limit(150)),
+          (snap) => {
+            setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
+            markReady();
+          },
+          (err) => {
+            console.error('Teacher live exams error:', err);
+            markReady();
+          },
+        ),
+        onSnapshot(
+          query(collection(db, 'questionReports'), where('examCreatedBy', '==', userUid), limit(100)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({id: d.id, ...(d.data() as Omit<QuestionReport, 'id'>)}))
+              .sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt));
+            setQuestionReports(list);
+          },
+          (err) => console.error('Teacher live questionReports error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'libraryItems'), where('createdBy', '==', userUid), limit(200)),
+          (snap) => {
+            setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
+            markReady();
+          },
+          (err) => {
+            console.error('Teacher live library error:', err);
             markReady();
           },
         ),
@@ -1944,6 +2003,11 @@ export const AdminPage: React.FC = () => {
             exams={exams}
             attempts={attempts}
             isFullAdmin={isFullAdmin || isTeacher}
+            isTeacher={isTeacher}
+            teacherName={adminDisplayName || user.displayName || ''}
+            allowedSubjects={adminMember?.allowedSubjects}
+            allowedGrades={adminMember?.allowedGrades}
+            teachers={isAdmin ? teacherOptions : []}
             adminUid={user.uid}
             onRefresh={loadAll}
             onAudit={recordAudit}
@@ -1955,10 +2019,13 @@ export const AdminPage: React.FC = () => {
           <AdminLiveTab
             userUid={user.uid}
             adminDisplayName={adminDisplayName || user.displayName || 'إدارة المنصة'}
-            isFullAdmin={isFullAdmin || (isTeacher && adminMember?.canLive !== false)}
+            isFullAdmin={isFullAdmin}
+            isTeacher={isTeacher && adminMember?.canLive !== false}
+            allowedSubjects={adminMember?.allowedSubjects}
+            allowedGrades={adminMember?.allowedGrades}
             subjects={activeSubjectNames}
-            students={students}
-            adminMembers={adminMembers}
+            students={isAdmin ? students : []}
+            adminMembers={isAdmin ? adminMembers : []}
             showToast={showToast}
             recordAudit={recordAudit}
           />
@@ -1987,7 +2054,12 @@ export const AdminPage: React.FC = () => {
         {tab === 'content' && (
           <AdminContentTab
             items={libraryItems}
-            isFullAdmin={isFullAdmin || isLibrarian}
+            isFullAdmin={isFullAdmin || isTeacher}
+            isTeacher={isTeacher}
+            teacherName={adminDisplayName || user.displayName || ''}
+            allowedSubjects={adminMember?.allowedSubjects}
+            allowedGrades={adminMember?.allowedGrades}
+            teachers={isAdmin ? teacherOptions : []}
             adminUid={user.uid}
             onRefresh={loadAll}
             onAudit={recordAudit}

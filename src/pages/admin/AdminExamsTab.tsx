@@ -53,6 +53,11 @@ interface Props {
   exams: Exam[];
   attempts: ExamAttempt[];
   isFullAdmin: boolean;
+  isTeacher?: boolean;
+  teacherName?: string;
+  allowedSubjects?: string[];
+  allowedGrades?: number[];
+  teachers?: Array<{uid: string; displayName: string}>;
   adminUid: string;
   onRefresh: () => Promise<void>;
   onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
@@ -136,6 +141,11 @@ export const AdminExamsTab: React.FC<Props> = ({
   exams,
   attempts,
   isFullAdmin,
+  isTeacher: isTeacherProp,
+  teacherName: teacherNameProp = '',
+  allowedSubjects,
+  allowedGrades,
+  teachers = [],
   adminUid,
   onRefresh,
   onAudit,
@@ -147,11 +157,32 @@ export const AdminExamsTab: React.FC<Props> = ({
     disconnectGoogleDrive,
     activeSubjectNames,
     addSubjectQuick,
-    isTeacher,
+    isTeacher: isTeacherCtx,
     adminMember,
+    adminDisplayName,
   } = useApp();
+  const isTeacher = isTeacherProp ?? isTeacherCtx;
+  const canSync = isFullAdmin && !isTeacher;
   const needsApproval = isTeacher && adminMember?.requireApproval === true;
   const formRef = useRef<HTMLFormElement | null>(null);
+
+  const availableSubjects = useMemo(() => {
+    if (isTeacher && Array.isArray(allowedSubjects) && allowedSubjects.length > 0) {
+      return allowedSubjects;
+    }
+    return activeSubjectNames;
+  }, [isTeacher, allowedSubjects, activeSubjectNames]);
+
+  const availableGrades = useMemo(() => {
+    if (isTeacher && Array.isArray(allowedGrades) && allowedGrades.length > 0) {
+      return GRADES.filter((g) => allowedGrades.includes(g.id));
+    }
+    return GRADES;
+  }, [isTeacher, allowedGrades]);
+
+  const defaultGradeId = availableGrades[0]?.id ?? 4;
+  const defaultSubject = availableSubjects[0] || activeSubjectNames[0] || 'عربي';
+  const resolvedSelfTeacherName = (teacherNameProp || adminDisplayName || '').trim();
 
   // Google Drive archiving state (uploaded strictly on Save!)
   const [archiveToDrive, setArchiveToDrive] = useState(true);
@@ -160,7 +191,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [driveConnecting, setDriveConnecting] = useState(false);
   const [lastDrivePath, setLastDrivePath] = useState<string | null>(null);
 
-  // Sequential Google Drive exam sync & review queue
+  // Sequential Google Drive exam sync & review queue (Admin only)
   const [driveScanning, setDriveScanning] = useState(false);
   const [driveScanStatus, setDriveScanStatus] = useState('');
   const [driveSyncQueue, setDriveSyncQueue] = useState<DriveListedExamFile[]>([]);
@@ -169,6 +200,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [driveSyncApproved, setDriveSyncApproved] = useState(0);
   const [driveSyncSkipped, setDriveSyncSkipped] = useState(0);
   const [driveSyncError, setDriveSyncError] = useState<string | null>(null);
+  const [syncTeacherName, setSyncTeacherName] = useState('');
   const activeDriveSyncFile = driveSyncQueue.length > 0 ? driveSyncQueue[driveSyncIndex] ?? null : null;
 
   // Inline add-subject state
@@ -186,9 +218,10 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [showCreator, setShowCreator] = useState(false);
   const [editingExamId, setEditingExamId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
-  const [subject, setSubject] = useState(() => activeSubjectNames[0] || 'عربي');
-  const [gradeId, setGradeId] = useState(4);
+  const [subject, setSubject] = useState(() => defaultSubject);
+  const [gradeId, setGradeId] = useState(() => defaultGradeId);
   const [examType, setExamType] = useState<ExamType>('lesson');
+  const [selectedTeacherUid, setSelectedTeacherUid] = useState<string>('');
   const [durationMinutes, setDurationMinutes] = useState(30);
   const [availableFromStr, setAvailableFromStr] = useState('');
   const [availableUntilStr, setAvailableUntilStr] = useState('');
@@ -205,17 +238,40 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
+  const effectiveTeacher = useMemo(() => {
+    if (isTeacher) {
+      return {uid: adminUid, name: resolvedSelfTeacherName};
+    }
+    if (activeDriveSyncFile && syncTeacherName) {
+      const matched = teachers.find((t) => t.displayName.trim() === syncTeacherName.trim());
+      return {uid: matched?.uid || '', name: syncTeacherName.trim()};
+    }
+    if (selectedTeacherUid) {
+      const matched = teachers.find((t) => t.uid === selectedTeacherUid);
+      if (matched) return {uid: matched.uid, name: matched.displayName.trim()};
+    }
+    return {uid: '', name: ''};
+  }, [isTeacher, adminUid, resolvedSelfTeacherName, activeDriveSyncFile, syncTeacherName, selectedTeacherUid, teachers]);
+
   const targetDrivePathLabel = useMemo(
-    () => `static data / ${getExamDrivePath(subject || activeSubjectNames[0] || 'عربي', gradeId, examType).join(' / ')}`,
-    [subject, activeSubjectNames, gradeId, examType],
+    () =>
+      `static data / ${getExamDrivePath(
+        subject || defaultSubject,
+        gradeId,
+        examType,
+        effectiveTeacher.name || undefined,
+      ).join(' / ')}`,
+    [subject, defaultSubject, gradeId, examType, effectiveTeacher.name],
   );
 
   const resetForm = () => {
     setEditingExamId(null);
     setTitle('');
-    setSubject(activeSubjectNames[0] || 'عربي');
-    setGradeId(4);
+    setSubject(defaultSubject);
+    setGradeId(defaultGradeId);
     setExamType('lesson');
+    setSelectedTeacherUid('');
+    setSyncTeacherName('');
     setDurationMinutes(30);
     setAvailableFromStr('');
     setAvailableUntilStr('');
@@ -247,6 +303,8 @@ export const AdminExamsTab: React.FC<Props> = ({
     setSubject(ex.subject);
     setGradeId(ex.gradeId);
     setExamType(ex.examType);
+    setSelectedTeacherUid(ex.teacherUid || '');
+    setSyncTeacherName('');
     setDurationMinutes(ex.durationMinutes);
     setAvailableFromStr(toLocalDateTimeInput(ex.availableFromMs));
     setAvailableUntilStr(toLocalDateTimeInput(ex.availableUntilMs));
@@ -279,6 +337,8 @@ export const AdminExamsTab: React.FC<Props> = ({
     setSubject(ex.subject);
     setGradeId(ex.gradeId);
     setExamType(ex.examType);
+    setSelectedTeacherUid(ex.teacherUid || '');
+    setSyncTeacherName('');
     setDurationMinutes(ex.durationMinutes);
     setAvailableFromStr(toLocalDateTimeInput(ex.availableFromMs));
     setAvailableUntilStr(toLocalDateTimeInput(ex.availableUntilMs));
@@ -349,6 +409,11 @@ export const AdminExamsTab: React.FC<Props> = ({
     setSourceFileUrl(item.viewUrl);
     setGradeId(item.gradeId);
     setExamType(item.examType);
+    setSyncTeacherName(item.teacherName || '');
+    const matchedTeacher = item.teacherName
+      ? teachers.find((t) => t.displayName.trim() === item.teacherName!.trim())
+      : undefined;
+    setSelectedTeacherUid(matchedTeacher?.uid || '');
     const matchedSubj = detectSubjectExact(item.subject, activeSubjectNames);
     setSubject(matchedSubj || item.subject || activeSubjectNames[0] || 'عربي');
     setTitle(stripExamFileExtension(item.name));
@@ -394,7 +459,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleSyncExamsFromDrive = async () => {
-    if (!isFullAdmin || driveScanning) return;
+    if (!canSync || driveScanning) return;
     let token: string | null = null;
     if (!driveConnected) {
       token = await connectGoogleDrive();
@@ -628,7 +693,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     let finalSourceUrl = sourceFileUrl.trim().slice(0, 1000);
     try {
       // Strictly upload pending Word exam file ONLY now (on Save/Publish!) into exact:
-      // static data / {subject} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..نماذج_امتحانات_04}
+      // static data / {subject} / {teacherName?} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..نماذج_امتحانات_04}
       if (pendingDocxFile && archiveToDrive) {
         let token: string | null = null;
         if (!driveConnected) {
@@ -637,7 +702,12 @@ export const AdminExamsTab: React.FC<Props> = ({
         if (driveConnected || token) {
           setDriveArchiving(true);
           try {
-            const folderSegments = getExamDrivePath(finalSubject, gradeId, examType);
+            const folderSegments = getExamDrivePath(
+              finalSubject,
+              gradeId,
+              examType,
+              effectiveTeacher.name || undefined,
+            );
             const uploaded = await uploadFileToDrive({
               file: pendingDocxFile,
               folderSegments,
@@ -685,6 +755,12 @@ export const AdminExamsTab: React.FC<Props> = ({
         sourceFileName: sourceFileName.slice(0, 180),
         isPublished: needsApproval ? false : isPublished,
       };
+      if (effectiveTeacher.uid) {
+        payload.teacherUid = effectiveTeacher.uid;
+      }
+      if (effectiveTeacher.name) {
+        payload.teacherName = effectiveTeacher.name.slice(0, 100);
+      }
       if (finalSourceUrl) {
         payload.sourceFileUrl = finalSourceUrl;
       }
@@ -838,7 +914,7 @@ export const AdminExamsTab: React.FC<Props> = ({
       if (typeFilter !== 'all' && ex.examType !== typeFilter) return false;
       if (statusFilter === 'published' && !ex.isPublished) return false;
       if (statusFilter === 'draft' && ex.isPublished) return false;
-      if (q && !`${ex.title} ${ex.subject} ${ex.sourceFileName || ''}`.toLowerCase().includes(q)) return false;
+      if (q && !`${ex.title} ${ex.subject} ${ex.teacherName || ''} ${ex.sourceFileName || ''}`.toLowerCase().includes(q)) return false;
       return true;
     });
   }, [exams, searchQuery, gradeFilter, typeFilter, statusFilter]);
@@ -984,15 +1060,17 @@ export const AdminExamsTab: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={driveScanning || driveSyncQueue.length > 0}
-              onClick={() => void handleSyncExamsFromDrive()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-60 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${driveScanning ? 'animate-spin' : ''}`} />
-              {driveScanning ? 'جاري الفحص...' : 'مزامنة من Drive'}
-            </button>
+            {canSync && (
+              <button
+                type="button"
+                disabled={driveScanning || driveSyncQueue.length > 0}
+                onClick={() => void handleSyncExamsFromDrive()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-60 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${driveScanning ? 'animate-spin' : ''}`} />
+                {driveScanning ? 'جاري الفحص...' : 'مزامنة من Drive'}
+              </button>
+            )}
             {driveConnected ? (
               <>
                 <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
@@ -1058,7 +1136,7 @@ export const AdminExamsTab: React.FC<Props> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {GRADES.map((g) => {
+            {availableGrades.map((g) => {
               let rowTotal = 0;
               return (
                 <tr key={g.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
@@ -1211,21 +1289,23 @@ export const AdminExamsTab: React.FC<Props> = ({
                 onChange={(e) => setSubject(e.target.value)}
                 className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
               >
-                {activeSubjectNames.map((s) => (
+                {availableSubjects.map((s) => (
                   <option key={s} value={s}>{s}</option>
                 ))}
-                {subject && !activeSubjectNames.includes(subject) && (
+                {subject && !availableSubjects.includes(subject) && (
                   <option value={subject}>{subject}</option>
                 )}
               </select>
-              <button
-                type="button"
-                onClick={() => setAddingSubject((v) => !v)}
-                className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-bold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer shrink-0"
-                title="إضافة مادة جديدة"
-              >
-                + مادة
-              </button>
+              {!isTeacher && (
+                <button
+                  type="button"
+                  onClick={() => setAddingSubject((v) => !v)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-bold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer shrink-0"
+                  title="إضافة مادة جديدة"
+                >
+                  + مادة
+                </button>
+              )}
             </div>
             <input
               type="number"
@@ -1269,7 +1349,7 @@ export const AdminExamsTab: React.FC<Props> = ({
               onChange={(e) => setGradeId(Number(e.target.value))}
               className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
             >
-              {GRADES.map((g) => (
+              {availableGrades.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
                 </option>
@@ -1295,6 +1375,20 @@ export const AdminExamsTab: React.FC<Props> = ({
                 </option>
               ))}
             </select>
+            {!isTeacher && teachers.length > 0 && (
+              <select
+                value={selectedTeacherUid}
+                onChange={(e) => setSelectedTeacherUid(e.target.value)}
+                className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+              >
+                <option value="">إسناد لمعلم (اختياري — عام)</option>
+                {teachers.map((t) => (
+                  <option key={t.uid} value={t.uid}>
+                    المعلم: {t.displayName}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           {examType === 'timed' && (
@@ -1600,7 +1694,7 @@ export const AdminExamsTab: React.FC<Props> = ({
           className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
         >
           <option value="all">كل الصفوف</option>
-          {GRADES.map((g) => (
+          {availableGrades.map((g) => (
             <option key={g.id} value={g.id}>{g.name}</option>
           ))}
         </select>
@@ -1694,6 +1788,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                         </Link>
                         <div className="text-xs font-normal text-slate-500">
                           {ex.subject} · {getExamTypeLabel(ex.examType)}
+                          {ex.teacherName ? ` · أ/ ${ex.teacherName}` : ''}
                         </div>
                         {ex.examType === 'timed' && ex.availableFromMs && ex.availableUntilMs && (
                           <div className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
@@ -1752,7 +1847,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                             <ExternalLink className="w-3.5 h-3.5" />
                             عرض
                           </Link>
-                          {isFullAdmin && (
+                          {isFullAdmin && (!isTeacher || ex.createdBy === adminUid) && (
                             <>
                               <button
                                 type="button"

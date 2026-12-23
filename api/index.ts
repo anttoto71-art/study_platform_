@@ -1785,6 +1785,7 @@ export function createApiApp(): express.Express {
     const hostUid = sessionFields.hostUid?.stringValue || '';
     const isHost = isAdmin || (Boolean(hostUid) && hostUid === uid);
     const status = sessionFields.status?.stringValue || 'scheduled';
+    const approvalStatus = sessionFields.approvalStatus?.stringValue || 'approved';
     const isLocked = Boolean(sessionFields.isLocked?.booleanValue);
     const roomName = sessionFields.roomName?.stringValue || sessionId;
     const allowMic = sessionFields.allowStudentMic?.booleanValue ?? true;
@@ -1794,6 +1795,11 @@ export function createApiApp(): express.Express {
 
     if (status === 'ended') {
       res.status(403).json({ok: false, error: 'هذه الحصة انتهت بالفعل.'});
+      return;
+    }
+
+    if (!isAdmin && (approvalStatus === 'pending' || approvalStatus === 'rejected')) {
+      res.status(403).json({ok: false, error: 'هذه الحصة ما زالت بانتظار موافقة وتأكيد الإدارة.'});
       return;
     }
 

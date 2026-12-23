@@ -2,8 +2,8 @@ import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {
   Activity,
-  CalendarClock,
   CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
   Play,
@@ -15,6 +15,7 @@ import {
   Trash2,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   collection,
@@ -29,6 +30,7 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {authedFetch, db} from '../../lib/firebase';
 import {
@@ -45,7 +47,7 @@ import {
   type StudentProfile,
 } from '../../types';
 import {downloadCsv, formatArabicDate} from '../../utils/arabic';
-import {triggerPushToStudents} from '../../utils/browserNotifications';
+import {triggerPushToAdmin, triggerPushToStudents} from '../../utils/browserNotifications';
 
 function getUtcPeriodKeys(): {dayKey: string; monthKey: string} {
   const now = new Date();
@@ -64,6 +66,9 @@ interface AdminLiveTabProps {
   userUid: string;
   adminDisplayName: string;
   isFullAdmin: boolean;
+  isTeacher?: boolean;
+  allowedSubjects?: string[];
+  allowedGrades?: number[];
   subjects: string[];
   students: StudentProfile[];
   adminMembers: AdminMember[];
@@ -88,20 +93,37 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   userUid,
   adminDisplayName,
   isFullAdmin,
+  isTeacher = false,
+  allowedSubjects,
+  allowedGrades,
   subjects,
   students,
   adminMembers,
   showToast,
   recordAudit,
 }) => {
+  const canCreate = isFullAdmin || isTeacher;
+  const availableSubjects = useMemo(() => {
+    if (isTeacher && Array.isArray(allowedSubjects) && allowedSubjects.length > 0) {
+      return allowedSubjects;
+    }
+    return subjects;
+  }, [isTeacher, allowedSubjects, subjects]);
+  const availableGrades = useMemo(() => {
+    if (isTeacher && Array.isArray(allowedGrades) && allowedGrades.length > 0) {
+      return GRADES.filter((g) => allowedGrades.includes(g.id));
+    }
+    return GRADES;
+  }, [isTeacher, allowedGrades]);
+
   const [sessions, setSessions] = useState<LiveSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
 
   const [title, setTitle] = useState('');
-  const [subject, setSubject] = useState(subjects[0] || 'عام');
-  const [gradeId, setGradeId] = useState<number>(0);
-  const [teacherName, setTeacherName] = useState(adminDisplayName || 'إدارة المنصة');
+  const [subject, setSubject] = useState(() => availableSubjects[0] || 'عام');
+  const [gradeId, setGradeId] = useState<number>(() => (isTeacher ? (availableGrades[0]?.id ?? 0) : 0));
+  const [teacherName, setTeacherName] = useState(adminDisplayName || (isTeacher ? 'المعلم' : 'إدارة المنصة'));
   const [selectedHostUid, setSelectedHostUid] = useState<string>(userUid);
   const [scheduledInput, setScheduledInput] = useState(defaultDateTimeInput);
   const [durationMinutes, setDurationMinutes] = useState(60);
@@ -130,16 +152,17 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     const map = new Map<string, {uid: string; name: string; label: string}>();
     map.set(userUid, {
       uid: userUid,
-      name: (adminDisplayName || 'إدارة المنصة').slice(0, 100),
-      label: `${adminDisplayName || 'إدارة المنصة'} (أنا - مدير)`,
+      name: (adminDisplayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')).slice(0, 100),
+      label: `${adminDisplayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')} (${isTeacher ? 'أنا - معلم' : 'أنا - مدير'})`,
     });
+    if (!isFullAdmin) return Array.from(map.values());
     for (const a of adminMembers) {
       if (!a.uid || map.has(a.uid)) continue;
       const name = (a.displayName || a.email || 'مشرف').trim().slice(0, 100);
       map.set(a.uid, {
         uid: a.uid,
         name,
-        label: `${name} (${a.role === 'admin' ? 'مدير' : 'مشرف'})`,
+        label: `${name} (${a.role === 'admin' ? 'مدير' : a.role === 'teacher' ? 'معلم' : 'مشرف'})`,
       });
     }
     for (const s of students) {
@@ -152,14 +175,36 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       });
     }
     return Array.from(map.values());
-  }, [userUid, adminDisplayName, adminMembers, students]);
+  }, [userUid, adminDisplayName, isTeacher, isFullAdmin, adminMembers, students]);
 
   useEffect(() => {
     setLoading(true);
+    const backfilledIds = new Set<string>();
+    const q = isFullAdmin
+      ? query(collection(db, 'liveSessions'), orderBy('scheduledAt', 'desc'), limit(80))
+      : query(collection(db, 'liveSessions'), where('createdBy', '==', userUid), limit(80));
     return onSnapshot(
-      query(collection(db, 'liveSessions'), orderBy('scheduledAt', 'desc'), limit(80)),
+      q,
       (snap) => {
-        setSessions(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
+        const list = snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
+        if (isFullAdmin) {
+          for (const s of list) {
+            if (!s.approvalStatus && !backfilledIds.has(s.id)) {
+              backfilledIds.add(s.id);
+              void updateDoc(doc(db, 'liveSessions', s.id), {
+                approvalStatus: 'approved',
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+            }
+          }
+        } else {
+          list.sort((a, b) => {
+            const am = a.scheduledAt && typeof a.scheduledAt.toMillis === 'function' ? a.scheduledAt.toMillis() : ((a.scheduledAt as {seconds?: number} | undefined)?.seconds ?? 0) * 1000;
+            const bm = b.scheduledAt && typeof b.scheduledAt.toMillis === 'function' ? b.scheduledAt.toMillis() : ((b.scheduledAt as {seconds?: number} | undefined)?.seconds ?? 0) * 1000;
+            return bm - am;
+          });
+        }
+        setSessions(list);
         setLoading(false);
       },
       (err) => {
@@ -167,10 +212,16 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         setLoading(false);
       },
     );
-  }, []);
+  }, [isFullAdmin, userUid]);
 
-  // Load server env status (LiveKit Cloud connection flag)
+  const pendingApprovalCount = useMemo(
+    () => sessions.filter((s) => s.approvalStatus === 'pending').length,
+    [sessions],
+  );
+
+  // Load server env status (LiveKit Cloud connection flag) — STRICTLY Admin only
   useEffect(() => {
+    if (!isFullAdmin) return;
     let active = true;
     void (async () => {
       try {
@@ -187,10 +238,11 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [isFullAdmin]);
 
-  // Live subscribe to LiveKit Cloud quota settings + daily/monthly usage counters
+  // Live subscribe to LiveKit Cloud quota settings + daily/monthly usage counters — STRICTLY Admin only
   useEffect(() => {
+    if (!isFullAdmin) return;
     const {dayKey, monthKey} = getUtcPeriodKeys();
     const unsubCfg = onSnapshot(
       doc(db, 'settings', 'liveProviders'),
@@ -220,7 +272,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       unsubDay();
       unsubMonth();
     };
-  }, []);
+  }, [isFullAdmin]);
 
   const handleSaveProviderSettings = async () => {
     if (!isFullAdmin || savingSettings) return;
@@ -281,28 +333,32 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isFullAdmin || creating) return;
+    if (!canCreate || creating) return;
     const cleanTitle = title.trim().slice(0, 140);
     const cleanSubject = (subject.trim() || 'عام').slice(0, 80);
-    const cleanTeacher = (teacherName.trim() || 'إدارة المنصة').slice(0, 100);
+    const cleanTeacher = (teacherName.trim() || (isTeacher ? adminDisplayName || 'المعلم' : 'إدارة المنصة')).slice(0, 100);
     const cleanDesc = description.trim().slice(0, 500);
     if (cleanTitle.length < 2) {
       showToast('أدخل عنوان الحصة المباشرة.', 'error');
       return;
     }
 
-    const parsedMs = startImmediately ? Date.now() : new Date(scheduledInput).getTime();
+    const effectiveStartNow = isFullAdmin && startImmediately;
+    const parsedMs = effectiveStartNow ? Date.now() : new Date(scheduledInput).getTime();
     if (!Number.isFinite(parsedMs)) {
       showToast('اختر موعدًا صحيحًا للحصة.', 'error');
       return;
     }
     const clampedDuration = Math.min(300, Math.max(15, Number(durationMinutes) || 60));
-    const chosenHost = hostOptions.find((h) => h.uid === selectedHostUid) || hostOptions[0];
+    const chosenHost = isFullAdmin
+      ? hostOptions.find((h) => h.uid === selectedHostUid) || hostOptions[0]
+      : {uid: userUid, name: (adminDisplayName || 'المعلم').slice(0, 100)};
 
     setCreating(true);
     try {
       const ref = doc(collection(db, 'liveSessions'));
       const roomName = generateRoomSlug(gradeId);
+      const approvalStatus = isFullAdmin ? 'approved' : 'pending';
       const payload: Record<string, unknown> = {
         title: cleanTitle,
         subject: cleanSubject,
@@ -311,10 +367,11 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         hostUid: chosenHost.uid,
         hostName: chosenHost.name,
         roomName,
-        provider: sessionProvider,
+        provider: isFullAdmin ? sessionProvider : 'livekit',
         scheduledAt: Timestamp.fromMillis(parsedMs),
         durationMinutes: clampedDuration,
-        status: startImmediately ? 'live' : 'scheduled',
+        status: effectiveStartNow ? 'live' : 'scheduled',
+        approvalStatus,
         allowStudentMic,
         allowStudentCamera,
         allowStudentScreenShare,
@@ -326,25 +383,39 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       if (cleanDesc) payload.description = cleanDesc;
 
       await setDoc(ref, payload);
-      if (notifyStudents) {
+      if (isFullAdmin && notifyStudents) {
         await broadcastLiveNotification(
           {id: ref.id, title: cleanTitle, gradeId, subject: cleanSubject},
-          startImmediately,
+          effectiveStartNow,
         ).catch(() => {});
+      }
+      if (!isFullAdmin) {
+        void triggerPushToAdmin({
+          title: `طلب حصة مباشرة جديد من ${cleanTeacher}`.slice(0, 120),
+          body: `«${cleanTitle}» — ${cleanSubject} (${gradeId === 0 ? 'جميع الصفوف' : getGradeShort(gradeId)}) بانتظار موافقتك.`.slice(0, 200),
+          url: '/admin?tab=live',
+          tag: `live-approval-${ref.id}`,
+        });
       }
       if (recordAudit) {
         void recordAudit(
-          'create_live_session',
+          isFullAdmin ? 'create_live_session' : 'request_live_session',
           'liveSessions',
           ref.id,
-          `إنشاء حصة مباشرة "${cleanTitle}" (المضيف: ${chosenHost.name})`,
+          isFullAdmin
+            ? `إنشاء حصة مباشرة "${cleanTitle}" (المضيف: ${chosenHost.name})`
+            : `طلب جدولة حصة مباشرة "${cleanTitle}" بانتظار موافقة الإدارة`,
         );
       }
       setTitle('');
       setDescription('');
       setStartImmediately(false);
       showToast(
-        startImmediately ? 'تم إنشاء الحصة وبدء البث المباشر!' : 'تمت جدولة الحصة المباشرة بنجاح',
+        isFullAdmin
+          ? effectiveStartNow
+            ? 'تم إنشاء الحصة وبدء البث المباشر!'
+            : 'تمت جدولة الحصة المباشرة بنجاح'
+          : 'تم إرسال طلب الحصة المباشرة — بانتظار موافقة الإدارة قبل ظهورها للطلاب أو بدئها',
         'success',
       );
     } catch (err) {
@@ -352,6 +423,49 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       showToast('تعذر إنشاء الحصة المباشرة.', 'error');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleApproveSession = async (session: LiveSession, approve: boolean) => {
+    if (!isFullAdmin) return;
+    try {
+      await updateDoc(doc(db, 'liveSessions', session.id), {
+        approvalStatus: approve ? 'approved' : 'rejected',
+        updatedAt: serverTimestamp(),
+      });
+      if (session.createdBy && session.createdBy !== userUid) {
+        await setDoc(doc(collection(db, 'notifications')), {
+          target: `user_${session.createdBy}`,
+          targetUid: session.createdBy,
+          title: approve
+            ? `تمت الموافقة على حصتك: ${session.title}`.slice(0, 140)
+            : `تم رفض طلب الحصة: ${session.title}`.slice(0, 140),
+          body: approve
+            ? 'اعتمدت الإدارة الحصة المباشرة وأصبحت ظاهرة للطلاب ويمكنك بدؤها في موعدها.'
+            : 'تم رفض طلب الحصة المباشرة من قِبل الإدارة. يمكنك التواصل مع الإدارة للتفاصيل.',
+          type: 'live_session',
+          link: '/live',
+          createdBy: userUid,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      if (approve) {
+        await broadcastLiveNotification(session, false).catch(() => {});
+      }
+      if (recordAudit) {
+        void recordAudit(
+          approve ? 'approve_live_session' : 'reject_live_session',
+          'liveSessions',
+          session.id,
+          `${approve ? 'الموافقة على' : 'رفض'} الحصة المباشرة "${session.title}"`,
+        );
+      }
+      showToast(
+        approve ? 'تمت الموافقة على الحصة وتأكيدها وإشعار المعلم والطلاب' : 'تم رفض طلب الحصة وإشعار المعلم',
+        approve ? 'success' : 'info',
+      );
+    } catch {
+      showToast('تعذر تحديث حالة اعتماد الحصة.', 'error');
     }
   };
 
@@ -462,8 +576,8 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         </Link>
       </div>
 
-      {/* LiveKit Cloud Usage Monitor */}
-      {(() => {
+      {/* LiveKit Cloud Usage Monitor — STRICTLY Admin only (hidden from Teachers) */}
+      {isFullAdmin && (() => {
         const lDay = dayUsage?.livekitMinutes ?? 0;
         const lMonth = monthUsage?.livekitMinutes ?? 0;
         const dLim = providerSettings.livekitDailyLimit;
@@ -580,15 +694,20 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         );
       })()}
 
-      {isFullAdmin && (
+      {canCreate && (
         <form
           onSubmit={(e) => void handleCreate(e)}
           className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
         >
           <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
             <Plus className="w-4 h-4 text-[#0B57D0]" />
-            جدولة أو بدء حصة مباشرة جديدة
+            {isFullAdmin ? 'جدولة أو بدء حصة مباشرة جديدة' : 'طلب جدولة حصة مباشرة جديدة'}
           </div>
+          {!isFullAdmin && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-900/70 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+              ملاحظة: أي حصة مباشرة يطلبها المعلم تظل «بانتظار موافقة الإدارة» ولا تظهر للطلاب ولا يمكن بدؤها إلا بعد تأكيد الإدارة.
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <input
@@ -605,8 +724,8 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
               onChange={(e) => setGradeId(Number(e.target.value))}
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
             >
-              <option value={0}>جميع الصفوف</option>
-              {GRADES.map((g) => (
+              {isFullAdmin && <option value={0}>جميع الصفوف</option>}
+              {availableGrades.map((g) => (
                 <option key={g.id} value={g.id}>{g.name}</option>
               ))}
             </select>
@@ -616,14 +735,14 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
               onChange={(e) => setSubject(e.target.value)}
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
             >
-              {subjects.length > 0 ? (
-                subjects.map((subj) => (
+              {availableSubjects.length > 0 ? (
+                availableSubjects.map((subj) => (
                   <option key={subj} value={subj}>{subj}</option>
                 ))
               ) : (
                 <option value="عام">عام</option>
               )}
-              <option value="مراجعة عامة">مراجعة عامة</option>
+              {isFullAdmin && <option value="مراجعة عامة">مراجعة عامة</option>}
             </select>
 
             <input
@@ -636,18 +755,20 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
             />
 
-            <select
-              value={selectedHostUid}
-              onChange={(e) => setSelectedHostUid(e.target.value)}
-              className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/30 px-3 py-2 text-sm text-slate-900 dark:text-white font-semibold"
-              title="تحديد مضيف الحصة"
-            >
-              {hostOptions.map((h) => (
-                <option key={h.uid} value={h.uid}>
-                  المضيف: {h.label}
-                </option>
-              ))}
-            </select>
+            {isFullAdmin && (
+              <select
+                value={selectedHostUid}
+                onChange={(e) => setSelectedHostUid(e.target.value)}
+                className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/30 px-3 py-2 text-sm text-slate-900 dark:text-white font-semibold"
+                title="تحديد مضيف الحصة"
+              >
+                {hostOptions.map((h) => (
+                  <option key={h.uid} value={h.uid}>
+                    المضيف: {h.label}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <input
               type="number"
@@ -660,7 +781,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
             />
 
-            {!startImmediately && (
+            {!(isFullAdmin && startImmediately) && (
               <input
                 type="datetime-local"
                 required
@@ -670,15 +791,17 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
               />
             )}
 
-            <select
-              value={sessionProvider}
-              onChange={(e) => setSessionProvider(e.target.value as LiveProviderPreference)}
-              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
-              title="مزود البث المباشر للحصة"
-            >
-              <option value="livekit">المزود: LiveKit Cloud</option>
-              <option value="jitsi">المزود: Jitsi (احتياطي)</option>
-            </select>
+            {isFullAdmin && (
+              <select
+                value={sessionProvider}
+                onChange={(e) => setSessionProvider(e.target.value as LiveProviderPreference)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                title="مزود البث المباشر للحصة"
+              >
+                <option value="livekit">المزود: LiveKit Cloud</option>
+                <option value="jitsi">المزود: Jitsi (احتياطي)</option>
+              </select>
+            )}
           </div>
 
           <textarea
@@ -712,48 +835,58 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-xs">
-            <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
-              <input
-                type="checkbox"
-                checked={startImmediately}
-                onChange={(e) => setStartImmediately(e.target.checked)}
-                className="rounded"
-              />
-              <span>بدء البث المباشر فورًا</span>
-            </label>
-            <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
-              <input
-                type="checkbox"
-                checked={notifyStudents}
-                onChange={(e) => setNotifyStudents(e.target.checked)}
-                className="rounded"
-              />
-              <span>إرسال إشعار وتنبيه للطلاب المستهدفين</span>
-            </label>
-          </div>
+          {isFullAdmin && (
+            <div className="flex flex-wrap items-center gap-5 text-xs">
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={startImmediately}
+                  onChange={(e) => setStartImmediately(e.target.checked)}
+                  className="rounded"
+                />
+                <span>بدء البث المباشر فورًا</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={notifyStudents}
+                  onChange={(e) => setNotifyStudents(e.target.checked)}
+                  className="rounded"
+                />
+                <span>إرسال إشعار وتنبيه للطلاب المستهدفين</span>
+              </label>
+            </div>
+          )}
 
           <button
             type="submit"
             disabled={creating}
             className={`inline-flex items-center gap-1.5 rounded-lg px-5 py-2.5 text-xs font-bold text-white cursor-pointer disabled:opacity-60 ${
-              startImmediately ? 'bg-red-600 hover:bg-red-700' : 'bg-[#0B57D0] hover:bg-[#0842A0]'
+              isFullAdmin && startImmediately ? 'bg-red-600 hover:bg-red-700' : 'bg-[#0B57D0] hover:bg-[#0842A0]'
             }`}
           >
-            {startImmediately ? <Radio className="w-4 h-4" /> : <CalendarClock className="w-4 h-4" />}
+            {isFullAdmin && startImmediately ? <Radio className="w-4 h-4" /> : <Clock className="w-4 h-4" />}
             {creating
-              ? 'جاري الإنشاء...'
-              : startImmediately
-                ? 'إنشاء وبدء البث الآن'
-                : 'حفظ وجدولة الحصة'}
+              ? 'جاري الحفظ...'
+              : isFullAdmin
+                ? startImmediately
+                  ? 'إنشاء وبدء البث الآن'
+                  : 'حفظ وجدولة الحصة'
+                : 'إرسال طلب الحصة لموافقة الإدارة'}
           </button>
         </form>
       )}
 
       {/* Sessions Table */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 font-bold text-sm">
-          الحصص المسجلة ({sessions.length})
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 font-bold text-sm">
+          <span>{isFullAdmin ? `الحصص المسجلة (${sessions.length})` : `طلبات وحصصي المباشرة (${sessions.length})`}</span>
+          {pendingApprovalCount > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2.5 py-0.5 text-xs font-bold">
+              <Clock className="w-3.5 h-3.5" />
+              {pendingApprovalCount} بانتظار الموافقة
+            </span>
+          )}
         </div>
         <table className="w-full text-xs text-right">
           <thead>
@@ -787,9 +920,11 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                       <div className="font-bold text-slate-900 dark:text-white">{s.title}</div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                         <span>{s.teacherName} · {s.durationMinutes} د</span>
-                        <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                          {getProviderBadgeText(s.activeProvider || s.provider || 'auto')}
-                        </span>
+                        {isFullAdmin && (
+                          <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                            {getProviderBadgeText(s.activeProvider || s.provider || 'auto')}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
@@ -839,38 +974,74 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                       {formatArabicDate(s.scheduledAt)}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      {s.status === 'live' ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2 py-0.5 font-bold">
-                          <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
-                          مباشر
-                        </span>
-                      ) : s.status === 'scheduled' ? (
-                        <span className="rounded-full bg-blue-50 text-[#0B57D0] dark:bg-blue-950/50 dark:text-blue-300 px-2 py-0.5 font-semibold">
-                          مجدولة
-                        </span>
-                      ) : (
-                        <span className="rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 px-2 py-0.5 font-semibold">
-                          منتهية
-                        </span>
-                      )}
+                      <div className="flex flex-col gap-1 items-start">
+                        {s.approvalStatus === 'pending' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2 py-0.5 font-bold">
+                            <Clock className="w-3 h-3" />
+                            بانتظار موافقة الإدارة
+                          </span>
+                        ) : s.approvalStatus === 'rejected' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2 py-0.5 font-bold">
+                            <XCircle className="w-3 h-3" />
+                            مرفوضة
+                          </span>
+                        ) : s.status === 'live' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2 py-0.5 font-bold">
+                            <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
+                            مباشر
+                          </span>
+                        ) : s.status === 'scheduled' ? (
+                          <span className="rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 px-2 py-0.5 font-semibold">
+                            معتمدة · مجدولة
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 px-2 py-0.5 font-semibold">
+                            منتهية
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <div className="inline-flex items-center gap-2">
-                        <Link
-                          to="/live"
-                          className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
-                        >
-                          دخول
-                        </Link>
-                        <button
-                          type="button"
-                          onClick={() => void openRoster(s)}
-                          className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200 hover:underline cursor-pointer"
-                        >
-                          <Users className="w-3.5 h-3.5" />
-                          الحضور
-                        </button>
-                        {isFullAdmin && s.status === 'scheduled' && (
+                        {isFullAdmin && s.approvalStatus === 'pending' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleApproveSession(s, true)}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              موافقة وتأكيد
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleApproveSession(s, false)}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-50 dark:border-red-800 dark:bg-red-950/40 px-2 py-1 text-[11px] font-bold text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+                            >
+                              <XCircle className="w-3 h-3" />
+                              رفض
+                            </button>
+                          </>
+                        )}
+                        {(!s.approvalStatus || s.approvalStatus === 'approved' || isFullAdmin) && (
+                          <Link
+                            to="/live"
+                            className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                          >
+                            دخول
+                          </Link>
+                        )}
+                        {(!s.approvalStatus || s.approvalStatus === 'approved' || isFullAdmin) && (
+                          <button
+                            type="button"
+                            onClick={() => void openRoster(s)}
+                            className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200 hover:underline cursor-pointer"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            الحضور
+                          </button>
+                        )}
+                        {isFullAdmin && s.status === 'scheduled' && s.approvalStatus !== 'pending' && s.approvalStatus !== 'rejected' && (
                           <button
                             type="button"
                             onClick={() => void handleStatusChange(s, 'live')}

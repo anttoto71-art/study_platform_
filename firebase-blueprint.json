@@ -299,6 +299,8 @@
         "pagesCount": { "type": "integer" },
         "orderIndex": { "type": "integer" },
         "isHealthy": { "type": "boolean" },
+        "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "maxLength": 120 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -325,6 +327,8 @@
         "availableUntilMs": { "type": "integer" },
         "singleAttempt": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
+        "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "maxLength": 120 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -367,6 +371,7 @@
         "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "examTitle": { "type": "string", "maxLength": 180 },
         "examType": { "type": "string", "enum": ["lesson", "unit", "comprehensive", "models", "timed"] },
+        "examCreatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "subject": { "type": "string", "maxLength": 80 },
         "items": { "type": "array", "description": "Bounded list of up to 50 graded question records." },
         "objectiveScore": { "type": "number" },
@@ -713,6 +718,7 @@
         "gradeId": { "type": "integer" },
         "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "examTitle": { "type": "string", "maxLength": 180 },
+        "examCreatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "questionId": { "type": "string", "maxLength": 100 },
         "questionPrompt": { "type": "string", "maxLength": 600 },
         "reason": { "type": "string", "enum": ["typo", "wrong_answer", "unclear", "other"] },
@@ -770,6 +776,8 @@
         "allowStudentCamera": { "type": "boolean" },
         "allowStudentScreenShare": { "type": "boolean" },
         "isLocked": { "type": "boolean" },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
         "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
