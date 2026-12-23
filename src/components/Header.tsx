@@ -1,6 +1,6 @@
 import React, {useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
-import {Bell, ChevronDown, LogOut, Menu, Moon, ShieldCheck, Sun, User, X} from 'lucide-react';
+import {Bell, ChevronDown, LogOut, Moon, ShieldCheck, Sun, User} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
 import {ADMIN_ROLE_LABELS} from '../types';
 import {UserAvatar} from './UserAvatar';
@@ -8,42 +8,44 @@ import {UserAvatar} from './UserAvatar';
 interface NavLinkItem {
   to: string;
   label: string;
+  emoji: string;
   match?: (pathname: string, search: string) => boolean;
 }
 
 const STUDENT_NAV_LINKS: NavLinkItem[] = [
-  {to: '/', label: 'الرئيسية'},
-  {to: '/library', label: 'المناهج والملازم'},
-  {to: '/teachers', label: 'المعلمون'},
-  {to: '/print', label: 'المكتبات'},
-  {to: '/exams', label: 'الامتحانات'},
-  {to: '/live', label: 'الحصص'},
-  {to: '/results', label: 'نتائجي'},
-  {to: '/services', label: 'خدماتنا'},
+  {to: '/', label: 'الرئيسية', emoji: '🏠'},
+  {to: '/library', label: 'المناهج والملازم', emoji: '📚'},
+  {to: '/teachers', label: 'المعلمون', emoji: '👨‍🏫'},
+  {to: '/print', label: 'المكتبات', emoji: '🏪'},
+  {to: '/exams', label: 'الامتحانات', emoji: '📝'},
+  {to: '/live', label: 'الحصص', emoji: '🎥'},
+  {to: '/results', label: 'نتائجي', emoji: '🏆'},
+  {to: '/services', label: 'خدماتنا', emoji: '✨'},
 ];
 
 const TEACHER_NAV_LINKS: NavLinkItem[] = [
-  {to: '/', label: 'الرئيسية'},
-  {to: '/library', label: 'المناهج والملازم'},
-  {to: '/teachers', label: 'المعلمون'},
-  {to: '/print', label: 'المكتبات'},
-  {to: '/exams', label: 'الامتحانات'},
-  {to: '/live', label: 'الحصص'},
-  {to: '/services', label: 'خدماتنا'},
+  {to: '/', label: 'الرئيسية', emoji: '🏠'},
+  {to: '/library', label: 'المناهج والملازم', emoji: '📚'},
+  {to: '/teachers', label: 'المعلمون', emoji: '👨‍🏫'},
+  {to: '/print', label: 'المكتبات', emoji: '🏪'},
+  {to: '/exams', label: 'الامتحانات', emoji: '📝'},
+  {to: '/live', label: 'الحصص', emoji: '🎥'},
+  {to: '/services', label: 'خدماتنا', emoji: '✨'},
 ];
 
 const ADMIN_NAV_LINKS: NavLinkItem[] = [
-  {to: '/library', label: 'المناهج والملازم'},
-  {to: '/exams', label: 'الامتحانات'},
-  {to: '/live', label: 'الحصص المباشرة'},
-  {to: '/print', label: 'الطباعة والمنتجات'},
-  {to: '/services', label: 'خدماتنا'},
+  {to: '/library', label: 'المناهج والملازم', emoji: '📚'},
+  {to: '/exams', label: 'الامتحانات', emoji: '📝'},
+  {to: '/live', label: 'الحصص المباشرة', emoji: '🎥'},
+  {to: '/print', label: 'الطباعة والمنتجات', emoji: '🖨️'},
+  {to: '/services', label: 'خدماتنا', emoji: '✨'},
 ];
 
 const LIBRARIAN_NAV_LINKS: NavLinkItem[] = [
   {
     to: '/admin?tab=print&section=orders',
     label: 'الطلبات',
+    emoji: '📦',
     match: (p, s) => {
       if (!p.startsWith('/admin')) return false;
       const sp = new URLSearchParams(s);
@@ -54,16 +56,19 @@ const LIBRARIAN_NAV_LINKS: NavLinkItem[] = [
   {
     to: '/admin?tab=print&section=products',
     label: 'المنتجات',
+    emoji: '🛍️',
     match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'products',
   },
   {
     to: '/admin?tab=print&section=messages',
     label: 'الرسائل',
+    emoji: '💬',
     match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'messages',
   },
   {
     to: '/admin?tab=print&section=info',
     label: 'بيانات المكتبة',
+    emoji: '🏪',
     match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'info',
   },
 ];
@@ -93,7 +98,6 @@ export const Header: React.FC = () => {
   } = useApp();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const isLinkActive = (item: NavLinkItem) => {
     if (item.match) return item.match(location.pathname, location.search);
@@ -180,14 +184,16 @@ export const Header: React.FC = () => {
           {authReady && user && isStaff && (
             <Link
               to="/admin"
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+              aria-label={panelLabel}
+              title={panelLabel}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
                 isActive('/admin')
                   ? 'bg-[#0842A0] text-white'
                   : 'bg-[#0B57D0] text-white hover:bg-[#0842A0]'
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              {panelLabel}
+              <ShieldCheck className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className="hidden sm:inline">{panelLabel}</span>
             </Link>
           )}
           {!authReady ? (
@@ -368,67 +374,41 @@ export const Header: React.FC = () => {
             </div>
           )}
 
-          <button
-            onClick={() => setMobileNavOpen((o) => !o)}
-            className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-            aria-label="القائمة"
-          >
-            {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </button>
         </div>
       </div>
 
-      {/* Mobile Navigation Panel */}
-      {mobileNavOpen && (
-        <div className="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 flex flex-col gap-1">
-          {isStaff && (
-            <Link
-              to="/admin"
-              onClick={() => setMobileNavOpen(false)}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-3 py-2.5 text-sm font-bold text-white mb-1"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              {panelLabel}
-            </Link>
-          )}
-          {navLinks.map((link) => (
-            <Link
-              key={link.to}
-              to={link.to}
-              onClick={() => setMobileNavOpen(false)}
-              className={`rounded-lg px-3 py-2.5 text-sm font-medium ${
-                isLinkActive(link)
-                  ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-400 font-semibold'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              {link.label}
-            </Link>
-          ))}
-          {!isStaff && !isPendingStaff && (
-            <div className="mt-1 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-1">
-              <Link
-                to="/practice"
-                onClick={() => setMobileNavOpen(false)}
-                className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                تدريب على الأخطاء
-              </Link>
-              <Link
-                to="/leaderboard"
-                onClick={() => setMobileNavOpen(false)}
-                className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                لوحة الشرف
-              </Link>
-            </div>
-          )}
-          {isPendingStaff && (
-            <div className="px-3 py-2 text-xs text-amber-700 dark:text-amber-300 font-medium">
-              حسابك قيد مراجعة الإدارة. بيانات التواصل بالأسفل.
-            </div>
-          )}
-        </div>
+      {/* Compact Emoji Navigation Row for Small Screens (right below platform name) */}
+      {navLinks.length > 0 && (
+        <nav
+          aria-label="التنقل السريع"
+          className="lg:hidden border-t border-slate-100 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95"
+        >
+          <div className="flex items-stretch justify-around px-1 overflow-x-auto">
+            {navLinks.map((link) => {
+              const active = isLinkActive(link);
+              return (
+                <Link
+                  key={link.to}
+                  to={link.to}
+                  aria-label={link.label}
+                  title={link.label}
+                  className={`flex-1 min-w-[40px] flex flex-col items-center justify-center py-2 border-b-2 transition-colors ${
+                    active
+                      ? 'border-[#0B57D0] bg-blue-50/60 dark:bg-blue-950/40'
+                      : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-900'
+                  }`}
+                >
+                  <span
+                    className={`text-[20px] leading-none transition-transform ${active ? 'scale-110' : 'opacity-85'}`}
+                    aria-hidden="true"
+                  >
+                    {link.emoji}
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
       )}
     </header>
   );

@@ -1192,7 +1192,7 @@ export const FloatingSupportChat: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-[4.5rem] lg:bottom-5 right-3 sm:right-5 z-40 flex flex-col items-end gap-3 max-w-[calc(100vw-1.5rem)]" dir="rtl">
+    <div className="fixed bottom-4 lg:bottom-5 right-3 sm:right-5 z-40 flex flex-col items-end gap-3 max-w-[calc(100vw-1.5rem)]" dir="rtl">
       {isOpen && (
         <div
           className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-w-[calc(100vw-1.5rem)] ${
