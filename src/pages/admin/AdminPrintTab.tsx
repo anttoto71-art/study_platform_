@@ -77,6 +77,7 @@ import {
 import {
   buildLibraryChatThreadId,
   dispatchOpenLibraryChat,
+  dispatchOpenLibraryChatInbox,
   formatFileSize,
   getFileTypeLabel,
   getOrderFileDocId,
@@ -160,7 +161,9 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [searchParams, setSearchParams] = useSearchParams();
   const sectionParam = searchParams.get('section') as InnerTab | null;
   const innerTab: InnerTab =
-    sectionParam && VALID_INNER_TABS.includes(sectionParam)
+    sectionParam &&
+    VALID_INNER_TABS.includes(sectionParam) &&
+    (isFullAdmin || sectionParam !== 'messages')
       ? sectionParam
       : 'orders';
 
@@ -603,7 +606,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         title: `لديك ${unreadChatCount} رسالة غير مقروءة`,
         description: 'رد على استفسارات الطلاب والمعلمين بسرعة لرفع رضا العملاء.',
         ctaLabel: 'فتح المحادثات',
-        onClick: () => setInnerTab('messages'),
+        onClick: () => dispatchOpenLibraryChatInbox(),
         tone: 'amber',
       });
     }
@@ -1159,48 +1162,15 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       'المكتبة';
     const threadId = buildLibraryChatThreadId(libUid, order.requesterUid);
 
-    if (!isFullAdmin) {
-      dispatchOpenLibraryChat({
-        threadId,
-        libraryUid: libUid,
-        libraryName: libName,
-        userUid: order.requesterUid,
-        userName: order.requesterName,
-        userRole: order.requesterRole,
-        userPhone: order.requesterPhone,
-      });
-      return;
-    }
-
-    // Full admin: ensure thread doc exists, select it, and switch to messages tab
-    try {
-      const ref = doc(db, 'libraryChatThreads', threadId);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        const payload: Record<string, unknown> = {
-          threadId,
-          libraryUid: libUid,
-          libraryName: libName.slice(0, 120),
-          userUid: order.requesterUid,
-          userName: (order.requesterName || 'مستخدم').slice(0, 120),
-          userRole: order.requesterRole || 'student',
-          lastMessageText: '',
-          lastSenderUid: actorUid,
-          lastSenderName: (actorName || 'الإدارة').slice(0, 120),
-          unreadForLibrary: 0,
-          unreadForUser: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        if (order.requesterPhone) payload.userPhone = order.requesterPhone.slice(0, 30);
-        await setDoc(ref, payload);
-      }
-      setAdminActiveChatThreadId(threadId);
-      setInnerTab('messages');
-    } catch (err) {
-      console.error('Open chat from order error:', err);
-      showToast('تعذر فتح المحادثة مع المرسل.', 'error');
-    }
+    dispatchOpenLibraryChat({
+      threadId,
+      libraryUid: libUid,
+      libraryName: libName,
+      userUid: order.requesterUid,
+      userName: order.requesterName,
+      userRole: order.requesterRole,
+      userPhone: order.requesterPhone,
+    });
   };
 
   const handleArchiveOrderToDrive = async (order: PrintOrder) => {
@@ -1481,23 +1451,25 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           <ShoppingBag className="w-4 h-4" />
           المنتجات والأسعار ({visibleProducts.length})
         </button>
-        <button
-          type="button"
-          onClick={() => setInnerTab('messages')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
-            innerTab === 'messages'
-              ? 'bg-[#0B57D0] text-white'
-              : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-          }`}
-        >
-          <MessageCircle className="w-4 h-4" />
-          المحادثات ({chatThreads.length})
-          {unreadChatCount > 0 && (
-            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
-              {unreadChatCount}
-            </span>
-          )}
-        </button>
+        {isFullAdmin && (
+          <button
+            type="button"
+            onClick={() => setInnerTab('messages')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+              innerTab === 'messages'
+                ? 'bg-[#0B57D0] text-white'
+                : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <MessageCircle className="w-4 h-4" />
+            المحادثات ({chatThreads.length})
+            {unreadChatCount > 0 && (
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
+                {unreadChatCount}
+              </span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setInnerTab('info')}
@@ -2542,8 +2514,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         </div>
       )}
 
-      {/* INNER TAB 3: DIRECT MESSAGES (admins and librarians) */}
-      {innerTab === 'messages' && (
+      {/* INNER TAB 3: DIRECT MESSAGES (full admins only; librarians use floating chat) */}
+      {isFullAdmin && innerTab === 'messages' && (
         <AdminLibraryChatsPanel
           threads={chatThreads}
           actorUid={actorUid}

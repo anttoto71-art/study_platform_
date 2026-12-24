@@ -128,8 +128,189 @@ interface AiConfig {
   model: string;
 }
 
+interface AiKeyEntry {
+  key: string;
+  source: string;
+  index: number; // 1-based
+  fingerprint: string;
+}
+
+interface AiKeyRateLimits {
+  limitRequests: number | null;
+  remainingRequests: number | null;
+  resetRequests: string | null;
+  limitTokens: number | null;
+  remainingTokens: number | null;
+  resetTokens: string | null;
+  updatedAt: number;
+}
+
+interface AiKeyTelemetry {
+  totalCalls: number;
+  successCalls: number;
+  failedCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  todayKey: string;
+  todayCalls: number;
+  todayTokens: number;
+  latencySumMs: number;
+  latencyCount: number;
+  lastLatencyMs: number | null;
+  lastUsedAt: number | null;
+  lastSuccessAt: number | null;
+  lastErrorAt: number | null;
+  lastStatus: number | 'ok' | 'network' | null;
+  lastError: string | null;
+  manuallyDisabled: boolean;
+  rateLimits: AiKeyRateLimits | null;
+}
+
+type AiKeyEventKind =
+  | 'success'
+  | 'failover'
+  | 'error'
+  | 'disabled'
+  | 'enabled'
+  | 'pin'
+  | 'unpin'
+  | 'clear_cooldown'
+  | 'reset'
+  | 'test';
+
+interface AiKeyEvent {
+  id: string;
+  at: number;
+  keyIndex: number | null;
+  fingerprint: string | null;
+  event: AiKeyEventKind;
+  latencyMs: number | null;
+  totalTokens: number | null;
+  status: string | null;
+  detail: string;
+}
+
 const aiKeyCooldowns = new Map<string, number>();
+const aiKeyTelemetryMap = new Map<string, AiKeyTelemetry>();
+const aiKeyEvents: AiKeyEvent[] = [];
 let aiKeyRoundRobinCursor = 0;
+let pinnedAiKeyIndex: number | null = null;
+let lastActiveAiKeyIndex: number | null = null;
+let lastActiveAiKeyFingerprint: string | null = null;
+
+function getCurrentDayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getAiKeyFingerprint(apiKey: string): string {
+  return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
+}
+
+function sanitizeAiErrorText(raw: string, apiKey?: string): string {
+  let clean = (raw || '').replace(/[\r\n]+/g, ' ').trim();
+  if (apiKey && apiKey.length >= 6) {
+    clean = clean.split(apiKey).join('[redacted]');
+  }
+  clean = clean.replace(/\bgsk_[A-Za-z0-9_-]{8,}\b/g, '[redacted]');
+  clean = clean.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]');
+  return clean.slice(0, 200);
+}
+
+function recordAiEvent(params: {
+  keyIndex: number | null;
+  fingerprint: string | null;
+  event: AiKeyEventKind;
+  latencyMs?: number | null;
+  totalTokens?: number | null;
+  status?: string | null;
+  detail: string;
+}): void {
+  aiKeyEvents.unshift({
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    at: Date.now(),
+    keyIndex: params.keyIndex,
+    fingerprint: params.fingerprint,
+    event: params.event,
+    latencyMs: params.latencyMs ?? null,
+    totalTokens: params.totalTokens ?? null,
+    status: params.status ?? null,
+    detail: params.detail.slice(0, 180),
+  });
+  if (aiKeyEvents.length > 40) {
+    aiKeyEvents.length = 40;
+  }
+}
+
+function getOrCreateTelemetry(fp: string): AiKeyTelemetry {
+  const today = getCurrentDayKey();
+  let t = aiKeyTelemetryMap.get(fp);
+  if (!t) {
+    t = {
+      totalCalls: 0,
+      successCalls: 0,
+      failedCalls: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      todayKey: today,
+      todayCalls: 0,
+      todayTokens: 0,
+      latencySumMs: 0,
+      latencyCount: 0,
+      lastLatencyMs: null,
+      lastUsedAt: null,
+      lastSuccessAt: null,
+      lastErrorAt: null,
+      lastStatus: null,
+      lastError: null,
+      manuallyDisabled: false,
+      rateLimits: null,
+    };
+    aiKeyTelemetryMap.set(fp, t);
+  } else if (t.todayKey !== today) {
+    t.todayKey = today;
+    t.todayCalls = 0;
+    t.todayTokens = 0;
+  }
+  return t;
+}
+
+function parseHeaderNumber(val: string | null): number | null {
+  if (!val) return null;
+  const n = Number(val.trim());
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
+
+function parseRateLimitHeaders(headers: Headers): AiKeyRateLimits | null {
+  const limitRequests = parseHeaderNumber(headers.get('x-ratelimit-limit-requests'));
+  const remainingRequests = parseHeaderNumber(headers.get('x-ratelimit-remaining-requests'));
+  const resetRequests = headers.get('x-ratelimit-reset-requests')?.trim() || null;
+  const limitTokens = parseHeaderNumber(headers.get('x-ratelimit-limit-tokens'));
+  const remainingTokens = parseHeaderNumber(headers.get('x-ratelimit-remaining-tokens'));
+  const resetTokens = headers.get('x-ratelimit-reset-tokens')?.trim() || null;
+
+  if (
+    limitRequests === null &&
+    remainingRequests === null &&
+    !resetRequests &&
+    limitTokens === null &&
+    remainingTokens === null &&
+    !resetTokens
+  ) {
+    return null;
+  }
+
+  return {
+    limitRequests,
+    remainingRequests,
+    resetRequests,
+    limitTokens,
+    remainingTokens,
+    resetTokens,
+    updatedAt: Date.now(),
+  };
+}
 
 function parseAiKeyList(raw: string | undefined): string[] {
   if (!raw) return [];
@@ -139,26 +320,28 @@ function parseAiKeyList(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
-function getAiApiKeys(): string[] {
+function getAiKeyEntries(): AiKeyEntry[] {
   const seen = new Set<string>();
-  const ordered: string[] = [];
-  const pushUnique = (key: string) => {
+  const entries: AiKeyEntry[] = [];
+  const pushUnique = (key: string, source: string) => {
     if (!key || seen.has(key)) return;
     seen.add(key);
-    ordered.push(key);
+    entries.push({
+      key,
+      source,
+      index: entries.length + 1,
+      fingerprint: getAiKeyFingerprint(key),
+    });
   };
 
-  // 1) Comma/newline/space-separated pool: AI_API_KEYS
   for (const key of parseAiKeyList(process.env.AI_API_KEYS)) {
-    pushUnique(key);
+    pushUnique(key, 'AI_API_KEYS');
   }
 
-  // 2) Backward-compatible single key (also tolerates comma/newline-separated lists)
   for (const key of parseAiKeyList(process.env.AI_API_KEY)) {
-    pushUnique(key);
+    pushUnique(key, 'AI_API_KEY');
   }
 
-  // 3) Unlimited numbered keys: AI_API_KEY_1, AI_API_KEY_2, ... AI_API_KEY_N
   const numbered = Object.keys(process.env)
     .map((name) => {
       const match = /^AI_API_KEY_(\d+)$/.exec(name);
@@ -169,15 +352,15 @@ function getAiApiKeys(): string[] {
 
   for (const {name} of numbered) {
     for (const key of parseAiKeyList(process.env[name])) {
-      pushUnique(key);
+      pushUnique(key, name);
     }
   }
 
-  return ordered;
+  return entries;
 }
 
-function getAiKeyFingerprint(apiKey: string): string {
-  return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+function getAiApiKeys(): string[] {
+  return getAiKeyEntries().map((e) => e.key);
 }
 
 function getKeyCooldownUntil(apiKey: string, now = Date.now()): number {
@@ -200,43 +383,92 @@ function clearAiKeyCooldown(apiKey: string): void {
   aiKeyCooldowns.delete(getAiKeyFingerprint(apiKey));
 }
 
-function getAiPoolStatus(): {total: number; available: number; coolingDown: number} {
-  const keys = getAiApiKeys();
+function getAiPoolStatus(): {
+  total: number;
+  available: number;
+  coolingDown: number;
+  manuallyDisabled: number;
+  pinnedKeyIndex: number | null;
+  lastActiveKeyIndex: number | null;
+} {
+  const entries = getAiKeyEntries();
   const now = Date.now();
   let coolingDown = 0;
-  for (const key of keys) {
-    if (getKeyCooldownUntil(key, now) > now) coolingDown += 1;
+  let manuallyDisabled = 0;
+  for (const entry of entries) {
+    const t = getOrCreateTelemetry(entry.fingerprint);
+    if (t.manuallyDisabled) {
+      manuallyDisabled += 1;
+    } else if (getKeyCooldownUntil(entry.key, now) > now) {
+      coolingDown += 1;
+    }
   }
+  const effectivePin =
+    pinnedAiKeyIndex !== null && pinnedAiKeyIndex >= 1 && pinnedAiKeyIndex <= entries.length
+      ? pinnedAiKeyIndex
+      : null;
   return {
-    total: keys.length,
-    available: Math.max(0, keys.length - coolingDown),
+    total: entries.length,
+    available: Math.max(0, entries.length - coolingDown - manuallyDisabled),
     coolingDown,
+    manuallyDisabled,
+    pinnedKeyIndex: effectivePin,
+    lastActiveKeyIndex:
+      lastActiveAiKeyIndex !== null && lastActiveAiKeyIndex <= entries.length ? lastActiveAiKeyIndex : null,
   };
 }
 
-function getOrderedAiKeys(apiKeys: string[]): string[] {
-  if (apiKeys.length <= 1) return apiKeys;
-  const now = Date.now();
-  const start = aiKeyRoundRobinCursor % apiKeys.length;
-  aiKeyRoundRobinCursor = (aiKeyRoundRobinCursor + 1) % apiKeys.length;
+function getOrderedAiKeyEntries(entries: AiKeyEntry[]): AiKeyEntry[] {
+  const enabled = entries.filter((entry) => !getOrCreateTelemetry(entry.fingerprint).manuallyDisabled);
+  if (enabled.length === 0) return [];
+  if (enabled.length === 1) return enabled;
 
-  const rotated: string[] = [];
-  for (let i = 0; i < apiKeys.length; i++) {
-    rotated.push(apiKeys[(start + i) % apiKeys.length]);
+  const now = Date.now();
+  const start = aiKeyRoundRobinCursor % enabled.length;
+  aiKeyRoundRobinCursor = (aiKeyRoundRobinCursor + 1) % enabled.length;
+
+  const rotated: AiKeyEntry[] = [];
+  for (let i = 0; i < enabled.length; i++) {
+    rotated.push(enabled[(start + i) % enabled.length]);
   }
 
-  const ready: string[] = [];
-  const cooling: Array<{key: string; until: number}> = [];
-  for (const key of rotated) {
-    const until = getKeyCooldownUntil(key, now);
+  // If admin pinned a specific key and it is enabled, try it first (while preserving failover)
+  const pinnedEntry =
+    pinnedAiKeyIndex !== null ? rotated.find((entry) => entry.index === pinnedAiKeyIndex) : undefined;
+  const withoutPinned = pinnedEntry ? rotated.filter((entry) => entry.index !== pinnedEntry.index) : rotated;
+
+  const ready: AiKeyEntry[] = [];
+  const cooling: Array<{entry: AiKeyEntry; until: number}> = [];
+  for (const entry of withoutPinned) {
+    const until = getKeyCooldownUntil(entry.key, now);
     if (until > now) {
-      cooling.push({key, until});
+      cooling.push({entry, until});
     } else {
-      ready.push(key);
+      ready.push(entry);
     }
   }
   cooling.sort((a, b) => a.until - b.until);
-  return [...ready, ...cooling.map((item) => item.key)];
+
+  if (pinnedEntry) {
+    const pinnedUntil = getKeyCooldownUntil(pinnedEntry.key, now);
+    if (pinnedUntil <= now) {
+      return [pinnedEntry, ...ready, ...cooling.map((item) => item.entry)];
+    }
+    return [...ready, pinnedEntry, ...cooling.map((item) => item.entry)];
+  }
+
+  return [...ready, ...cooling.map((item) => item.entry)];
+}
+
+function detectAiProviderName(baseUrl: string): string {
+  const lower = baseUrl.toLowerCase();
+  if (lower.includes('groq.com')) return 'Groq';
+  if (lower.includes('openai.com')) return 'OpenAI';
+  if (lower.includes('openrouter.ai')) return 'OpenRouter';
+  if (lower.includes('deepseek.com')) return 'DeepSeek';
+  if (lower.includes('generativelanguage.googleapis.com')) return 'Gemini';
+  if (lower.includes('together.xyz')) return 'Together AI';
+  return 'OpenAI-Compatible';
 }
 
 function parseRetryAfterMs(headerVal: string | null): number | null {
@@ -258,37 +490,43 @@ class AiProviderHttpError extends Error {
   status: number;
   detail: string;
   retryAfterMs: number | null;
+  rateLimits: AiKeyRateLimits | null;
 
-  constructor(status: number, detail: string, retryAfterMs: number | null) {
+  constructor(
+    status: number,
+    detail: string,
+    retryAfterMs: number | null,
+    rateLimits: AiKeyRateLimits | null = null,
+  ) {
     super(`AI provider returned HTTP ${status}${detail ? `: ${detail.slice(0, 180)}` : ''}`);
     this.name = 'AiProviderHttpError';
     this.status = status;
     this.detail = detail;
     this.retryAfterMs = retryAfterMs;
+    this.rateLimits = rateLimits;
   }
 }
 
 function computeFailoverCooldownMs(err: unknown): number | null {
   if (err instanceof AiProviderHttpError) {
     if (err.status === 401 || err.status === 403) {
-      return 6 * 60 * 60 * 1000; // invalid/revoked key: 6 hours
+      return 6 * 60 * 60 * 1000;
     }
     if (err.status === 402) {
-      return 60 * 60 * 1000; // billing/credits exhausted: 1 hour
+      return 60 * 60 * 1000;
     }
     if (err.status === 429) {
       if (err.retryAfterMs !== null) return err.retryAfterMs;
       if (/day|daily|tpd|quota|exceeded|insufficient|credit/i.test(err.detail)) {
-        return 10 * 60 * 1000; // likely daily/quota limit: 10 minutes
+        return 10 * 60 * 1000;
       }
-      return 60 * 1000; // likely per-minute rate limit: 60 seconds
+      return 60 * 1000;
     }
     if (err.status >= 500 && err.status <= 599) {
-      return 15 * 1000; // transient server error: 15 seconds
+      return 15 * 1000;
     }
-    return null; // non-retryable 4xx (400/404/413/422 etc.)
+    return null;
   }
-  // Network error or AbortError timeout
   return 15 * 1000;
 }
 
@@ -337,90 +575,169 @@ function stripReasoningTags(raw: string): string {
   return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
 }
 
-async function callAiChat(params: {
+interface AiCallMeta {
+  keyIndex: number;
+  fingerprint: string;
+  latencyMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  rateLimits: AiKeyRateLimits | null;
+}
+
+async function callSingleAiEntry(params: {
+  entry: AiKeyEntry;
+  baseUrl: string;
+  model: string;
+  messages: Array<{role: 'system' | 'user'; content: string}>;
+  useJsonFormat: boolean;
+  maxTokens: number;
+  timeoutMs: number;
+}): Promise<{text: string; meta: AiCallMeta}> {
+  const {entry, baseUrl, model, messages, useJsonFormat, maxTokens, timeoutMs} = params;
+  const body: Record<string, unknown> = {
+    model,
+    messages,
+    temperature: 0.1,
+    max_tokens: maxTokens,
+  };
+  if (useJsonFormat) {
+    body.response_format = {type: 'json_object'};
+  }
+
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const telemetry = getOrCreateTelemetry(entry.fingerprint);
+
+  try {
+    const resp = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${entry.key}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    const latencyMs = Date.now() - startedAt;
+    const rateLimits = parseRateLimitHeaders(resp.headers);
+    if (rateLimits) {
+      telemetry.rateLimits = rateLimits;
+    }
+
+    if (!resp.ok) {
+      let errDetail = '';
+      try {
+        const errJson = (await resp.json()) as {error?: {message?: string}};
+        errDetail = errJson?.error?.message || '';
+      } catch {
+        errDetail = '';
+      }
+      const safeDetail = sanitizeAiErrorText(errDetail, entry.key);
+      throw new AiProviderHttpError(resp.status, safeDetail, parseRetryAfterMs(resp.headers.get('retry-after')), rateLimits);
+    }
+
+    const data = (await resp.json()) as {
+      choices?: Array<{
+        message?: {
+          content?: string | Array<{type?: string; text?: string}> | null;
+        };
+      }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+      };
+    };
+
+    const promptTokens = Number.isFinite(Number(data.usage?.prompt_tokens)) ? Math.max(0, Math.round(Number(data.usage?.prompt_tokens))) : 0;
+    const completionTokens = Number.isFinite(Number(data.usage?.completion_tokens))
+      ? Math.max(0, Math.round(Number(data.usage?.completion_tokens)))
+      : 0;
+    const totalTokens = Number.isFinite(Number(data.usage?.total_tokens))
+      ? Math.max(0, Math.round(Number(data.usage?.total_tokens)))
+      : promptTokens + completionTokens;
+
+    let text = '';
+    const content = data.choices?.[0]?.message?.content;
+    if (typeof content === 'string') {
+      text = stripReasoningTags(content);
+    } else if (Array.isArray(content)) {
+      text = stripReasoningTags(
+        content
+          .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+          .join(''),
+      );
+    }
+
+    return {
+      text,
+      meta: {
+        keyIndex: entry.index,
+        fingerprint: entry.fingerprint,
+        latencyMs,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        rateLimits,
+      },
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callAiChatWithMeta(params: {
   config: AiConfig;
   systemInstruction?: string;
   userInput: string;
   jsonMode?: boolean;
   maxTokens?: number;
   timeoutMs?: number;
-}): Promise<string> {
-  const {config, systemInstruction, userInput, jsonMode = false, maxTokens = 2048, timeoutMs = 30_000} = params;
+  eventLabel?: AiKeyEventKind;
+}): Promise<{text: string; meta: AiCallMeta}> {
+  const {
+    config,
+    systemInstruction,
+    userInput,
+    jsonMode = false,
+    maxTokens = 2048,
+    timeoutMs = 30_000,
+    eventLabel = 'success',
+  } = params;
+
   const messages: Array<{role: 'system' | 'user'; content: string}> = [];
   if (systemInstruction) {
     messages.push({role: 'system', content: systemInstruction});
   }
   messages.push({role: 'user', content: userInput});
 
-  const makeRequest = async (apiKey: string, useJsonFormat: boolean, attemptTimeoutMs: number): Promise<string> => {
-    const body: Record<string, unknown> = {
-      model: config.model,
-      messages,
-      temperature: 0.1,
-      max_tokens: maxTokens,
-    };
-    if (useJsonFormat) {
-      body.response_format = {type: 'json_object'};
-    }
+  const envEntries = getAiKeyEntries();
+  const candidates =
+    envEntries.length > 0
+      ? getOrderedAiKeyEntries(envEntries)
+      : [
+          {
+            key: config.apiKey,
+            source: 'AI_API_KEY',
+            index: 1,
+            fingerprint: getAiKeyFingerprint(config.apiKey),
+          },
+        ];
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), attemptTimeoutMs);
-    try {
-      const resp = await fetch(`${config.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
+  if (candidates.length === 0) {
+    throw new Error('جميع مفاتيح الذكاء الاصطناعي موقوفة يدوياً من لوحة الإدارة.');
+  }
 
-      if (!resp.ok) {
-        let errDetail = '';
-        try {
-          const errJson = (await resp.json()) as {error?: {message?: string}};
-          errDetail = errJson?.error?.message || '';
-        } catch {
-          errDetail = '';
-        }
-        throw new AiProviderHttpError(resp.status, errDetail, parseRetryAfterMs(resp.headers.get('retry-after')));
-      }
-
-      const data = (await resp.json()) as {
-        choices?: Array<{
-          message?: {
-            content?: string | Array<{type?: string; text?: string}> | null;
-          };
-        }>;
-      };
-
-      const content = data.choices?.[0]?.message?.content;
-      if (typeof content === 'string') {
-        return stripReasoningTags(content);
-      }
-      if (Array.isArray(content)) {
-        return stripReasoningTags(
-          content
-            .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-            .join(''),
-        );
-      }
-      return '';
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const rawPool = config.apiKeys && config.apiKeys.length > 0 ? config.apiKeys : [config.apiKey];
-  const candidates = getOrderedAiKeys(rawPool);
   const totalBudgetMs = candidates.length > 1 ? Math.max(timeoutMs, 45_000) : timeoutMs;
   const deadlineMs = Date.now() + totalBudgetMs;
 
   let lastErr: unknown = null;
   let attemptsMade = 0;
 
-  for (const apiKey of candidates) {
+  for (const entry of candidates) {
     const remainingMs = deadlineMs - Date.now();
     if (attemptsMade > 0 && remainingMs < 4_000) {
       break;
@@ -429,33 +746,105 @@ async function callAiChat(params: {
     const attemptTimeoutMs =
       candidates.length > 1 ? Math.max(4_000, Math.min(timeoutMs, remainingMs, 20_000)) : timeoutMs;
 
+    const telemetry = getOrCreateTelemetry(entry.fingerprint);
+    const attemptStart = Date.now();
+
     try {
-      let result: string;
+      let res: {text: string; meta: AiCallMeta};
       try {
-        result = await makeRequest(apiKey, jsonMode, attemptTimeoutMs);
+        res = await callSingleAiEntry({
+          entry,
+          baseUrl: config.baseUrl,
+          model: config.model,
+          messages,
+          useJsonFormat: jsonMode,
+          maxTokens,
+          timeoutMs: attemptTimeoutMs,
+        });
       } catch (innerErr) {
-        // Some OpenAI-compatible models reject response_format json_object — retry once without it on the same key
         if (jsonMode && innerErr instanceof AiProviderHttpError && innerErr.status === 400) {
-          result = await makeRequest(apiKey, false, Math.max(4_000, Math.min(attemptTimeoutMs, deadlineMs - Date.now())));
+          res = await callSingleAiEntry({
+            entry,
+            baseUrl: config.baseUrl,
+            model: config.model,
+            messages,
+            useJsonFormat: false,
+            maxTokens,
+            timeoutMs: Math.max(4_000, Math.min(attemptTimeoutMs, deadlineMs - Date.now())),
+          });
         } else {
           throw innerErr;
         }
       }
-      clearAiKeyCooldown(apiKey);
-      return result;
+
+      const now = Date.now();
+      clearAiKeyCooldown(entry.key);
+      telemetry.totalCalls += 1;
+      telemetry.successCalls += 1;
+      telemetry.todayCalls += 1;
+      telemetry.promptTokens += res.meta.promptTokens;
+      telemetry.completionTokens += res.meta.completionTokens;
+      telemetry.totalTokens += res.meta.totalTokens;
+      telemetry.todayTokens += res.meta.totalTokens;
+      telemetry.latencySumMs += res.meta.latencyMs;
+      telemetry.latencyCount += 1;
+      telemetry.lastLatencyMs = res.meta.latencyMs;
+      telemetry.lastUsedAt = now;
+      telemetry.lastSuccessAt = now;
+      telemetry.lastStatus = 'ok';
+      telemetry.lastError = null;
+      lastActiveAiKeyIndex = entry.index;
+      lastActiveAiKeyFingerprint = entry.fingerprint;
+
+      recordAiEvent({
+        keyIndex: entry.index,
+        fingerprint: entry.fingerprint,
+        event: attemptsMade > 1 ? 'failover' : eventLabel,
+        latencyMs: res.meta.latencyMs,
+        totalTokens: res.meta.totalTokens,
+        status: '200',
+        detail:
+          attemptsMade > 1
+            ? `نجح المفتاح #${entry.index} بعد التبديل التلقائي (${res.meta.totalTokens} توكن)`
+            : `نجح الطلب عبر المفتاح #${entry.index} (${res.meta.totalTokens} توكن)`,
+      });
+
+      return res;
     } catch (err) {
       lastErr = err;
+      const now = Date.now();
+      const latencyMs = Date.now() - attemptStart;
+      telemetry.totalCalls += 1;
+      telemetry.failedCalls += 1;
+      telemetry.todayCalls += 1;
+      telemetry.lastLatencyMs = latencyMs;
+      telemetry.lastUsedAt = now;
+      telemetry.lastErrorAt = now;
+      telemetry.lastStatus = err instanceof AiProviderHttpError ? err.status : 'network';
+      telemetry.lastError = sanitizeAiErrorText(err instanceof Error ? err.message : 'Request failed', entry.key);
+
       const cooldownMs = computeFailoverCooldownMs(err);
       if (cooldownMs === null) {
+        recordAiEvent({
+          keyIndex: entry.index,
+          fingerprint: entry.fingerprint,
+          event: 'error',
+          latencyMs,
+          status: String(telemetry.lastStatus),
+          detail: telemetry.lastError || 'خطأ في صيغة الطلب',
+        });
         throw err;
       }
-      markAiKeyCooldown(apiKey, cooldownMs);
-      if (candidates.length > 1) {
-        const statusLabel = err instanceof AiProviderHttpError ? `HTTP ${err.status}` : 'network/timeout';
-        console.warn(
-          `AI key ${getAiKeyFingerprint(apiKey).slice(0, 6)}… failed (${statusLabel}); cooling down ${Math.round(cooldownMs / 1000)}s and failing over.`,
-        );
-      }
+
+      markAiKeyCooldown(entry.key, cooldownMs);
+      recordAiEvent({
+        keyIndex: entry.index,
+        fingerprint: entry.fingerprint,
+        event: candidates.length > 1 ? 'failover' : 'error',
+        latencyMs,
+        status: String(telemetry.lastStatus),
+        detail: `فشل المفتاح #${entry.index} (${telemetry.lastStatus}) — إيقاف مؤقت ${Math.round(cooldownMs / 1000)} ث${candidates.length > 1 ? ' والتبديل للمفتاح التالي' : ''}`,
+      });
     }
   }
 
@@ -463,6 +852,149 @@ async function callAiChat(params: {
     throw new Error(`${lastErr.message} (all ${attemptsMade} attempted AI keys failed)`);
   }
   throw lastErr instanceof Error ? lastErr : new Error('AI provider request failed');
+}
+
+async function callAiChat(params: {
+  config: AiConfig;
+  systemInstruction?: string;
+  userInput: string;
+  jsonMode?: boolean;
+  maxTokens?: number;
+  timeoutMs?: number;
+}): Promise<string> {
+  const res = await callAiChatWithMeta(params);
+  return res.text;
+}
+
+function buildAiAdminStatusSnapshot(platformSettings: CachedPlatformSettings) {
+  const entries = getAiKeyEntries();
+  const baseUrl = resolveAiBaseUrl() || DEFAULT_AI_BASE_URL;
+  const model = getActiveAiModel();
+  const now = Date.now();
+  const aiUsedToday = getTodayAiCount();
+  const aiLimit = platformSettings.aiDailyLimit;
+  const aiUsagePct = aiLimit > 0 ? Math.min(100, Math.round((aiUsedToday / aiLimit) * 100)) : 0;
+
+  let coolingDownCount = 0;
+  let disabledCount = 0;
+  let totalCalls = 0;
+  let successCalls = 0;
+  let failedCalls = 0;
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let totalTokens = 0;
+  let todayCalls = 0;
+  let todayTokens = 0;
+
+  const keys = entries.map((entry) => {
+    const t = getOrCreateTelemetry(entry.fingerprint);
+    const cooldownUntil = getKeyCooldownUntil(entry.key, now);
+    const cooldownRemainingSec = cooldownUntil > now ? Math.ceil((cooldownUntil - now) / 1000) : 0;
+    const isCooling = !t.manuallyDisabled && cooldownRemainingSec > 0;
+
+    if (t.manuallyDisabled) disabledCount += 1;
+    else if (isCooling) coolingDownCount += 1;
+
+    totalCalls += t.totalCalls;
+    successCalls += t.successCalls;
+    failedCalls += t.failedCalls;
+    promptTokens += t.promptTokens;
+    completionTokens += t.completionTokens;
+    totalTokens += t.totalTokens;
+    todayCalls += t.todayCalls;
+    todayTokens += t.todayTokens;
+
+    const isPinned = pinnedAiKeyIndex === entry.index;
+    const isLastActive = lastActiveAiKeyIndex === entry.index && lastActiveAiKeyFingerprint === entry.fingerprint;
+
+    let status: 'active' | 'ready' | 'cooling' | 'disabled' | 'error' = 'ready';
+    if (t.manuallyDisabled) status = 'disabled';
+    else if (isCooling) status = 'cooling';
+    else if (t.lastStatus && t.lastStatus !== 'ok' && (!t.lastSuccessAt || (t.lastErrorAt || 0) > t.lastSuccessAt)) status = 'error';
+    else if (isLastActive) status = 'active';
+
+    return {
+      index: entry.index,
+      id: entry.fingerprint,
+      source: entry.source,
+      status,
+      manuallyDisabled: t.manuallyDisabled,
+      cooldownRemainingSec,
+      isPinned,
+      isLastActive,
+      totalCalls: t.totalCalls,
+      successCalls: t.successCalls,
+      failedCalls: t.failedCalls,
+      todayCalls: t.todayCalls,
+      promptTokens: t.promptTokens,
+      completionTokens: t.completionTokens,
+      totalTokens: t.totalTokens,
+      todayTokens: t.todayTokens,
+      avgLatencyMs: t.latencyCount > 0 ? Math.round(t.latencySumMs / t.latencyCount) : null,
+      lastLatencyMs: t.lastLatencyMs,
+      lastUsedAt: t.lastUsedAt,
+      lastSuccessAt: t.lastSuccessAt,
+      lastErrorAt: t.lastErrorAt,
+      lastStatus: t.lastStatus,
+      lastError: t.lastError,
+      rateLimits: t.rateLimits,
+    };
+  });
+
+  const enabledReady = keys.filter((k) => !k.manuallyDisabled && k.cooldownRemainingSec === 0);
+  let nextKeyIndex: number | null = null;
+  if (pinnedAiKeyIndex !== null && enabledReady.some((k) => k.index === pinnedAiKeyIndex)) {
+    nextKeyIndex = pinnedAiKeyIndex;
+  } else if (enabledReady.length > 0) {
+    const enabledEntries = entries.filter((e) => !getOrCreateTelemetry(e.fingerprint).manuallyDisabled);
+    const rrIdx = enabledEntries.length > 0 ? aiKeyRoundRobinCursor % enabledEntries.length : 0;
+    const rotated = enabledEntries.length > 0 ? enabledEntries[rrIdx] : null;
+    if (rotated && enabledReady.some((k) => k.index === rotated.index)) {
+      nextKeyIndex = rotated.index;
+    } else {
+      nextKeyIndex = enabledReady[0].index;
+    }
+  }
+
+  return {
+    ok: true,
+    configured: entries.length > 0 && Boolean(resolveAiBaseUrl()),
+    provider: detectAiProviderName(baseUrl),
+    baseUrl,
+    model,
+    aiGradingEnabled: platformSettings.aiGradingEnabled,
+    aiUsedToday,
+    aiDailyLimit: aiLimit,
+    aiPerStudentDailyLimit: platformSettings.aiPerStudentDailyLimit,
+    aiUsagePct,
+    aiNearLimit: aiLimit > 0 && aiUsagePct >= 80,
+    pool: {
+      total: entries.length,
+      available: Math.max(0, entries.length - coolingDownCount - disabledCount),
+      coolingDown: coolingDownCount,
+      manuallyDisabled: disabledCount,
+      pinnedKeyIndex:
+        pinnedAiKeyIndex !== null && pinnedAiKeyIndex >= 1 && pinnedAiKeyIndex <= entries.length
+          ? pinnedAiKeyIndex
+          : null,
+      lastActiveKeyIndex:
+        lastActiveAiKeyIndex !== null && lastActiveAiKeyIndex <= entries.length ? lastActiveAiKeyIndex : null,
+      nextKeyIndex,
+    },
+    totals: {
+      totalCalls,
+      successCalls,
+      failedCalls,
+      todayCalls,
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      todayTokens,
+    },
+    keys,
+    recentEvents: aiKeyEvents,
+    note: 'إحصائيات المفاتيح والكوتا الحية والتثبيت والإيقاف المؤقت محفوظة في ذاكرة الخادم وتُعاد عند إعادة التشغيل البارد (Serverless).',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1020,6 +1552,306 @@ export function createApiApp(): express.Express {
     });
   });
 
+  // Admin AI Command Center: full safe status snapshot per key
+  app.get('/api/admin/ai/status', requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
+    const rawToken = req.rawIdToken!;
+    const platformSettings = await fetchPlatformSettings(rawToken);
+    res.json(buildAiAdminStatusSnapshot(platformSettings));
+  });
+
+  // Admin AI Command Center: probe one or all keys to fetch real live tokens & rate-limit headers
+  app.post('/api/admin/ai/keys/test', sameOriginGuard, requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken?.uid || 'anon';
+    if (!consumeRateLimit(`ai_keys_test_${uid}`, 20, 60 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم تجاوز حد فحص المفاتيح حاليًا. حاول بعد قليل.'});
+      return;
+    }
+
+    const baseUrl = resolveAiBaseUrl();
+    const entries = getAiKeyEntries();
+    if (!baseUrl || entries.length === 0) {
+      res.status(503).json({ok: false, error: 'لم يتم ضبط مفاتيح الذكاء الاصطناعي أو AI_BASE_URL على الخادم.'});
+      return;
+    }
+
+    const body = (req.body || {}) as {keyIndex?: unknown; testAll?: unknown};
+    let targets: AiKeyEntry[] = [];
+    if (body.testAll === true) {
+      targets = entries.slice(0, 15);
+    } else {
+      const idx = Number(body.keyIndex);
+      if (!Number.isInteger(idx) || idx < 1 || idx > entries.length) {
+        res.status(400).json({ok: false, error: 'رقم المفتاح غير صحيح.'});
+        return;
+      }
+      targets = [entries[idx - 1]];
+    }
+
+    const model = getActiveAiModel();
+    const deadlineMs = Date.now() + 45_000;
+    const results: Array<{
+      index: number;
+      ok: boolean;
+      latencyMs: number;
+      totalTokens: number;
+      error?: string;
+    }> = [];
+
+    for (const entry of targets) {
+      const remainingMs = deadlineMs - Date.now();
+      if (results.length > 0 && remainingMs < 4_000) break;
+
+      const t = getOrCreateTelemetry(entry.fingerprint);
+      const started = Date.now();
+      try {
+        const probeRes = await callSingleAiEntry({
+          entry,
+          baseUrl,
+          model,
+          messages: [{role: 'user', content: 'OK'}],
+          useJsonFormat: false,
+          maxTokens: 16,
+          timeoutMs: Math.max(4_000, Math.min(12_000, remainingMs)),
+        });
+        const now = Date.now();
+        clearAiKeyCooldown(entry.key);
+        t.totalCalls += 1;
+        t.successCalls += 1;
+        t.todayCalls += 1;
+        t.promptTokens += probeRes.meta.promptTokens;
+        t.completionTokens += probeRes.meta.completionTokens;
+        t.totalTokens += probeRes.meta.totalTokens;
+        t.todayTokens += probeRes.meta.totalTokens;
+        t.latencySumMs += probeRes.meta.latencyMs;
+        t.latencyCount += 1;
+        t.lastLatencyMs = probeRes.meta.latencyMs;
+        t.lastUsedAt = now;
+        t.lastSuccessAt = now;
+        t.lastStatus = 'ok';
+        t.lastError = null;
+        recordAiEvent({
+          keyIndex: entry.index,
+          fingerprint: entry.fingerprint,
+          event: 'test',
+          latencyMs: probeRes.meta.latencyMs,
+          totalTokens: probeRes.meta.totalTokens,
+          status: '200',
+          detail: `فحص المفتاح #${entry.index} نجح (${probeRes.meta.latencyMs}ms · ${probeRes.meta.totalTokens} توكن)`,
+        });
+        results.push({
+          index: entry.index,
+          ok: true,
+          latencyMs: probeRes.meta.latencyMs,
+          totalTokens: probeRes.meta.totalTokens,
+        });
+      } catch (err) {
+        const now = Date.now();
+        const latencyMs = Date.now() - started;
+        const safeErr = sanitizeAiErrorText(err instanceof Error ? err.message : 'فشل الفحص', entry.key);
+        t.totalCalls += 1;
+        t.failedCalls += 1;
+        t.todayCalls += 1;
+        t.lastLatencyMs = latencyMs;
+        t.lastUsedAt = now;
+        t.lastErrorAt = now;
+        t.lastStatus = err instanceof AiProviderHttpError ? err.status : 'network';
+        t.lastError = safeErr;
+        const cd = computeFailoverCooldownMs(err);
+        if (cd !== null) markAiKeyCooldown(entry.key, cd);
+        recordAiEvent({
+          keyIndex: entry.index,
+          fingerprint: entry.fingerprint,
+          event: 'error',
+          latencyMs,
+          status: String(t.lastStatus),
+          detail: `فشل فحص المفتاح #${entry.index}: ${safeErr}`,
+        });
+        results.push({
+          index: entry.index,
+          ok: false,
+          latencyMs,
+          totalTokens: 0,
+          error: safeErr,
+        });
+      }
+    }
+
+    const platformSettings = await fetchPlatformSettings(req.rawIdToken!);
+    res.json({
+      ok: true,
+      results,
+      status: buildAiAdminStatusSnapshot(platformSettings),
+    });
+  });
+
+  // Admin AI Command Center: pause/resume/pin/unpin/clear_cooldown/reset_stats
+  app.post('/api/admin/ai/keys/control', sameOriginGuard, requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
+    const entries = getAiKeyEntries();
+    const body = (req.body || {}) as {action?: unknown; keyIndex?: unknown};
+    const action = typeof body.action === 'string' ? body.action.trim() : '';
+    const hasIndex = body.keyIndex !== undefined && body.keyIndex !== null;
+    const keyIndex = hasIndex ? Number(body.keyIndex) : null;
+
+    const getEntryByIndex = (): AiKeyEntry | null => {
+      if (keyIndex === null || !Number.isInteger(keyIndex) || keyIndex < 1 || keyIndex > entries.length) {
+        return null;
+      }
+      return entries[keyIndex - 1];
+    };
+
+    switch (action) {
+      case 'pause': {
+        const entry = getEntryByIndex();
+        if (!entry) {
+          res.status(400).json({ok: false, error: 'رقم المفتاح غير صحيح.'});
+          return;
+        }
+        getOrCreateTelemetry(entry.fingerprint).manuallyDisabled = true;
+        if (pinnedAiKeyIndex === entry.index) pinnedAiKeyIndex = null;
+        recordAiEvent({
+          keyIndex: entry.index,
+          fingerprint: entry.fingerprint,
+          event: 'disabled',
+          detail: `تم إيقاف المفتاح #${entry.index} يدوياً`,
+        });
+        break;
+      }
+      case 'resume': {
+        const entry = getEntryByIndex();
+        if (!entry) {
+          res.status(400).json({ok: false, error: 'رقم المفتاح غير صحيح.'});
+          return;
+        }
+        getOrCreateTelemetry(entry.fingerprint).manuallyDisabled = false;
+        clearAiKeyCooldown(entry.key);
+        recordAiEvent({
+          keyIndex: entry.index,
+          fingerprint: entry.fingerprint,
+          event: 'enabled',
+          detail: `تم إعادة تشغيل المفتاح #${entry.index} وفك التهدئة`,
+        });
+        break;
+      }
+      case 'clear_cooldown': {
+        if (hasIndex) {
+          const entry = getEntryByIndex();
+          if (!entry) {
+            res.status(400).json({ok: false, error: 'رقم المفتاح غير صحيح.'});
+            return;
+          }
+          clearAiKeyCooldown(entry.key);
+          recordAiEvent({
+            keyIndex: entry.index,
+            fingerprint: entry.fingerprint,
+            event: 'clear_cooldown',
+            detail: `تم فك التهدئة للمفتاح #${entry.index}`,
+          });
+        } else {
+          aiKeyCooldowns.clear();
+          recordAiEvent({
+            keyIndex: null,
+            fingerprint: null,
+            event: 'clear_cooldown',
+            detail: 'تم فك التهدئة لجميع المفاتيح',
+          });
+        }
+        break;
+      }
+      case 'pin': {
+        const entry = getEntryByIndex();
+        if (!entry) {
+          res.status(400).json({ok: false, error: 'رقم المفتاح غير صحيح.'});
+          return;
+        }
+        getOrCreateTelemetry(entry.fingerprint).manuallyDisabled = false;
+        pinnedAiKeyIndex = entry.index;
+        recordAiEvent({
+          keyIndex: entry.index,
+          fingerprint: entry.fingerprint,
+          event: 'pin',
+          detail: `تم تثبيت المفتاح #${entry.index} كمفتاح أساسي أول (مع استمرار التبديل عند الخطأ)`,
+        });
+        break;
+      }
+      case 'unpin': {
+        pinnedAiKeyIndex = null;
+        recordAiEvent({
+          keyIndex: null,
+          fingerprint: null,
+          event: 'unpin',
+          detail: 'تم العودة إلى الوضع التلقائي (التوزيع بالتناوب بين المفاتيح)',
+        });
+        break;
+      }
+      case 'reset_stats': {
+        if (hasIndex) {
+          const entry = getEntryByIndex();
+          if (!entry) {
+            res.status(400).json({ok: false, error: 'رقم المفتاح غير صحيح.'});
+            return;
+          }
+          const prev = getOrCreateTelemetry(entry.fingerprint);
+          aiKeyTelemetryMap.set(entry.fingerprint, {
+            ...prev,
+            totalCalls: 0,
+            successCalls: 0,
+            failedCalls: 0,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            todayKey: getCurrentDayKey(),
+            todayCalls: 0,
+            todayTokens: 0,
+            latencySumMs: 0,
+            latencyCount: 0,
+            lastLatencyMs: null,
+            lastError: null,
+          });
+          recordAiEvent({
+            keyIndex: entry.index,
+            fingerprint: entry.fingerprint,
+            event: 'reset',
+            detail: `تم تصفير عدادات المفتاح #${entry.index}`,
+          });
+        } else {
+          for (const entry of entries) {
+            const prev = getOrCreateTelemetry(entry.fingerprint);
+            aiKeyTelemetryMap.set(entry.fingerprint, {
+              ...prev,
+              totalCalls: 0,
+              successCalls: 0,
+              failedCalls: 0,
+              promptTokens: 0,
+              completionTokens: 0,
+              totalTokens: 0,
+              todayKey: getCurrentDayKey(),
+              todayCalls: 0,
+              todayTokens: 0,
+              latencySumMs: 0,
+              latencyCount: 0,
+              lastLatencyMs: null,
+              lastError: null,
+            });
+          }
+          recordAiEvent({
+            keyIndex: null,
+            fingerprint: null,
+            event: 'reset',
+            detail: 'تم تصفير إحصائيات جميع المفاتيح',
+          });
+        }
+        break;
+      }
+      default: {
+        res.status(400).json({ok: false, error: 'إجراء غير معروف.'});
+        return;
+      }
+    }
+
+    const platformSettings = await fetchPlatformSettings(req.rawIdToken!);
+    res.json(buildAiAdminStatusSnapshot(platformSettings));
+  });
+
   // Public Web Push configuration (returns ONLY the public VAPID key and non-secret booleans)
   app.get('/api/push/config', (_req, res) => {
     const vapid = getVapidConfig();
@@ -1468,18 +2300,22 @@ export function createApiApp(): express.Express {
     }
 
     try {
-      const replyText = await callAiChat({
+      const result = await callAiChatWithMeta({
         config,
         userInput: 'أجب بكلمة واحدة فقط: جاهز',
         jsonMode: false,
         maxTokens: 256,
         timeoutMs: 25_000,
+        eventLabel: 'test',
       });
       res.json({
         ok: true,
         model: config.model,
         latencyMs: Date.now() - start,
-        reply: (replyText || 'جاهز').trim().slice(0, 60),
+        keyIndex: result.meta.keyIndex,
+        totalTokens: result.meta.totalTokens,
+        rateLimits: result.meta.rateLimits,
+        reply: (result.text || 'جاهز').trim().slice(0, 60),
       });
     } catch (error) {
       console.error('AI health error:', error instanceof Error ? error.message : 'unknown');

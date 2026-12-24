@@ -475,13 +475,6 @@ export const ProfilePage: React.FC = () => {
               المنتجات والأسعار
             </Link>
             <Link
-              to="/admin?tab=print&section=messages"
-              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <MessageCircle className="w-4 h-4" />
-              رسائل العملاء
-            </Link>
-            <Link
               to="/print"
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
             >

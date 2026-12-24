@@ -58,8 +58,7 @@ import {
   type ProductStockStatus,
   type UserRoleTag,
 } from '../types';
-import {getFileTypeLabel, getOrderFiles} from '../utils/printFiles';
-import {LibraryChatDrawer, type ChatTargetLibrary} from '../components/LibraryChatDrawer';
+import {buildLibraryChatThreadId, dispatchOpenLibraryChat, getFileTypeLabel, getOrderFiles} from '../utils/printFiles';
 import {formatArabicDate, normalizeArabicSearch} from '../utils/arabic';
 import {triggerPushForPrintOrder} from '../utils/browserNotifications';
 import {
@@ -330,7 +329,6 @@ export const PrintCenterPage: React.FC = () => {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const [myChats, setMyChats] = useState<LibraryChatThread[]>([]);
-  const [activeChatLibrary, setActiveChatLibrary] = useState<ChatTargetLibrary | null>(null);
 
   // Upload-only print order form state (supports multiple files per order + prefilled library link)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -960,10 +958,28 @@ export const PrintCenterPage: React.FC = () => {
   };
 
   const openChatWithLibrary = (lib: ResolvedLibrary) => {
-    setActiveChatLibrary({
-      uid: lib.uid,
-      name: lib.name,
-      photoURL: lib.photoURL || undefined,
+    if (!user) {
+      showToast('يرجى تسجيل الدخول أولًا لمراسلة المكتبة.', 'info');
+      void loginWithGoogle();
+      return;
+    }
+    const role: UserRoleTag = adminRole ?? 'student';
+    const senderName = (
+      adminRole
+        ? adminDisplayName || user.displayName || 'مستخدم'
+        : profile?.displayName || user.displayName || 'طالب'
+    )
+      .trim()
+      .slice(0, 120);
+    dispatchOpenLibraryChat({
+      threadId: buildLibraryChatThreadId(lib.uid, user.uid),
+      libraryUid: lib.uid,
+      libraryName: lib.name,
+      libraryPhotoURL: lib.photoURL || undefined,
+      userUid: user.uid,
+      userName: senderName,
+      userRole: role,
+      userPhone: profile?.phone || undefined,
     });
   };
 
@@ -1121,10 +1137,6 @@ export const PrintCenterPage: React.FC = () => {
           </div>
         )}
 
-        <LibraryChatDrawer
-          library={activeChatLibrary}
-          onClose={() => setActiveChatLibrary(null)}
-        />
       </main>
     );
   }
@@ -2029,11 +2041,6 @@ export const PrintCenterPage: React.FC = () => {
         </section>
       )}
 
-      {/* UserAvatar kept ready for any embedded chat preview */}
-      <LibraryChatDrawer
-        library={activeChatLibrary}
-        onClose={() => setActiveChatLibrary(null)}
-      />
     </main>
   );
 };

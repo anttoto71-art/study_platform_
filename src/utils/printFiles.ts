@@ -1,11 +1,13 @@
 import type {PrintOrder, PrintOrderFileItem, UserRoleTag} from '../types';
 
 export const OPEN_LIBRARY_CHAT_EVENT = 'study-platform:open-library-chat';
+export const OPEN_LIBRARY_CHAT_INBOX_EVENT = 'study-platform:open-library-chat-inbox';
 
 export interface OpenLibraryChatEventDetail {
   threadId: string;
   libraryUid: string;
   libraryName: string;
+  libraryPhotoURL?: string;
   userUid: string;
   userName: string;
   userRole: UserRoleTag;
@@ -31,6 +33,10 @@ export function formatNameWithRole(name?: string | null, role?: UserRoleTag | st
 
 export function dispatchOpenLibraryChat(detail: OpenLibraryChatEventDetail): void {
   window.dispatchEvent(new CustomEvent<OpenLibraryChatEventDetail>(OPEN_LIBRARY_CHAT_EVENT, {detail}));
+}
+
+export function dispatchOpenLibraryChatInbox(): void {
+  window.dispatchEvent(new CustomEvent(OPEN_LIBRARY_CHAT_INBOX_EVENT));
 }
 
 /**

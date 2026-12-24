@@ -5,7 +5,11 @@ import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import type {LibraryChatThread} from '../types';
 import {AdminLibraryChatsPanel} from '../pages/admin/AdminLibraryChatsPanel';
-import {OPEN_LIBRARY_CHAT_EVENT, type OpenLibraryChatEventDetail} from '../utils/printFiles';
+import {
+  OPEN_LIBRARY_CHAT_EVENT,
+  OPEN_LIBRARY_CHAT_INBOX_EVENT,
+  type OpenLibraryChatEventDetail,
+} from '../utils/printFiles';
 
 export const FloatingLibraryChat: React.FC = () => {
   const {user, isLibrarian, isFullAdmin, adminDisplayName, showToast} = useApp();
@@ -76,8 +80,15 @@ export const FloatingLibraryChat: React.FC = () => {
         showToast('تعذر فتح المحادثة المباشرة حاليًا.', 'error');
       }
     };
+    const handleOpenInbox = () => {
+      setOpen(true);
+    };
     window.addEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpen);
-    return () => window.removeEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpen);
+    window.addEventListener(OPEN_LIBRARY_CHAT_INBOX_EVENT, handleOpenInbox);
+    return () => {
+      window.removeEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpen);
+      window.removeEventListener(OPEN_LIBRARY_CHAT_INBOX_EVENT, handleOpenInbox);
+    };
   }, [user, isLibrarian, isFullAdmin, adminDisplayName, showToast]);
 
   const unreadCount = useMemo(

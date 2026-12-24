@@ -62,12 +62,6 @@ const LIBRARIAN_NAV_LINKS: NavLinkItem[] = [
     match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'products',
   },
   {
-    to: '/admin?tab=print&section=messages',
-    label: 'الرسائل',
-    emoji: '💬',
-    match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'messages',
-  },
-  {
     to: '/admin?tab=print&section=info',
     label: 'بيانات المكتبة',
     emoji: '🏪',

@@ -31,6 +31,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Store,
   Trash2,
   UserRound,
   X,
@@ -58,6 +59,7 @@ import {
   isSupportedGrade,
   type AdminPresenceStatusDoc,
   type Exam,
+  type LibraryChatThread,
   type LibraryItem,
   type PresenceDoc,
   type QuickReply,
@@ -71,6 +73,13 @@ import {
   OPEN_ADMIN_DIRECT_CHAT_EVENT,
   type DirectChatTarget,
 } from '../utils/adminChat';
+import {
+  OPEN_LIBRARY_CHAT_EVENT,
+  OPEN_LIBRARY_CHAT_INBOX_EVENT,
+  type OpenLibraryChatEventDetail,
+} from '../utils/printFiles';
+import {AdminLibraryChatsPanel} from '../pages/admin/AdminLibraryChatsPanel';
+import {UserLibraryChatsPanel, type PendingLibraryTarget} from './UserLibraryChatsPanel';
 
 const STARTER_QUICK_REPLIES: Array<{id: string; label: string; text: string}> = [
   {
@@ -164,6 +173,10 @@ export const FloatingSupportChat: React.FC = () => {
   const location = useLocation();
 
   const [isOpen, setIsOpen] = useState(false);
+  const [chatSection, setChatSection] = useState<'support' | 'libraries'>('support');
+  const [libraryThreads, setLibraryThreads] = useState<LibraryChatThread[]>([]);
+  const [activeLibraryThreadId, setActiveLibraryThreadId] = useState<string | null>(null);
+  const [pendingLibraryTarget, setPendingLibraryTarget] = useState<PendingLibraryTarget | null>(null);
 
   // Student state
   const [studentChat, setStudentChat] = useState<SupportChat | null>(null);
@@ -253,6 +266,7 @@ export const FloatingSupportChat: React.FC = () => {
       const detail = (ev as CustomEvent<DirectChatTarget>).detail;
       if (!detail || !detail.uid) return;
       setIsOpen(true);
+      setChatSection('support');
       setSelectedStudentUid(detail.uid);
       setPendingDirectTarget(detail);
       setAdminFilter('all');
@@ -260,6 +274,93 @@ export const FloatingSupportChat: React.FC = () => {
     window.addEventListener(OPEN_ADMIN_DIRECT_CHAT_EVENT, handleOpenDirect);
     return () => window.removeEventListener(OPEN_ADMIN_DIRECT_CHAT_EVENT, handleOpenDirect);
   }, [isAdmin]);
+
+  // Subscribe to library chat threads (Admin sees all; Student/Teacher sees their own)
+  useEffect(() => {
+    if (!authReady || !userUid) {
+      setLibraryThreads([]);
+      return;
+    }
+    const q = isAdmin
+      ? query(collection(db, 'libraryChatThreads'), limit(100))
+      : query(collection(db, 'libraryChatThreads'), where('userUid', '==', userUid), limit(50));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setLibraryThreads(
+          snap.docs.map((d) => ({
+            threadId: d.id,
+            ...(d.data() as Omit<LibraryChatThread, 'threadId'>),
+          })),
+        );
+      },
+      (err) => {
+        console.error('[FloatingSupportChat] libraryChatThreads listener error:', err);
+        setLibraryThreads([]);
+      },
+    );
+    return unsub;
+  }, [authReady, userUid, isAdmin]);
+
+  // Listen for library chat open events from PrintCenterPage / AdminPrintTab
+  useEffect(() => {
+    if (!authReady || !userUid) return;
+    const handleOpenLibrary = async (ev: Event) => {
+      const detail = (ev as CustomEvent<OpenLibraryChatEventDetail>).detail;
+      if (!detail || !detail.threadId || !detail.libraryUid) return;
+      setIsOpen(true);
+      setChatSection('libraries');
+      setActiveLibraryThreadId(detail.threadId);
+      setPendingLibraryTarget({
+        uid: detail.libraryUid,
+        name: detail.libraryName || 'المكتبة',
+        photoURL: detail.libraryPhotoURL,
+      });
+
+      if (isFullAdmin) {
+        try {
+          const ref = doc(db, 'libraryChatThreads', detail.threadId);
+          const existingSnap = await getDocs(
+            query(collection(db, 'libraryChatThreads'), where('threadId', '==', detail.threadId), limit(1)),
+          );
+          if (existingSnap.empty) {
+            const payload: Record<string, unknown> = {
+              threadId: detail.threadId,
+              libraryUid: detail.libraryUid,
+              libraryName: (detail.libraryName || 'المكتبة').slice(0, 120),
+              userUid: detail.userUid,
+              userName: (detail.userName || 'مستخدم').slice(0, 120),
+              userRole: detail.userRole || 'student',
+              lastMessageText: '',
+              lastSenderUid: userUid,
+              lastSenderName: (adminDisplayName || user?.displayName || 'الإدارة').slice(0, 120),
+              unreadForLibrary: 0,
+              unreadForUser: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (detail.userPhone) payload.userPhone = detail.userPhone.slice(0, 30);
+            await setDoc(ref, payload);
+          }
+        } catch (err) {
+          console.error('Open admin library chat thread error:', err);
+          showToast('تعذر فتح محادثة المكتبة حاليًا.', 'error');
+        }
+      }
+    };
+
+    const handleOpenLibraryInbox = () => {
+      setIsOpen(true);
+      setChatSection('libraries');
+    };
+
+    window.addEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpenLibrary);
+    window.addEventListener(OPEN_LIBRARY_CHAT_INBOX_EVENT, handleOpenLibraryInbox);
+    return () => {
+      window.removeEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpenLibrary);
+      window.removeEventListener(OPEN_LIBRARY_CHAT_INBOX_EVENT, handleOpenLibraryInbox);
+    };
+  }, [authReady, userUid, isFullAdmin, adminDisplayName, user?.displayName, showToast]);
 
   // Listen to admin aggregate online status for students
   useEffect(() => {
@@ -671,13 +772,22 @@ export const FloatingSupportChat: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({behavior: 'smooth'});
   }, [isOpen, activeMessages.length, sending, selectedStudentUid]);
 
-  // Compute badge count
-  const badgeCount = useMemo(() => {
+  // Compute section unread counts and combined launcher badge count
+  const supportUnreadCount = useMemo(() => {
     if (!isAdmin) return studentChat?.unreadForStudent ?? 0;
     const unreadSum = adminChats.reduce((acc, c) => acc + (c.unreadForAdmin || 0), 0);
     if (unreadSum > 0) return unreadSum;
     return adminChats.filter((c) => c.status === 'waiting_admin').length;
   }, [isAdmin, studentChat?.unreadForStudent, adminChats]);
+
+  const libraryUnreadCount = useMemo(() => {
+    if (isAdmin) {
+      return libraryThreads.reduce((acc, t) => acc + (t.unreadForLibrary || 0), 0);
+    }
+    return libraryThreads.reduce((acc, t) => acc + (t.unreadForUser || 0), 0);
+  }, [isAdmin, libraryThreads]);
+
+  const badgeCount = supportUnreadCount + libraryUnreadCount;
 
   // Filtered & sorted admin conversation list
   const filteredAdminChats = useMemo(() => {
@@ -1250,8 +1360,8 @@ export const FloatingSupportChat: React.FC = () => {
       {isOpen && (
         <div
           className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-w-[calc(100vw-1.5rem)] ${
-            isAdmin
-              ? 'h-[580px] max-h-[82vh] w-[calc(100vw-1.5rem)] sm:w-[760px]'
+            isAdmin || chatSection === 'libraries'
+              ? 'h-[590px] max-h-[82vh] w-[calc(100vw-1.5rem)] sm:w-[760px]'
               : 'h-[540px] max-h-[80vh] w-[calc(100vw-1.5rem)] sm:w-[400px]'
           }`}
         >
@@ -1373,8 +1483,72 @@ export const FloatingSupportChat: React.FC = () => {
             </div>
           </div>
 
-          {/* Body: Admin split inbox OR Student single thread */}
-          {isAdmin ? (
+          {/* Unified Chat Category Switcher (Admin, Student, Teacher) */}
+          <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/70 shrink-0">
+            <button
+              type="button"
+              onClick={() => setChatSection('support')}
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-bold border-b-2 transition cursor-pointer ${
+                chatSection === 'support'
+                  ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              <span>{isAdmin ? 'الطلاب والدعم' : 'الدعم والإدارة'}</span>
+              {supportUnreadCount > 0 && (
+                <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono text-white">
+                  {supportUnreadCount > 99 ? '99+' : supportUnreadCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setChatSection('libraries')}
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-bold border-b-2 transition cursor-pointer ${
+                chatSection === 'libraries'
+                  ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Store className="h-3.5 w-3.5" />
+              <span>المكتبات</span>
+              {libraryThreads.length > 0 && (
+                <span className="text-[10px] font-mono opacity-70">({libraryThreads.length})</span>
+              )}
+              {libraryUnreadCount > 0 && (
+                <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono text-white">
+                  {libraryUnreadCount > 99 ? '99+' : libraryUnreadCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Body: Libraries unified inbox OR Admin/Student Support view */}
+          {chatSection === 'libraries' ? (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {isAdmin ? (
+                <AdminLibraryChatsPanel
+                  threads={libraryThreads}
+                  actorUid={user.uid}
+                  actorName={adminNameClean}
+                  isFullAdmin={isFullAdmin}
+                  canReply={isFullAdmin}
+                  initialThreadId={activeLibraryThreadId}
+                  layout="floating"
+                  showToast={showToast}
+                />
+              ) : (
+                <UserLibraryChatsPanel
+                  threads={libraryThreads}
+                  selectedThreadId={activeLibraryThreadId}
+                  pendingLibrary={pendingLibraryTarget}
+                  onSelectThreadId={setActiveLibraryThreadId}
+                  onClearPendingLibrary={() => setPendingLibraryTarget(null)}
+                />
+              )}
+            </div>
+          ) : isAdmin ? (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               {/* Conversations list pane */}
               <aside

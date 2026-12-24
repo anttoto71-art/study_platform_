@@ -113,6 +113,7 @@ import {
 import {seedStarterContent} from '../utils/seedData';
 import {useSEO} from '../utils/seo';
 import {AdminActionCenter} from './admin/AdminActionCenter';
+import {AdminAiControlPanel} from './admin/AdminAiControlPanel';
 import {AdminAnalyticsPanel} from './admin/AdminAnalyticsPanel';
 import {AdminMaintenancePanel} from './admin/AdminMaintenancePanel';
 import {AdminStaffRequestsPanel} from './admin/AdminStaffRequestsPanel';
@@ -969,14 +970,18 @@ export const AdminPage: React.FC = () => {
         ok: boolean;
         model?: string;
         latencyMs: number;
+        keyIndex?: number;
+        totalTokens?: number;
         reply?: string;
         error?: string;
       };
       const modelLabel = data.model ? ` (${data.model})` : '';
+      const keyLabel = data.keyIndex ? ` · مفتاح #${data.keyIndex}` : '';
+      const tokLabel = typeof data.totalTokens === 'number' ? ` · ${data.totalTokens} توكن` : '';
       setAiHealthResult({
         ok: data.ok,
         latencyMs: data.latencyMs,
-        message: data.ok ? `متصل وجاهز${modelLabel} — الرد: ${data.reply}` : data.error || 'فشل الاتصال',
+        message: data.ok ? `متصل وجاهز${modelLabel}${keyLabel}${tokLabel} — الرد: ${data.reply}` : data.error || 'فشل الاتصال',
       });
     } catch {
       setAiHealthResult({ok: false, latencyMs: 0, message: 'تعذر الوصول لنقطة فحص الذكاء الاصطناعي'});
@@ -3552,6 +3557,21 @@ export const AdminPage: React.FC = () => {
                 {aiHealthResult.message} ({aiHealthResult.latencyMs}ms)
               </div>
             )}
+
+            <AdminAiControlPanel
+              settings={settings}
+              userUid={user?.uid || null}
+              isFullAdmin={isFullAdmin}
+              onRefreshSettings={refreshSettings}
+              onRecordAudit={recordAudit}
+              showToast={showToast}
+            />
+
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-3">
+                سجل استخدام الذكاء الاصطناعي الدائم (Firestore)
+              </h3>
+            </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
