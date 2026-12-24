@@ -4,6 +4,24 @@ export type QuestionType = 'true_false' | 'mcq' | 'order' | 'essay';
 export type AdminRole = 'admin' | 'viewer' | 'teacher' | 'librarian';
 export type UserRoleTag = 'student' | 'admin' | 'viewer' | 'teacher' | 'librarian';
 export type GradingStatus = 'graded' | 'grading_ai' | 'pending' | 'manual';
+export type ContentVisibility = 'public' | 'teacher_students';
+export type EnrollmentStatus = 'pending' | 'approved' | 'rejected';
+
+export interface TeacherEnrollment {
+  id: string;
+  teacherUid: string;
+  teacherName: string;
+  studentUid: string;
+  studentName: string;
+  studentPhotoURL?: string;
+  gradeId: number;
+  status: EnrollmentStatus;
+  requestedAt?: TimestampLike | null;
+  decidedAt?: TimestampLike | null;
+  decidedBy?: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
 
 export const ADMIN_ROLE_LABELS: Record<AdminRole, string> = {
   admin: 'مدير',
@@ -404,6 +422,7 @@ export interface LibraryItem {
   isHealthy: boolean;
   teacherUid?: string;
   teacherName?: string;
+  visibility?: ContentVisibility;
   approvedBy?: string;
   approvedAt?: TimestampLike | null;
   createdBy: string;
@@ -427,6 +446,7 @@ export interface PendingLibraryUpload {
   orderIndex: number;
   teacherUid?: string;
   teacherName?: string;
+  visibility?: ContentVisibility;
   status: 'pending';
   reason?: string;
   createdBy: string;
@@ -484,6 +504,7 @@ export interface Exam {
   shuffleOptions?: boolean;
   singleAttempt?: boolean;
   isPublished: boolean;
+  visibility?: ContentVisibility;
   teacherUid?: string;
   teacherName?: string;
   createdBy: string;
@@ -572,6 +593,7 @@ export interface NotificationItem {
   id: string;
   target: string;
   targetUid?: string;
+  targetTeacherUid?: string;
   gradeId?: number;
   title: string;
   body: string;
@@ -875,6 +897,7 @@ export interface LiveSession {
   allowStudentCamera?: boolean;
   allowStudentScreenShare?: boolean;
   isLocked?: boolean;
+  visibility?: ContentVisibility;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   adminNote?: string;
   attachedResourceType?: 'library' | 'exam';

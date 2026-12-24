@@ -777,20 +777,47 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       setUnreadCount(count);
     };
 
-    const unsubNotifs = subscribeToUserNotifications({
-      uid: userUid,
-      isAdmin: false,
-      gradeId: studentGradeForBadge,
-      onData: (list) => {
-        latestNotifIds = list.map((n) => n.id);
-        notifsLoaded = true;
-        recomputeUnread();
+    let unsubNotifs: (() => void) | null = null;
+    let currentTeacherKey = '';
+
+    const bindNotifs = (teacherUids: string[]) => {
+      const nextKey = teacherUids.join(',');
+      if (unsubNotifs && nextKey === currentTeacherKey) return;
+      currentTeacherKey = nextKey;
+      if (unsubNotifs) unsubNotifs();
+      unsubNotifs = subscribeToUserNotifications({
+        uid: userUid,
+        isAdmin: false,
+        gradeId: studentGradeForBadge,
+        enrolledTeacherUids: teacherUids,
+        onData: (list) => {
+          latestNotifIds = list.map((n) => n.id);
+          notifsLoaded = true;
+          recomputeUnread();
+        },
+        onError: () => {
+          notifsLoaded = true;
+          recomputeUnread();
+        },
+      });
+    };
+
+    bindNotifs([]);
+
+    const unsubEnrollments = onSnapshot(
+      query(collection(db, 'teacherEnrollments'), where('studentUid', '==', userUid), limit(50)),
+      (snap) => {
+        const approved = snap.docs
+          .filter((d) => d.data().status === 'approved')
+          .map((d) => String(d.data().teacherUid || ''))
+          .filter(Boolean)
+          .sort();
+        bindNotifs(approved);
       },
-      onError: () => {
-        notifsLoaded = true;
-        recomputeUnread();
+      () => {
+        // keep default notifications listener active
       },
-    });
+    );
 
     const unsubReads = onSnapshot(
       query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(300)),
@@ -821,7 +848,8 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
 
     return () => {
-      unsubNotifs();
+      if (unsubNotifs) unsubNotifs();
+      unsubEnrollments();
       unsubReads();
       unsubHidden();
     };

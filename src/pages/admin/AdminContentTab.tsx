@@ -30,6 +30,7 @@ import {
   TEACHER_APPROVAL_THRESHOLD_MB,
   TEACHER_DAILY_QUOTA_MB,
   TEACHER_TOTAL_QUOTA_MB,
+  type ContentVisibility,
   type LibraryCategory,
   type LibraryItem,
   type PendingLibraryUpload,
@@ -261,6 +262,7 @@ export const AdminContentTab: React.FC<Props> = ({
   const [folder, setFolder] = useState('الفصل الدراسي الأول');
   const [subject, setSubject] = useState(() => defaultSubject);
   const [selectedTeacherUid, setSelectedTeacherUid] = useState<string>('');
+  const [visibility, setVisibility] = useState<ContentVisibility>('public');
   const [description, setDescription] = useState('');
   const [fileUrl, setFileUrl] = useState('');
   const [pagesCount, setPagesCount] = useState(0);
@@ -427,6 +429,7 @@ export const AdminContentTab: React.FC<Props> = ({
     setFolder('الفصل الدراسي الأول');
     setSubject(defaultSubject);
     if (!isTeacher) setSelectedTeacherUid('');
+    setVisibility('public');
     setDescription('');
     setFileUrl('');
     setPagesCount(0);
@@ -445,6 +448,7 @@ export const AdminContentTab: React.FC<Props> = ({
     setFolder(it.folder);
     setSubject(it.subject);
     if (!isTeacher) setSelectedTeacherUid(it.teacherUid || '');
+    setVisibility(it.visibility === 'teacher_students' ? 'teacher_students' : 'public');
     setDescription(it.description || '');
     setFileUrl(it.fileUrl);
     setPagesCount(it.pagesCount);
@@ -849,6 +853,7 @@ export const AdminContentTab: React.FC<Props> = ({
           pagesCount: safePages,
           orderIndex: safeOrder,
           isHealthy: true,
+          visibility,
           updatedAt: serverTimestamp(),
         };
         if (nextDriveFileId) payload.driveFileId = nextDriveFileId;
@@ -950,6 +955,7 @@ export const AdminContentTab: React.FC<Props> = ({
                 ...(uploadedBytes > 0 ? {fileSizeBytes: uploadedBytes} : {}),
                 pagesCount: safePages,
                 orderIndex: safeOrder + i,
+                visibility,
                 ...(effectiveTeacher.uid ? {teacherUid: effectiveTeacher.uid} : {}),
                 ...(effectiveTeacher.name ? {teacherName: effectiveTeacher.name.slice(0, 120)} : {}),
                 status: 'pending',
@@ -980,6 +986,7 @@ export const AdminContentTab: React.FC<Props> = ({
                 pagesCount: safePages,
                 orderIndex: safeOrder + i,
                 isHealthy: true,
+                visibility,
                 ...(effectiveTeacher.uid ? {teacherUid: effectiveTeacher.uid} : {}),
                 ...(effectiveTeacher.name ? {teacherName: effectiveTeacher.name.slice(0, 120)} : {}),
                 createdBy: adminUid,
@@ -1056,6 +1063,7 @@ export const AdminContentTab: React.FC<Props> = ({
           pagesCount: safePages,
           orderIndex: safeOrder,
           isHealthy: true,
+          visibility,
           ...(effectiveTeacher.uid ? {teacherUid: effectiveTeacher.uid} : {}),
           ...(effectiveTeacher.name ? {teacherName: effectiveTeacher.name.slice(0, 120)} : {}),
           createdBy: adminUid,
@@ -1102,6 +1110,7 @@ export const AdminContentTab: React.FC<Props> = ({
         pagesCount: copyingItem.pagesCount,
         orderIndex: copyingItem.orderIndex,
         isHealthy: copyingItem.isHealthy,
+        visibility: copyingItem.visibility === 'teacher_students' ? 'teacher_students' : 'public',
         ...(copyingItem.teacherUid ? {teacherUid: copyingItem.teacherUid} : {}),
         ...(copyingItem.teacherName ? {teacherName: copyingItem.teacherName} : {}),
         createdBy: adminUid,
@@ -1150,6 +1159,7 @@ export const AdminContentTab: React.FC<Props> = ({
         pagesCount: pending.pagesCount,
         orderIndex: pending.orderIndex,
         isHealthy: true,
+        visibility: pending.visibility === 'teacher_students' ? 'teacher_students' : 'public',
         teacherUid: pending.teacherUid || pending.createdBy,
         ...(pending.teacherName ? {teacherName: pending.teacherName} : {}),
         approvedBy: adminUid,
@@ -2042,8 +2052,17 @@ export const AdminContentTab: React.FC<Props> = ({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="وصف مختصر للملف (اختياري)..."
-              className="sm:col-span-2 lg:col-span-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
+              className="sm:col-span-2 lg:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
             />
+            <select
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value === 'teacher_students' ? 'teacher_students' : 'public')}
+              aria-label="الظهور للطلاب"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-semibold text-slate-900 dark:text-white"
+            >
+              <option value="public">الظهور: عام لكل طلاب الصف</option>
+              <option value="teacher_students">الظهور: طلابي المنضمون فقط</option>
+            </select>
           </div>
 
           {/* Multi-grade selector for new uploads */}
@@ -2199,7 +2218,14 @@ export const AdminContentTab: React.FC<Props> = ({
                 return (
                   <tr key={it.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">
-                      {it.title}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{it.title}</span>
+                        {it.visibility === 'teacher_students' && (
+                          <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                            لطلابي فقط
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs font-normal text-slate-500 tabular-nums">
                         {it.subject} · {it.folder}
                         {it.teacherName ? ` · المعلم: ${it.teacherName}` : ''}

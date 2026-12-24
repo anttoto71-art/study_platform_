@@ -16,6 +16,7 @@ import {
 import {normalizeArabicSearch} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
+import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
 
 export const ExamsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -31,6 +32,7 @@ export const ExamsPage: React.FC = () => {
     setSelectedSubject,
     publicStaff,
   } = useApp();
+  const {approvedTeacherUids} = useStudentEnrollments();
   const [exams, setExams] = useState<Exam[]>([]);
   const [enteredIds, setEnteredIds] = useState<Set<string>>(new Set());
   const [attemptByExam, setAttemptByExam] = useState<Map<string, string>>(new Map());
@@ -38,6 +40,7 @@ export const ExamsPage: React.FC = () => {
   const [searchText, setSearchText] = useState('');
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [teacherFilter, setTeacherFilter] = useState<string>('all');
+  const [myTeachersOnly, setMyTeachersOnly] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const availableTeachers = useMemo(() => {
@@ -165,6 +168,13 @@ export const ExamsPage: React.FC = () => {
   const filtered = useMemo(() => {
     const q = normalizeArabicSearch(searchText);
     return exams.filter((ex) => {
+      if (!canStudentViewItem(ex, approvedTeacherUids, isStaff)) return false;
+      if (myTeachersOnly) {
+        const matchesTeacher =
+          (ex.teacherUid && approvedTeacherUids.has(ex.teacherUid)) ||
+          (ex.createdBy && approvedTeacherUids.has(ex.createdBy));
+        if (!matchesTeacher) return false;
+      }
       if (activeType !== 'all' && ex.examType !== activeType) return false;
       if (activeSubject !== 'all' && !matchesSubjectName(ex.subject, activeSubject)) return false;
       if (studentGradeId !== null && ex.gradeId !== studentGradeId) return false;
@@ -177,7 +187,7 @@ export const ExamsPage: React.FC = () => {
       }
       return true;
     });
-  }, [exams, activeType, activeSubject, studentGradeId, gradeFilter, teacherFilter, searchText]);
+  }, [exams, activeType, activeSubject, studentGradeId, gradeFilter, teacherFilter, myTeachersOnly, approvedTeacherUids, isStaff, nowMs, searchText]);
 
   const setType = (t: ExamType | 'all') => {
     const next = new URLSearchParams(searchParams);
@@ -251,6 +261,19 @@ export const ExamsPage: React.FC = () => {
                 </option>
               ))}
             </select>
+          )}
+          {!isStaff && approvedTeacherUids.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setMyTeachersOnly((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                myTeachersOnly
+                  ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-700'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              من معلميني فقط ({approvedTeacherUids.size})
+            </button>
           )}
           {availableTeachers.length > 0 && (
             <select

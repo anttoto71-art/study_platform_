@@ -19,13 +19,24 @@ function sortNotifsDesc(list: NotificationItem[]): NotificationItem[] {
   });
 }
 
-function buildStudentQueries(uid: string, gradeId: number | null) {
+function buildStudentQueries(uid: string, gradeId: number | null, enrolledTeacherUids?: string[]) {
   const queries: Array<{key: string; constraints: QueryConstraint[]}> = [
     {key: 'all', constraints: [where('target', '==', 'all'), limit(150)]},
     {key: 'user', constraints: [where('targetUid', '==', uid), limit(150)]},
   ];
   if (typeof gradeId === 'number' && gradeId >= 4 && gradeId <= 9) {
     queries.push({key: 'grade', constraints: [where('gradeId', '==', gradeId), limit(150)]});
+  }
+  const uniqueTeachers = Array.from(new Set((enrolledTeacherUids || []).filter(Boolean))).slice(0, 12);
+  for (const tUid of uniqueTeachers) {
+    queries.push({
+      key: `teacher_${tUid}`,
+      constraints: [
+        where('target', '==', `teacher_${tUid}`),
+        where('targetTeacherUid', '==', tUid),
+        limit(100),
+      ],
+    });
   }
   return queries;
 }
@@ -38,10 +49,11 @@ export function subscribeToUserNotifications(params: {
   uid: string;
   isAdmin: boolean;
   gradeId: number | null;
+  enrolledTeacherUids?: string[];
   onData: (items: NotificationItem[]) => void;
   onError?: (err: unknown) => void;
 }): Unsubscribe {
-  const {uid, isAdmin, gradeId, onData, onError} = params;
+  const {uid, isAdmin, gradeId, enrolledTeacherUids, onData, onError} = params;
   const notifsRef = collection(db, 'notifications');
 
   if (isAdmin) {
@@ -59,7 +71,7 @@ export function subscribeToUserNotifications(params: {
   }
 
   const buckets = new Map<string, NotificationItem[]>();
-  const queryDefs = buildStudentQueries(uid, gradeId);
+  const queryDefs = buildStudentQueries(uid, gradeId, enrolledTeacherUids);
   const settled = new Set<string>();
 
   const emitMerged = () => {
@@ -107,8 +119,9 @@ export async function fetchUserNotifications(params: {
   uid: string;
   isAdmin: boolean;
   gradeId: number | null;
+  enrolledTeacherUids?: string[];
 }): Promise<NotificationItem[]> {
-  const {uid, isAdmin, gradeId} = params;
+  const {uid, isAdmin, gradeId, enrolledTeacherUids} = params;
   const notifsRef = collection(db, 'notifications');
 
   if (isAdmin) {
@@ -116,7 +129,7 @@ export async function fetchUserNotifications(params: {
     return sortNotifsDesc(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)})));
   }
 
-  const queryDefs = buildStudentQueries(uid, gradeId);
+  const queryDefs = buildStudentQueries(uid, gradeId, enrolledTeacherUids);
   const results = await Promise.allSettled(
     queryDefs.map((def) => getDocs(query(notifsRef, ...def.constraints))),
   );

@@ -368,6 +368,7 @@
         "isHealthy": { "type": "boolean" },
         "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "teacherName": { "type": "string", "maxLength": 120 },
+        "visibility": { "type": "string", "enum": ["public", "teacher_students"] },
         "approvedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "approvedAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string", "maxLength": 128 },
@@ -395,6 +396,7 @@
         "orderIndex": { "type": "integer" },
         "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "teacherName": { "type": "string", "maxLength": 120 },
+        "visibility": { "type": "string", "enum": ["public", "teacher_students"] },
         "status": { "type": "string", "enum": ["pending"] },
         "reason": { "type": "string", "maxLength": 200 },
         "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -426,6 +428,7 @@
         "shuffleOptions": { "type": "boolean" },
         "singleAttempt": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["public", "teacher_students"] },
         "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "teacherName": { "type": "string", "maxLength": 120 },
         "createdBy": { "type": "string", "maxLength": 128 },
@@ -551,6 +554,7 @@
       "properties": {
         "target": { "type": "string", "maxLength": 140 },
         "targetUid": { "type": "string", "maxLength": 128 },
+        "targetTeacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "gradeId": { "type": "integer" },
         "title": { "type": "string", "maxLength": 140 },
         "body": { "type": "string", "maxLength": 500 },
@@ -898,6 +902,7 @@
         "allowStudentCamera": { "type": "boolean" },
         "allowStudentScreenShare": { "type": "boolean" },
         "isLocked": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["public", "teacher_students"] },
         "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "adminNote": { "type": "string", "maxLength": 300 },
         "attachedResourceType": { "type": "string", "enum": ["library", "exam"] },
@@ -997,6 +1002,26 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["deviceId", "uid", "displayName", "role", "platform", "status", "everInstalled", "installCount", "visitCount", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "TeacherEnrollment": {
+      "title": "TeacherEnrollment",
+      "description": "Non-PII teacher–student join/follow relationship keyed by teacherUid_studentUid.",
+      "type": "object",
+      "properties": {
+        "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "studentPhotoURL": { "type": "string", "maxLength": 500 },
+        "gradeId": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedAt": { "type": "string", "format": "date-time" },
+        "decidedAt": { "type": "string", "format": "date-time" },
+        "decidedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherUid", "teacherName", "studentUid", "studentName", "gradeId", "status", "requestedAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1219,6 +1244,10 @@
     "/pwaDevices/{deviceId}": {
       "schema": { "$ref": "#/entities/PwaDevice" },
       "description": "Per-device PWA installation state (installed, uninstalled, or not installed)."
+    },
+    "/teacherEnrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/TeacherEnrollment" },
+      "description": "Non-PII teacher-student join requests and approved enrollments."
     }
   }
 }

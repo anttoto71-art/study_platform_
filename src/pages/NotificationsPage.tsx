@@ -21,6 +21,7 @@ import {useSEO} from '../utils/seo';
 import {subscribeToUserNotifications} from '../utils/notificationQueries';
 import {NotificationEngagement} from '../components/NotificationEngagement';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
+import {useStudentEnrollments} from '../hooks/useStudentEnrollments';
 
 export const NotificationsPage: React.FC = () => {
   const {
@@ -62,6 +63,9 @@ export const NotificationsPage: React.FC = () => {
     path: '/notifications',
   });
 
+  const {approvedTeacherUidList} = useStudentEnrollments();
+  const enrolledTeachersKey = approvedTeacherUidList.join(',');
+
   const userUid = user?.uid ?? null;
   const studentGradeId = !isStaff && profile ? profile.gradeId : null;
 
@@ -82,10 +86,12 @@ export const NotificationsPage: React.FC = () => {
     }
     setLoading(true);
 
+    const enrolledTeacherUids = enrolledTeachersKey ? enrolledTeachersKey.split(',') : [];
     const unsubNotifs = subscribeToUserNotifications({
       uid: userUid,
       isAdmin,
       gradeId: studentGradeId,
+      enrolledTeacherUids,
       onData: (list) => {
         setItems(list);
         setLoading(false);
@@ -153,7 +159,7 @@ export const NotificationsPage: React.FC = () => {
       unsubHidden();
       unsubMyBlock();
     };
-  }, [authReady, profileReady, userUid, studentGradeId, isAdmin]);
+  }, [authReady, profileReady, userUid, studentGradeId, isAdmin, enrolledTeachersKey]);
 
   // One-time load of non-PII classmates for @mentions (same grade for students; all grades for admins)
   useEffect(() => {

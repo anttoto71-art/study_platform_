@@ -11,11 +11,25 @@ import {
   FolderOpen,
   GraduationCap,
   Search,
+  UserCheck,
+  UserMinus,
+  UserPlus,
   Video,
 } from 'lucide-react';
-import {collection, limit, onSnapshot, query, where} from 'firebase/firestore';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
+import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
 import {
   getCategoryLabel,
   getGradeShort,
@@ -139,12 +153,14 @@ interface TeacherAggregate {
 
 export const TeachersPage: React.FC = () => {
   const {teacherUid: routeTeacherUid} = useParams<{teacherUid?: string}>();
-  const {user, publicStaff, loginWithGoogle, showToast} = useApp();
+  const {user, profile, isStaff, publicStaff, loginWithGoogle, showToast} = useApp();
+  const {approvedTeacherUids, enrollmentByTeacher} = useStudentEnrollments();
 
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
   const [sessions, setSessions] = useState<LiveSession[]>([]);
   const [loadingContent, setLoadingContent] = useState(true);
+  const [enrollmentBusyUid, setEnrollmentBusyUid] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSubject, setSelectedSubject] = useState('all');
@@ -220,7 +236,11 @@ export const TeachersPage: React.FC = () => {
   const teacherAggregates = useMemo<TeacherAggregate[]>(() => {
     return activeTeachers.map((teacher) => {
       const teacherLib = libraryItems
-        .filter((item) => matchesTeacherLibrary(item, teacher))
+        .filter(
+          (item) =>
+            matchesTeacherLibrary(item, teacher) &&
+            canStudentViewItem(item, approvedTeacherUids, isStaff),
+        )
         .sort((a, b) => {
           const timeDiff = getTimestampMs(b.updatedAt || b.createdAt) - getTimestampMs(a.updatedAt || a.createdAt);
           if (timeDiff !== 0) return timeDiff;
@@ -228,13 +248,25 @@ export const TeachersPage: React.FC = () => {
         });
 
       const teacherExams = exams
-        .filter((exam) => matchesTeacherExam(exam, teacher))
+        .filter(
+          (exam) =>
+            matchesTeacherExam(exam, teacher) &&
+            canStudentViewItem(exam, approvedTeacherUids, isStaff),
+        )
         .sort(
           (a, b) => getTimestampMs(b.updatedAt || b.createdAt) - getTimestampMs(a.updatedAt || a.createdAt),
         );
 
       const teacherSessions = sessions
-        .filter((s) => matchesTeacherSession(s, teacher))
+        .filter(
+          (s) =>
+            matchesTeacherSession(s, teacher) &&
+            canStudentViewItem(
+              {visibility: s.visibility, teacherUid: s.hostUid, createdBy: s.createdBy},
+              approvedTeacherUids,
+              isStaff,
+            ),
+        )
         .sort(
           (a, b) => getTimestampMs(b.scheduledAt || b.updatedAt || b.createdAt) - getTimestampMs(a.scheduledAt || a.updatedAt || a.createdAt),
         );
@@ -262,7 +294,7 @@ export const TeachersPage: React.FC = () => {
         lastActivityLabel: lastTs ? formatArabicDate(lastTs) : '',
       };
     });
-  }, [activeTeachers, libraryItems, exams, sessions]);
+  }, [activeTeachers, libraryItems, exams, sessions, approvedTeacherUids, isStaff]);
 
   const selectedAggregate = useMemo<TeacherAggregate | null>(() => {
     if (!routeTeacherUid) return null;
@@ -336,6 +368,142 @@ export const TeachersPage: React.FC = () => {
     setBookmarks(next);
     const exists = next.some((b) => b.id === item.id);
     showToast(exists ? 'تم حفظ الملف في المفضلة.' : 'تمت إزالة الملف من المفضلة.', 'info');
+  };
+
+  const handleRequestJoin = async (teacher: PublicStaffMember) => {
+    if (!user) {
+      await loginWithGoogle();
+      return;
+    }
+    if (isStaff) {
+      showToast('الانضمام للمعلمين متاح لحسابات الطلاب فقط.', 'info');
+      return;
+    }
+    if (!profile) {
+      showToast('يرجى استكمال بيانات حسابك الدراسي أولاً.', 'error');
+      return;
+    }
+    const enrollmentId = `${teacher.uid}_${user.uid}`;
+    setEnrollmentBusyUid(teacher.uid);
+    try {
+      const payload: Record<string, unknown> = {
+        teacherUid: teacher.uid,
+        teacherName: teacher.displayName.slice(0, 120),
+        studentUid: user.uid,
+        studentName: (profile.displayName || user.displayName || 'طالب').slice(0, 100),
+        gradeId: profile.gradeId,
+        status: 'pending',
+        requestedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      const photo = (profile.photoURL || user.photoURL || '').trim().slice(0, 500);
+      if (photo) payload.studentPhotoURL = photo;
+      await setDoc(doc(db, 'teacherEnrollments', enrollmentId), payload);
+      showToast(`تم إرسال طلب الانضمام إلى ${teacher.displayName}. بانتظار موافقة المعلم.`, 'success');
+    } catch (err) {
+      console.error('[TeachersPage] join request failed:', err);
+      showToast('تعذر إرسال طلب الانضمام حالياً. حاول مرة أخرى.', 'error');
+    } finally {
+      setEnrollmentBusyUid(null);
+    }
+  };
+
+  const handleCancelOrLeave = async (teacher: PublicStaffMember, actionLabel: string) => {
+    if (!user) return;
+    const enrollmentId = `${teacher.uid}_${user.uid}`;
+    setEnrollmentBusyUid(teacher.uid);
+    try {
+      await deleteDoc(doc(db, 'teacherEnrollments', enrollmentId));
+      showToast(actionLabel, 'info');
+    } catch (err) {
+      console.error('[TeachersPage] leave/cancel failed:', err);
+      showToast('تعذر تنفيذ العملية حالياً. حاول مرة أخرى.', 'error');
+    } finally {
+      setEnrollmentBusyUid(null);
+    }
+  };
+
+  const renderFollowButton = (teacher: PublicStaffMember, compact = false) => {
+    if (isStaff) return null;
+    const enrollment = enrollmentByTeacher.get(teacher.uid);
+    const busy = enrollmentBusyUid === teacher.uid;
+    const padCls = compact ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-xs sm:text-sm';
+
+    if (!enrollment) {
+      return (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleRequestJoin(teacher)}
+          className={`inline-flex items-center gap-1.5 rounded-lg border border-[#0B57D0]/30 bg-blue-50 dark:bg-blue-950/40 dark:border-blue-800 text-[#0B57D0] dark:text-blue-300 font-bold hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${padCls}`}
+        >
+          <UserPlus className="w-3.5 h-3.5 shrink-0" />
+          <span>{busy ? 'جارٍ الإرسال...' : 'متابعة / انضمام'}</span>
+        </button>
+      );
+    }
+
+    if (enrollment.status === 'pending') {
+      return (
+        <div className="inline-flex items-center gap-1.5 shrink-0 flex-wrap">
+          <span
+            className={`inline-flex items-center gap-1 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-bold ${padCls}`}
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            بانتظار الموافقة
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleCancelOrLeave(teacher, 'تم إلغاء طلب الانضمام.')}
+            className="text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 px-1.5 py-1 cursor-pointer disabled:opacity-50"
+          >
+            إلغاء الطلب
+          </button>
+        </div>
+      );
+    }
+
+    if (enrollment.status === 'approved') {
+      return (
+        <div className="inline-flex items-center gap-1.5 shrink-0 flex-wrap">
+          <span
+            className={`inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold ${padCls}`}
+          >
+            <UserCheck className="w-3.5 h-3.5 shrink-0" />
+            منضم
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleCancelOrLeave(teacher, `تمت المغادرة من قائمة طلاب ${teacher.displayName}.`)}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 px-1.5 py-1 cursor-pointer disabled:opacity-50"
+          >
+            <UserMinus className="w-3 h-3" />
+            مغادرة
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="inline-flex items-center gap-1.5 shrink-0 flex-wrap">
+        <span className="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 px-2.5 py-1.5 text-[11px] font-bold">
+          لم تتم الموافقة
+        </span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            await handleCancelOrLeave(teacher, 'تمت إزالة الطلب السابق، يمكنك إعادة الطلب الآن.');
+          }}
+          className="text-[11px] font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline px-1 py-1 cursor-pointer disabled:opacity-50"
+        >
+          إعادة الطلب
+        </button>
+      </div>
+    );
   };
 
   // =========================================================================
@@ -419,6 +587,9 @@ export const TeachersPage: React.FC = () => {
                   </div>
                 )}
               </dl>
+              {!isStaff && (
+                <div className="pt-2">{renderFollowButton(teacher)}</div>
+              )}
             </div>
           </div>
 
@@ -548,6 +719,11 @@ export const TeachersPage: React.FC = () => {
                             </span>
                           </>
                         )}
+                        {item.visibility === 'teacher_students' && (
+                          <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                            لطلاب المعلم فقط
+                          </span>
+                        )}
                       </div>
                       {item.folder && (
                         <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -611,6 +787,11 @@ export const TeachersPage: React.FC = () => {
                         <span className="tabular-nums">{exam.questionsCount} سؤال</span>
                         <span>·</span>
                         <span className="tabular-nums">{exam.totalMarks} درجة</span>
+                        {exam.visibility === 'teacher_students' && (
+                          <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                            لطلاب المعلم فقط
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
@@ -665,6 +846,11 @@ export const TeachersPage: React.FC = () => {
                         >
                           {statusInfo.label}
                         </span>
+                        {session.visibility === 'teacher_students' && (
+                          <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                            لطلاب المعلم فقط
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                         <span>{session.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(session.gradeId)}</span>
@@ -910,13 +1096,18 @@ export const TeachersPage: React.FC = () => {
                 </div>
 
                 {/* Footer Action */}
-                <div className="flex items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-3">
-                  <span className="text-[11px] text-slate-400 tabular-nums">
-                    {lastActivityLabel ? `آخر نشاط: ${lastActivityLabel}` : 'نشط على المنصة'}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-100 dark:border-slate-800 pt-3">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {renderFollowButton(teacher, true)}
+                    {isStaff && (
+                      <span className="text-[11px] text-slate-400 tabular-nums">
+                        {lastActivityLabel ? `آخر نشاط: ${lastActivityLabel}` : 'نشط على المنصة'}
+                      </span>
+                    )}
+                  </div>
                   <Link
                     to={`/teachers/${encodeURIComponent(teacher.uid)}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0842A0] transition-colors shrink-0"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] transition-colors shrink-0"
                   >
                     عرض الملف والمحتوى
                     <ChevronLeft className="w-3.5 h-3.5" />

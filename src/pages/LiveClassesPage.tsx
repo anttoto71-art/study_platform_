@@ -42,6 +42,7 @@ import {
 } from 'firebase/firestore';
 import {authedFetch, db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
+import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
 import {
   getGradeName,
   getGradeShort,
@@ -118,6 +119,7 @@ export const LiveClassesPage: React.FC = () => {
 
   const userUid = user?.uid ?? null;
   const studentGradeId = !isStaff && profile ? profile.gradeId : null;
+  const {approvedTeacherUids} = useStudentEnrollments();
 
   const activeSession = useMemo(
     () => (activeSessionId ? sessions.find((s) => s.id === activeSessionId) ?? null : null),
@@ -355,9 +357,18 @@ export const LiveClassesPage: React.FC = () => {
       }
       // Assigned host always sees their hosted session even if another grade
       if (userUid && s.hostUid === userUid) return true;
+      if (
+        !canStudentViewItem(
+          {visibility: s.visibility, teacherUid: s.hostUid, createdBy: s.createdBy},
+          approvedTeacherUids,
+          isStaff,
+        )
+      ) {
+        return false;
+      }
       return s.gradeId === 0 || (studentGradeId !== null && s.gradeId === studentGradeId);
     });
-  }, [sessions, isAdmin, isTeacher, gradeFilter, studentGradeId, userUid]);
+  }, [sessions, isAdmin, isTeacher, isStaff, gradeFilter, studentGradeId, userUid, approvedTeacherUids]);
 
   const liveNow = useMemo(
     () => visibleSessions.filter((s) => s.status === 'live'),

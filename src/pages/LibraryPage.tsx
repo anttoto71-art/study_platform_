@@ -24,6 +24,7 @@ import {
 } from '../utils/offlineFiles';
 import {ProtectedPdfModal} from '../components/ProtectedPdfModal';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
+import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
 
 export const LibraryPage: React.FC = () => {
   const {category} = useParams<{category?: string}>();
@@ -43,6 +44,7 @@ export const LibraryPage: React.FC = () => {
     publicStaff,
     showToast,
   } = useApp();
+  const {approvedTeacherUids} = useStudentEnrollments();
 
   const subjectParam = searchParams.get('subject');
   const activeSubject = subjectParam || selectedSubject || 'all';
@@ -84,6 +86,7 @@ export const LibraryPage: React.FC = () => {
   const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [teacherFilter, setTeacherFilter] = useState<string>('all');
+  const [myTeachersOnly, setMyTeachersOnly] = useState(false);
 
   const availableTeachers = useMemo(() => {
     const map = new Map<string, string>();
@@ -170,6 +173,13 @@ export const LibraryPage: React.FC = () => {
     const q = normalizeArabicSearch(searchText);
     return items
       .filter((it) => {
+        if (!canStudentViewItem(it, approvedTeacherUids, isStaff)) return false;
+        if (myTeachersOnly) {
+          const matchesTeacher =
+            (it.teacherUid && approvedTeacherUids.has(it.teacherUid)) ||
+            (it.createdBy && approvedTeacherUids.has(it.createdBy));
+          if (!matchesTeacher) return false;
+        }
         if (activeCategory !== 'all' && it.category !== activeCategory) return false;
         if (activeSubject !== 'all' && !matchesSubjectName(it.subject, activeSubject)) return false;
         if (studentGradeId !== null && it.gradeId !== studentGradeId) return false;
@@ -189,7 +199,7 @@ export const LibraryPage: React.FC = () => {
         if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
         return naturalCompareAr(a.title, b.title);
       });
-  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, teacherFilter, searchText, showBookmarksOnly, showOfflineOnly, offlineIds, bookmarkSet]);
+  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, teacherFilter, myTeachersOnly, approvedTeacherUids, isStaff, searchText, showBookmarksOnly, showOfflineOnly, offlineIds, bookmarkSet]);
 
   // Group filtered items by folder
   const grouped = useMemo(() => {
@@ -333,6 +343,20 @@ export const LibraryPage: React.FC = () => {
                 </option>
               ))}
             </select>
+          )}
+
+          {!isStaff && approvedTeacherUids.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setMyTeachersOnly((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                myTeachersOnly
+                  ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-700'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              من معلميني فقط ({approvedTeacherUids.size})
+            </button>
           )}
 
           {availableTeachers.length > 0 && (

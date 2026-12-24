@@ -41,6 +41,7 @@ import {
   getGradeShort,
   GRADES,
   type AdminMember,
+  type ContentVisibility,
   type LiveAttendance,
   type LiveProviderPreference,
   type LiveProviderSettings,
@@ -133,6 +134,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   const [allowStudentMic, setAllowStudentMic] = useState(true);
   const [allowStudentCamera, setAllowStudentCamera] = useState(true);
   const [allowStudentScreenShare, setAllowStudentScreenShare] = useState(false);
+  const [visibility, setVisibility] = useState<ContentVisibility>('public');
   const [sessionProvider, setSessionProvider] = useState<LiveProviderPreference>('livekit');
   const [notifyStudents, setNotifyStudents] = useState(true);
   const [startImmediately, setStartImmediately] = useState(false);
@@ -305,6 +307,8 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   const broadcastLiveNotification = useCallback(
     async (session: {id: string; title: string; gradeId: number; subject: string}, isStartingNow: boolean) => {
       const target = session.gradeId === 0 ? 'all' : `grade_${session.gradeId}`;
+      const isTeacherOnly = visibility === 'teacher_students';
+      const targetTeacherUid = isTeacherOnly ? (selectedHostUid || userUid) : '';
       const notifTitle = isStartingNow
         ? `بث مباشر الآن: ${session.title}`.slice(0, 140)
         : `حصة مباشرة مجدولة: ${session.title}`.slice(0, 140);
@@ -312,7 +316,8 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         ? `بدأت الآن حصة ${session.subject}. اضغط هنا للدخول مباشرة داخل المنصة!`
         : `تم جدولة حصة ${session.subject}. يمكنك متابعة الموعد والانضمام من صفحة الحصص المباشرة.`.slice(0, 500);
       const payload: Record<string, unknown> = {
-        target,
+        target: isTeacherOnly ? `teacher_${targetTeacherUid}` : target,
+        ...(isTeacherOnly ? {targetTeacherUid} : {}),
         title: notifTitle,
         body: notifBody,
         type: 'live_session',
@@ -320,21 +325,23 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         createdBy: userUid,
         createdAt: serverTimestamp(),
       };
-      if (session.gradeId > 0) payload.gradeId = session.gradeId;
+      if (!isTeacherOnly && session.gradeId > 0) payload.gradeId = session.gradeId;
 
       const notifRef = doc(collection(db, 'notifications'));
       await setDoc(notifRef, payload);
 
-      triggerPushToStudents({
-        target: session.gradeId === 0 ? 'all' : 'grade',
-        gradeId: session.gradeId > 0 ? session.gradeId : undefined,
-        title: notifTitle,
-        body: notifBody,
-        url: '/live',
-        tag: `live-${session.id}-${isStartingNow ? 'start' : 'sched'}-${Date.now()}`,
-      });
+      if (!isTeacherOnly) {
+        triggerPushToStudents({
+          target: session.gradeId === 0 ? 'all' : 'grade',
+          gradeId: session.gradeId > 0 ? session.gradeId : undefined,
+          title: notifTitle,
+          body: notifBody,
+          url: '/live',
+          tag: `live-${session.id}-${isStartingNow ? 'start' : 'sched'}-${Date.now()}`,
+        });
+      }
     },
-    [userUid],
+    [userUid, visibility, selectedHostUid],
   );
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -382,6 +389,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         allowStudentCamera,
         allowStudentScreenShare,
         isLocked: false,
+        visibility,
         createdBy: userUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -539,11 +547,18 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     if (!canEndOrDeleteOwn(session) || remindingId) return;
     setRemindingId(session.id);
     try {
-      const target = session.gradeId === 0 ? 'all' : `grade_${session.gradeId}`;
+      const isTeacherOnly = session.visibility === 'teacher_students';
+      const targetTeacherUid = session.hostUid || session.createdBy;
+      const target = isTeacherOnly
+        ? `teacher_${targetTeacherUid}`
+        : session.gradeId === 0
+          ? 'all'
+          : `grade_${session.gradeId}`;
       const notifTitle = `تذكير: حصة "${session.title}" تبدأ قريبًا`.slice(0, 140);
       const notifBody = `لا تفوّت حصة ${session.subject} مع ${session.teacherName}. اضغط للدخول من صفحة الحصص المباشرة.`.slice(0, 500);
       const payload: Record<string, unknown> = {
         target,
+        ...(isTeacherOnly ? {targetTeacherUid} : {}),
         title: notifTitle,
         body: notifBody,
         type: 'live_session',
@@ -551,17 +566,22 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         createdBy: userUid,
         createdAt: serverTimestamp(),
       };
-      if (session.gradeId > 0) payload.gradeId = session.gradeId;
+      if (!isTeacherOnly && session.gradeId > 0) payload.gradeId = session.gradeId;
       await setDoc(doc(collection(db, 'notifications')), payload);
-      triggerPushToStudents({
-        target: session.gradeId === 0 ? 'all' : 'grade',
-        gradeId: session.gradeId > 0 ? session.gradeId : undefined,
-        title: notifTitle,
-        body: notifBody,
-        url: '/live',
-        tag: `live-rem-${session.id}-${Date.now()}`,
-      });
-      showToast('تم إرسال تذكير الحصة للطلاب بنجاح.', 'success');
+      if (!isTeacherOnly) {
+        triggerPushToStudents({
+          target: session.gradeId === 0 ? 'all' : 'grade',
+          gradeId: session.gradeId > 0 ? session.gradeId : undefined,
+          title: notifTitle,
+          body: notifBody,
+          url: '/live',
+          tag: `live-rem-${session.id}-${Date.now()}`,
+        });
+      }
+      showToast(
+        isTeacherOnly ? 'تم إرسال تذكير الحصة لطلاب المعلم فقط.' : 'تم إرسال تذكير الحصة للطلاب بنجاح.',
+        'success',
+      );
     } catch {
       showToast('تعذر إرسال التذكير.', 'error');
     } finally {
@@ -927,6 +947,15 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                 <input type="checkbox" checked={allowStudentScreenShare} onChange={(e) => setAllowStudentScreenShare(e.target.checked)} className="rounded" />
                 <span>السماح بمشاركة الشاشة</span>
               </label>
+              <select
+                value={visibility}
+                onChange={(e) => setVisibility(e.target.value === 'teacher_students' ? 'teacher_students' : 'public')}
+                aria-label="الظهور للطلاب"
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white"
+              >
+                <option value="public">الظهور: عام لكل الطلاب</option>
+                <option value="teacher_students">الظهور: طلابي المنضمون فقط</option>
+              </select>
             </div>
           </div>
 
@@ -1205,6 +1234,11 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                         ) : (
                           <span className="rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 px-2 py-0.5 font-semibold">
                             منتهية
+                          </span>
+                        )}
+                        {s.visibility === 'teacher_students' && (
+                          <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                            لطلابي فقط
                           </span>
                         )}
                       </div>

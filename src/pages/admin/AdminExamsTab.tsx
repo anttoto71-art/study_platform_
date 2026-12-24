@@ -31,6 +31,7 @@ import {
   getExamTypeLabel,
   getGradeName,
   GRADES,
+  type ContentVisibility,
   type Exam,
   type ExamAttempt,
   type ExamQuestion,
@@ -263,6 +264,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [shuffleQuestions, setShuffleQuestions] = useState(false);
   const [shuffleOptions, setShuffleOptions] = useState(false);
   const [isPublished, setIsPublished] = useState(true);
+  const [visibility, setVisibility] = useState<ContentVisibility>('public');
   const [sourceFileName, setSourceFileName] = useState('');
   const [sourceFileUrl, setSourceFileUrl] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -353,6 +355,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setShuffleQuestions(false);
     setShuffleOptions(false);
     setIsPublished(true);
+    setVisibility('public');
     setSourceFileName('');
     setSourceFileUrl('');
     setPendingDocxFile(null);
@@ -389,6 +392,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setShuffleQuestions(Boolean(ex.shuffleQuestions));
     setShuffleOptions(Boolean(ex.shuffleOptions));
     setIsPublished(ex.isPublished !== false);
+    setVisibility(ex.visibility === 'teacher_students' ? 'teacher_students' : 'public');
     setSourceFileName(ex.sourceFileName || '');
     setSourceFileUrl(ex.sourceFileUrl || '');
     setPendingDocxFile(null);
@@ -427,6 +431,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setShuffleQuestions(Boolean(ex.shuffleQuestions));
     setShuffleOptions(Boolean(ex.shuffleOptions));
     setIsPublished(false);
+    setVisibility(ex.visibility === 'teacher_students' ? 'teacher_students' : 'public');
     setSourceFileName(ex.sourceFileName || '');
     setWarnings(['تم نسخ الامتحان كمسودة جديدة. راجع العنوان والصف الدراسي ثم احفظه أو انشره.']);
     setParsedBy(null);
@@ -948,6 +953,7 @@ export const AdminExamsTab: React.FC<Props> = ({
         questions: cleanQuestions,
         sourceFileName: sourceFileName.slice(0, 180),
         isPublished: needsApproval ? false : isPublished,
+        visibility,
         shuffleQuestions,
         shuffleOptions,
       };
@@ -993,32 +999,50 @@ export const AdminExamsTab: React.FC<Props> = ({
           updatedAt: serverTimestamp(),
         });
 
-        // Automatically notify target grade only if published on creation
+        // Automatically notify target audience only if published on creation
         if (!needsApproval && isPublished) {
           const examNotifTitle = `امتحان جديد: ${String(payload.title).slice(0, 100)}`;
-          const examNotifBody = `تم إضافة ${getExamTypeLabel(examType)} في مادة ${finalSubject} لطلاب ${getGradeName(gradeId)}.`;
+          const ownerTeacherUid = String(effectiveTeacher.uid || adminUid);
+          const isTeacherOnly = visibility === 'teacher_students';
+          const examNotifBody = isTeacherOnly
+            ? `تم إضافة ${getExamTypeLabel(examType)} جديد لطلاب المعلم في مادة ${finalSubject}.`
+            : `تم إضافة ${getExamTypeLabel(examType)} في مادة ${finalSubject} لطلاب ${getGradeName(gradeId)}.`;
           try {
-            await setDoc(doc(collection(db, 'notifications')), {
-              target: `grade_${gradeId}`,
-              gradeId,
-              title: examNotifTitle,
-              body: examNotifBody,
-              type: 'new_exam',
-              link: `/exams/${ref.id}`,
-              createdBy: adminUid,
-              createdAt: serverTimestamp(),
-            });
+            const notifPayload: Record<string, unknown> = isTeacherOnly
+              ? {
+                  target: `teacher_${ownerTeacherUid}`,
+                  targetTeacherUid: ownerTeacherUid,
+                  title: examNotifTitle,
+                  body: examNotifBody,
+                  type: 'new_exam',
+                  link: `/exams/${ref.id}`,
+                  createdBy: adminUid,
+                  createdAt: serverTimestamp(),
+                }
+              : {
+                  target: `grade_${gradeId}`,
+                  gradeId,
+                  title: examNotifTitle,
+                  body: examNotifBody,
+                  type: 'new_exam',
+                  link: `/exams/${ref.id}`,
+                  createdBy: adminUid,
+                  createdAt: serverTimestamp(),
+                };
+            await setDoc(doc(collection(db, 'notifications')), notifPayload);
           } catch (notifErr) {
             console.warn('Exam notification write skipped:', notifErr);
           }
-          triggerPushToStudents({
-            target: 'grade',
-            gradeId,
-            title: examNotifTitle,
-            body: examNotifBody,
-            url: `/exams/${ref.id}`,
-            tag: `exam-${ref.id}`,
-          });
+          if (!isTeacherOnly) {
+            triggerPushToStudents({
+              target: 'grade',
+              gradeId,
+              title: examNotifTitle,
+              body: examNotifBody,
+              url: `/exams/${ref.id}`,
+              tag: `exam-${ref.id}`,
+            });
+          }
         }
 
         await onAudit(
@@ -1904,9 +1928,18 @@ export const AdminExamsTab: React.FC<Props> = ({
                   onChange={(e) => setIsPublished(e.target.checked)}
                   className="w-4 h-4 accent-[#0B57D0]"
                 />
-                نشر الامتحان وإتاحته لطلاب الصف مباشرة
+                نشر الامتحان وإتاحته للطلاب مباشرة
               </label>
             )}
+            <select
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value === 'teacher_students' ? 'teacher_students' : 'public')}
+              aria-label="الظهور للطلاب"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white"
+            >
+              <option value="public">الظهور: عام لكل طلاب الصف</option>
+              <option value="teacher_students">الظهور: طلابي المنضمون فقط</option>
+            </select>
             {pendingDocxFile && (
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
                 <input
@@ -2305,6 +2338,13 @@ export const AdminExamsTab: React.FC<Props> = ({
                           <span className={ex.isPublished ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}>
                             {ex.isPublished ? 'منشور' : 'مسودة'}
                           </span>
+                        )}
+                        {ex.visibility === 'teacher_students' && (
+                          <div className="mt-1">
+                            <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                              لطلابي فقط
+                            </span>
+                          </div>
                         )}
                       </td>
                       <td className="py-3 px-4 text-left whitespace-nowrap">

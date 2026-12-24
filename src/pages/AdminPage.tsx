@@ -96,6 +96,7 @@ import {
   type StudentProfile,
   type SupportRequest,
   type SystemAlert,
+  type TeacherEnrollment,
 } from '../types';
 
 import {
@@ -132,6 +133,9 @@ const AdminTeachersLibrariesTab = lazy(() =>
 );
 const AdminQuestionBankTab = lazy(() =>
   import('./admin/AdminQuestionBankTab').then((m) => ({default: m.AdminQuestionBankTab})),
+);
+const AdminTeacherStudentsTab = lazy(() =>
+  import('./admin/AdminTeacherStudentsTab').then((m) => ({default: m.AdminTeacherStudentsTab})),
 );
 
 const AdminTabFallback: React.FC = () => (
@@ -175,6 +179,7 @@ type AdminTab =
   | 'overview'
   | 'teacher_home'
   | 'students'
+  | 'my_students'
   | 'teachers_libraries'
   | 'results'
   | 'exams'
@@ -195,6 +200,7 @@ const VALID_TABS: AdminTab[] = [
   'overview',
   'teacher_home',
   'students',
+  'my_students',
   'teachers_libraries',
   'results',
   'exams',
@@ -213,7 +219,7 @@ const VALID_TABS: AdminTab[] = [
 ];
 
 const ADMIN_NAV_GROUPS: Array<{title: string; ids: AdminTab[]}> = [
-  {title: 'المتابعة اليومية', ids: ['overview', 'students', 'teachers_libraries', 'support']},
+  {title: 'المتابعة اليومية', ids: ['overview', 'students', 'my_students', 'teachers_libraries', 'support']},
   {title: 'التعليم والمحتوى', ids: ['subjects', 'content', 'exams', 'question_bank', 'results', 'monitor', 'live']},
   {title: 'المطبعة والمنتجات', ids: ['print']},
   {title: 'النظام والإدارة', ids: ['notifications', 'ai', 'alerts', 'admins', 'settings']},
@@ -246,7 +252,7 @@ export const AdminPage: React.FC = () => {
   const allowedTabIds = useMemo<AdminTab[]>(() => {
     if (isAdmin) return VALID_TABS.filter((id) => id !== 'teacher_home');
     if (isTeacher) {
-      const list: AdminTab[] = ['teacher_home', 'exams', 'question_bank', 'content', 'results'];
+      const list: AdminTab[] = ['teacher_home', 'my_students', 'exams', 'question_bank', 'content', 'results'];
       if (adminMember?.canLive !== false) list.push('live');
       list.push('support');
       return list;
@@ -298,6 +304,7 @@ export const AdminPage: React.FC = () => {
   const [libraryProductsAdmin, setLibraryProductsAdmin] = useState<LibraryProduct[]>([]);
   const [printOrdersAdmin, setPrintOrdersAdmin] = useState<PrintOrder[]>([]);
   const [libraryThreadsAdmin, setLibraryThreadsAdmin] = useState<LibraryChatThread[]>([]);
+  const [teacherEnrollments, setTeacherEnrollments] = useState<TeacherEnrollment[]>([]);
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceDoc>>({});
   const [pwaDevices, setPwaDevices] = useState<PwaDeviceDoc[]>([]);
   const [pwaFilter, setPwaFilter] = useState<'all' | PwaInstallStatus>('all');
@@ -443,6 +450,7 @@ export const AdminPage: React.FC = () => {
       setAuditLogs([]);
       setSupportRequests([]);
       setAdminMembers([]);
+      setTeacherEnrollments([]);
       setPresenceMap({});
       setLoading(false);
       return;
@@ -600,6 +608,15 @@ export const AdminPage: React.FC = () => {
           },
           (err) => console.error('Admin live printOrders error:', err),
         ),
+        onSnapshot(
+          query(collection(db, 'teacherEnrollments'), limit(500)),
+          (snap) => {
+            setTeacherEnrollments(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<TeacherEnrollment, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live teacherEnrollments error:', err),
+        ),
       );
     } else if (isTeacher) {
       const tsMs = (v: unknown): number => {
@@ -701,6 +718,15 @@ export const AdminPage: React.FC = () => {
             );
           },
           (err) => console.error('Teacher live pendingLibraryUploads error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'teacherEnrollments'), where('teacherUid', '==', userUid), limit(500)),
+          (snap) => {
+            setTeacherEnrollments(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<TeacherEnrollment, 'id'>)})),
+            );
+          },
+          (err) => console.error('Teacher live teacherEnrollments error:', err),
         ),
       );
     }
@@ -1667,6 +1693,12 @@ export const AdminPage: React.FC = () => {
     {id: 'overview', label: 'ملخص المنصة', icon: <LayoutDashboard className="w-4 h-4" />},
     {id: 'teacher_home', label: 'ملخصي', icon: <LayoutDashboard className="w-4 h-4" />},
     {id: 'students', label: 'الطلاب', icon: <Users className="w-4 h-4" />, badge: students.length},
+    {
+      id: 'my_students',
+      label: isTeacher ? 'طلابي' : 'طلاب المعلمين',
+      icon: <Users className="w-4 h-4" />,
+      badge: teacherEnrollments.filter((e) => e.status === 'pending').length || undefined,
+    },
     {
       id: 'teachers_libraries',
       label: 'المعلمون والمكتبات',
@@ -3965,6 +3997,23 @@ export const AdminPage: React.FC = () => {
               showToast={showToast}
             />
           </div>
+        )}
+
+        {tab === 'my_students' && (isAdmin || isTeacher) && (
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminTeacherStudentsTab
+              enrollments={teacherEnrollments}
+              attempts={attempts}
+              teachers={adminMembers.filter((m) => m.role === 'teacher')}
+              isFullAdmin={isFullAdmin}
+              isTeacher={isTeacher}
+              adminUid={user.uid}
+              adminDisplayName={adminDisplayName || adminMember?.displayName || 'المعلم'}
+              canBroadcast={adminMember?.canBroadcast !== false}
+              onAudit={recordAudit}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'teachers_libraries' && isAdmin && (
