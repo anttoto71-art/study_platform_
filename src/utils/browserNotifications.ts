@@ -1,5 +1,6 @@
 import {deleteDoc, doc, serverTimestamp, setDoc} from 'firebase/firestore';
 import {authedFetch, db, makeSafeId} from '../lib/firebase';
+import {isNotificationTypeEnabled, isQuietHoursNow} from './studyEnhancements';
 import type {TimestampLike, UserRoleTag} from '../types';
 
 export type AppNotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported';
@@ -63,7 +64,7 @@ export async function requestNotificationPermission(): Promise<AppNotificationPe
 }
 
 export function playAlertChime(): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isQuietHoursNow()) return;
   try {
     const AudioCtx =
       window.AudioContext ||
@@ -94,8 +95,12 @@ export async function showAppNotification(params: {
   body: string;
   tag?: string;
   url?: string;
+  type?: string;
 }): Promise<boolean> {
   if (!isNotificationSupported() || Notification.permission !== 'granted') {
+    return false;
+  }
+  if (isQuietHoursNow() || !isNotificationTypeEnabled(params.type)) {
     return false;
   }
 

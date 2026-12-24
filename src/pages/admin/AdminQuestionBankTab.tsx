@@ -24,6 +24,8 @@ import {
 } from '../../types';
 import {normalizeArabicSearch} from '../../utils/arabic';
 import {downloadCsvFile} from '../../utils/exportCsv';
+import {findDuplicateQuestions} from '../../utils/studyEnhancements';
+import {QuestionBankExamGenerator} from '../../components/QuestionBankExamGenerator';
 
 interface Props {
   exams: Exam[];
@@ -93,6 +95,17 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
   }));
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [showGenerator, setShowGenerator] = useState(false);
+  const [showDuplicatesOnly, setShowDuplicatesOnly] = useState(false);
+
+  const duplicateGroups = useMemo(() => findDuplicateQuestions(items), [items]);
+  const duplicateIdSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const g of duplicateGroups) {
+      for (const it of g.items) s.add(it.id);
+    }
+    return s;
+  }, [duplicateGroups]);
 
   useEffect(() => {
     const q = query(
@@ -136,13 +149,14 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
       if (subjectFilter !== 'all' && it.subject !== subjectFilter) return false;
       if (typeFilter !== 'all' && it.type !== typeFilter) return false;
       if (diffFilter !== 'all' && (it.difficulty || 'medium') !== diffFilter) return false;
+      if (showDuplicatesOnly && !duplicateIdSet.has(it.id)) return false;
       if (q) {
         const hay = normalizeArabicSearch(`${it.prompt} ${it.section || ''} ${it.subject} ${it.correctAnswer}`);
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [items, searchText, gradeFilter, subjectFilter, typeFilter, diffFilter]);
+  }, [items, searchText, gradeFilter, subjectFilter, typeFilter, diffFilter, showDuplicatesOnly, duplicateIdSet]);
 
   const openCreate = () => {
     setEditingId(null);
@@ -333,6 +347,15 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
             <Download className="w-3.5 h-3.5" />
             تصدير CSV
           </button>
+          {(isFullAdmin || isTeacher) && (
+            <button
+              type="button"
+              onClick={() => setShowGenerator((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 px-3 py-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
+            >
+              {showGenerator ? 'إخفاء المولّد' : 'توليد امتحان تلقائي'}
+            </button>
+          )}
           <button
             type="button"
             onClick={openCreate}
@@ -343,6 +366,34 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
           </button>
         </div>
       </div>
+
+      {duplicateGroups.length > 0 && (
+        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold">
+            تنبيه: تم اكتشاف {duplicateGroups.length} مجموعة أسئلة متشابهة أو مكررة في بنك الأسئلة. راجعها واحذف النسخ الزائدة.
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowDuplicatesOnly((v) => !v)}
+            className="rounded-lg border border-amber-400 dark:border-amber-700 bg-white dark:bg-slate-900 px-3 py-1 font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer shrink-0"
+          >
+            {showDuplicatesOnly ? 'إظهار كل الأسئلة' : `عرض المكررات فقط (${duplicateIdSet.size})`}
+          </button>
+        </div>
+      )}
+
+      {showGenerator && (isFullAdmin || isTeacher) && (
+        <QuestionBankExamGenerator
+          bankItems={items}
+          subjects={subjects}
+          allowedGrades={allowedGrades}
+          actorUid={actorUid}
+          actorName={actorName}
+          isTeacher={isTeacher}
+          onAudit={onAudit}
+          showToast={showToast}
+        />
+      )}
 
       {/* Filters */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">

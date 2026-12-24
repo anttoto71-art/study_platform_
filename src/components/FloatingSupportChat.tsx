@@ -414,6 +414,7 @@ export const FloatingSupportChat: React.FC = () => {
           body: (studentChat.lastMessageText || 'اضغط لفتح المحادثة').slice(0, 140),
           tag: 'student-admin-reply',
           url: '/',
+          type: 'reply_mention',
         });
       }
     }
@@ -473,6 +474,7 @@ export const FloatingSupportChat: React.FC = () => {
                   body,
                   tag: `admin-chat-${c.studentUid}`,
                   url: '/admin',
+                  type: 'reply_mention',
                 });
               }
             }

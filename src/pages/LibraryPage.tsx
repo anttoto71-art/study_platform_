@@ -17,6 +17,13 @@ import {naturalCompareAr, normalizeArabicSearch} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {getBookmarks, setRecentFile, toggleBookmark} from '../utils/storage';
 import {
+  createBookmarkCollection,
+  deleteBookmarkCollection,
+  getBookmarkCollections,
+  toggleItemInCollection,
+  type BookmarkCollection,
+} from '../utils/studyEnhancements';
+import {
   cacheFileOffline,
   canAttemptOfflineCache,
   getCachedFileIdsSet,
@@ -87,6 +94,9 @@ export const LibraryPage: React.FC = () => {
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [teacherFilter, setTeacherFilter] = useState<string>('all');
   const [myTeachersOnly, setMyTeachersOnly] = useState(false);
+  const [collections, setCollections] = useState<BookmarkCollection[]>(() => getBookmarkCollections());
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+  const [newCollectionName, setNewCollectionName] = useState('');
 
   const availableTeachers = useMemo(() => {
     const map = new Map<string, string>();
@@ -186,6 +196,10 @@ export const LibraryPage: React.FC = () => {
         if (studentGradeId === null && gradeFilter !== 'all' && it.gradeId !== gradeFilter) return false;
         if (teacherFilter !== 'all' && (it.teacherName || '').trim() !== teacherFilter) return false;
         if (showBookmarksOnly && !bookmarkSet.has(it.id)) return false;
+        if (activeCollectionId) {
+          const col = collections.find((c) => c.id === activeCollectionId);
+          if (!col || !col.itemIds.includes(it.id)) return false;
+        }
         if (showOfflineOnly && !offlineIds.has(it.id)) return false;
         if (q) {
           const hay = normalizeArabicSearch(`${it.title} ${it.folder} ${it.subject} ${it.teacherName || ''} ${it.description || ''}`);
@@ -199,7 +213,7 @@ export const LibraryPage: React.FC = () => {
         if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
         return naturalCompareAr(a.title, b.title);
       });
-  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, teacherFilter, myTeachersOnly, approvedTeacherUids, isStaff, searchText, showBookmarksOnly, showOfflineOnly, offlineIds, bookmarkSet]);
+  }, [items, activeCategory, activeSubject, studentGradeId, gradeFilter, teacherFilter, myTeachersOnly, approvedTeacherUids, isStaff, searchText, showBookmarksOnly, activeCollectionId, collections, showOfflineOnly, offlineIds, bookmarkSet]);
 
   // Group filtered items by folder
   const grouped = useMemo(() => {
@@ -435,6 +449,74 @@ export const LibraryPage: React.FC = () => {
         })()}
       </div>
 
+      {/* Custom Bookmark Collections Bar */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-semibold text-slate-600 dark:text-slate-400">قوائمي الدراسية:</span>
+        <button
+          type="button"
+          onClick={() => setActiveCollectionId(null)}
+          className={`rounded-lg border px-2.5 py-1 font-semibold cursor-pointer ${
+            activeCollectionId === null
+              ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'
+              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          الكل
+        </button>
+        {collections.map((col) => (
+          <div key={col.id} className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setActiveCollectionId(activeCollectionId === col.id ? null : col.id)}
+              className={`px-2.5 py-1 font-semibold cursor-pointer ${
+                activeCollectionId === col.id
+                  ? 'bg-[#0B57D0] text-white'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {col.name} ({col.itemIds.length})
+            </button>
+            <button
+              type="button"
+              title="حذف القائمة"
+              onClick={() => {
+                const next = deleteBookmarkCollection(col.id);
+                setCollections(next);
+                if (activeCollectionId === col.id) setActiveCollectionId(null);
+              }}
+              className="px-1.5 py-1 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        ))}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newCollectionName.trim()) return;
+            const next = createBookmarkCollection(newCollectionName);
+            setCollections(next);
+            setNewCollectionName('');
+            showToast('تم إنشاء القائمة الدراسية', 'success');
+          }}
+          className="inline-flex items-center gap-1"
+        >
+          <input
+            type="text"
+            value={newCollectionName}
+            onChange={(e) => setNewCollectionName(e.target.value)}
+            placeholder="قائمة جديدة (مثلاً: ليلة الامتحان)"
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] w-44"
+          />
+          <button
+            type="submit"
+            className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            + إنشاء
+          </button>
+        </form>
+      </div>
+
       {/* Listing */}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -570,6 +652,36 @@ export const LibraryPage: React.FC = () => {
                             {isSaved ? <BookmarkCheck className="w-4 h-4 text-[#0B57D0]" /> : <Bookmark className="w-4 h-4" />}
                             {isSaved ? 'محفوظ' : 'حفظ'}
                           </button>
+                          {collections.length > 0 && (
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const cid = e.target.value;
+                                if (!cid) return;
+                                const next = toggleItemInCollection(cid, item.id);
+                                setCollections(next);
+                                const targetCol = next.find((c) => c.id === cid);
+                                if (targetCol) {
+                                  const added = targetCol.itemIds.includes(item.id);
+                                  showToast(
+                                    added
+                                      ? `أُضيف إلى قائمة «${targetCol.name}»`
+                                      : `أُزيل من قائمة «${targetCol.name}»`,
+                                    'info',
+                                  );
+                                }
+                              }}
+                              aria-label="إضافة لقائمة"
+                              className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1 text-[10px] font-semibold text-slate-600 dark:text-slate-300 max-w-[90px]"
+                            >
+                              <option value="">+ قائمة</option>
+                              {collections.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.itemIds.includes(item.id) ? '✓ ' : ''}{c.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </div>
                       </div>
                     </div>

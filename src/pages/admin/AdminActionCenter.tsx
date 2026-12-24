@@ -1,4 +1,4 @@
-import React, {useMemo} from 'react';
+import React, {useMemo, useState} from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -51,6 +51,7 @@ export const AdminActionCenter: React.FC<Props> = ({
   liveSessions = [],
   onNavigateTab,
 }) => {
+  const [toneFilter, setToneFilter] = useState<'all' | 'red' | 'amber'>('all');
   const items = useMemo<ActionItem[]>(() => {
     const pendingStaff = staffRequests.filter((r) => r.status === 'pending').length;
     const pendingEssays = attempts.filter((a) => a.hasPendingEssay || a.gradingStatus === 'pending').length;
@@ -128,6 +129,10 @@ export const AdminActionCenter: React.FC<Props> = ({
     return list.filter((it) => it.count > 0);
   }, [staffRequests, exams, attempts, questionReports, alerts, supportRequests, liveSessions]);
 
+  const visibleItems = useMemo(
+    () => (toneFilter === 'all' ? items : items.filter((it) => it.tone === toneFilter)),
+    [items, toneFilter],
+  );
   const totalPending = items.reduce((sum, it) => sum + it.count, 0);
 
   return (
@@ -139,15 +144,41 @@ export const AdminActionCenter: React.FC<Props> = ({
             كل ما يحتاج إلى مراجعة أو اعتماد الآن في مكان واحد.
           </p>
         </div>
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold tabular-nums ${
-            totalPending > 0
-              ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
-              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
-          }`}
-        >
-          {totalPending > 0 ? `${totalPending} إجراء منتظر` : 'لا توجد مهام معلّقة'}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {items.length > 0 && (
+            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
+              {(
+                [
+                  {id: 'all', label: 'الكل'},
+                  {id: 'red', label: 'عاجل'},
+                  {id: 'amber', label: 'متابعة'},
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setToneFilter(f.id)}
+                  className={`rounded-md px-2 py-1 cursor-pointer ${
+                    toneFilter === f.id
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold tabular-nums ${
+              totalPending > 0
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+            }`}
+          >
+            {totalPending > 0 ? `${totalPending} إجراء منتظر` : 'لا توجد مهام معلّقة'}
+          </span>
+        </div>
       </div>
 
       {items.length === 0 ? (
@@ -155,9 +186,11 @@ export const AdminActionCenter: React.FC<Props> = ({
           <CheckCircle2 className="w-5 h-5 shrink-0" />
           <span>كل الطلبات والبلاغات والمحاولات تمت مراجعتها بالكامل. عمل ممتاز!</span>
         </div>
+      ) : visibleItems.length === 0 ? (
+        <p className="text-xs text-slate-500 py-4 text-center">لا توجد إجراءات مطابقة لهذه الأولوية حاليًا.</p>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {items.map((item) => {
+          {visibleItems.map((item) => {
             const Icon = item.icon;
             const toneClass =
               item.tone === 'red'

@@ -6,6 +6,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Flag,
   Loader2,
   Lock,
   NotebookPen,
@@ -13,6 +14,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import {collection, doc, serverTimestamp, setDoc} from 'firebase/firestore';
+import {db} from '../lib/firebase';
 import {getCategoryLabel, getGradeName, type LibraryItem} from '../types';
 import {useApp} from '../contexts/AppContext';
 import {detectViewerType, getGoogleDriveEmbedUrl} from '../utils/fileStorage';
@@ -39,6 +42,8 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
   const [showNotes, setShowNotes] = useState(false);
   const [noteText, setNoteText] = useState(() => getLibraryFileNote(item.id));
   const [lastPage, setLastPage] = useState(() => getLibraryLastPage(item.id));
+  const [reportingBroken, setReportingBroken] = useState(false);
+  const [reportedBroken, setReportedBroken] = useState(false);
   const viewerType = detectViewerType(item.fileUrl);
   const gdriveEmbedUrl = viewerType === 'gdrive' ? getGoogleDriveEmbedUrl(item.fileUrl) : null;
   const effectiveUrl = cachedBlobUrl || item.fileUrl;
@@ -118,6 +123,44 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
             {isBookmarked ? <BookmarkCheck className="w-4 h-4 text-blue-400" /> : <Bookmark className="w-4 h-4" />}
             <span className="hidden sm:inline">{isBookmarked ? 'محفوظ' : 'حفظ'}</span>
           </button>
+          {user && !isAdmin && (
+            <button
+              type="button"
+              disabled={reportingBroken || reportedBroken}
+              onClick={async () => {
+                if (!user.emailVerified) {
+                  showToast('يجب توثيق بريدك الإلكتروني أولًا لإرسال بلاغ.', 'error');
+                  return;
+                }
+                setReportingBroken(true);
+                try {
+                  const ref = doc(collection(db, 'supportRequests'));
+                  const rawName = (profile?.displayName || user.displayName || 'طالب').trim();
+                  const safeName = (rawName.length >= 2 ? rawName : 'طالب').slice(0, 100);
+                  await setDoc(ref, {
+                    uid: user.uid,
+                    studentName: safeName,
+                    gradeId: profile?.gradeId ?? item.gradeId,
+                    note: `بلاغ عن رابط ملف لا يعمل: ${item.title} (${item.id})`.slice(0, 400),
+                    status: 'pending',
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                  setReportedBroken(true);
+                  showToast('تم إرسال البلاغ للإدارة لفحص الرابط، شكرًا لك!', 'success');
+                } catch {
+                  showToast('تعذر إرسال البلاغ حاليًا.', 'error');
+                } finally {
+                  setReportingBroken(false);
+                }
+              }}
+              title="إبلاغ عن رابط لا يعمل"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            >
+              <Flag className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">{reportedBroken ? 'تم البلاغ' : 'رابط معطل'}</span>
+            </button>
+          )}
           {(!isProtected || viewerType === 'office') && (
             <a
               href={item.fileUrl}

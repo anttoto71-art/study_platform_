@@ -18,15 +18,27 @@ import {
   Upload,
   Video,
 } from 'lucide-react';
-import {collection, doc, getDoc, serverTimestamp, setDoc, updateDoc} from 'firebase/firestore';
+import {collection, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import {getCategoryLabel, getGradeName, getGradeShort, GRADES, isSupportedGrade, type LibraryCategory} from '../types';
+import {
+  getCategoryLabel,
+  getGradeName,
+  getGradeShort,
+  GRADES,
+  isSupportedGrade,
+  type ExamAttempt,
+  type LibraryCategory,
+  type MistakeLog,
+} from '../types';
 import {isValidEgyptianPhone, normalizeDigits} from '../utils/arabic';
 import {getBookmarks} from '../utils/storage';
+import {computeStudentBadges} from '../utils/studyEnhancements';
+import {computeStudyStreak, tsToMs} from '../utils/insights';
 import {useSEO} from '../utils/seo';
 import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
+import {StudentBadgesPanel} from '../components/StudentBadgesPanel';
 import {triggerPushToAdmin} from '../utils/browserNotifications';
 
 export const ProfilePage: React.FC = () => {
@@ -59,6 +71,8 @@ export const ProfilePage: React.FC = () => {
   const [sendingSupport, setSendingSupport] = useState(false);
   const [adminNameDraft, setAdminNameDraft] = useState('');
   const [savingAdminName, setSavingAdminName] = useState(false);
+  const [studentAttempts, setStudentAttempts] = useState<ExamAttempt[]>([]);
+  const [studentMistakes, setStudentMistakes] = useState<MistakeLog[]>([]);
   const allBookmarks = getBookmarks();
   const bookmarks =
     !isAdmin && profile && isSupportedGrade(profile.gradeId)
@@ -86,6 +100,31 @@ export const ProfilePage: React.FC = () => {
       setAdminNameDraft(adminDisplayName || user?.displayName || '');
     }
   }, [isAdmin, adminDisplayName, user?.displayName]);
+
+  const studentUid = !isAdmin && !isTeacher && !isLibrarian ? (user?.uid ?? null) : null;
+  useEffect(() => {
+    if (!authReady || !studentUid) {
+      setStudentAttempts([]);
+      setStudentMistakes([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      getDocs(query(collection(db, 'attempts'), where('uid', '==', studentUid), limit(100))),
+      getDocs(query(collection(db, 'mistakeLogs'), where('uid', '==', studentUid), limit(100))),
+    ])
+      .then(([attSnap, misSnap]) => {
+        if (cancelled) return;
+        setStudentAttempts(attSnap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
+        setStudentMistakes(misSnap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<MistakeLog, 'id'>)})));
+      })
+      .catch(() => {
+        // non-blocking stats load
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, studentUid]);
 
   if (!authReady) {
     return (
@@ -682,6 +721,72 @@ export const ProfilePage: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* Student Milestone Badges & Parent Read-Only Report */}
+      {(() => {
+        const attemptsCount = studentAttempts.length;
+        const avgScore =
+          attemptsCount > 0
+            ? studentAttempts.reduce((s, a) => s + (Number(a.percentage) || 0), 0) / attemptsCount
+            : 0;
+        const bestScore =
+          attemptsCount > 0 ? Math.max(...studentAttempts.map((a) => Number(a.percentage) || 0)) : 0;
+        const masteredMistakesCount = studentMistakes.filter((m) => m.mastered).length;
+        const pendingMistakesCount = studentMistakes.filter((m) => !m.mastered).length;
+        const streakInfo = computeStudyStreak(
+          studentAttempts.map((a) => tsToMs(a.submittedAt)),
+        );
+        const badges = computeStudentBadges({
+          attemptsCount,
+          avgScore,
+          bestScore,
+          masteredMistakesCount,
+          bookmarksCount: bookmarks.length,
+          streakDays: streakInfo.current,
+        });
+
+        const copyParentSummary = async () => {
+          const name = profile?.displayName || user.displayName || 'الطالب';
+          const gradeLabel = getGradeName(profile?.gradeId ?? gradeId);
+          const report = [
+            `📊 تقرير متابعة ولي الأمر — منصة المذاكرة`,
+            `الطالب: ${name} (${gradeLabel})`,
+            `عدد الامتحانات المكتملة: ${attemptsCount}`,
+            `المتوسط العام: ${attemptsCount > 0 ? `${Math.round(avgScore)}%` : 'لا توجد محاولات بعد'}`,
+            `أعلى درجة: ${attemptsCount > 0 ? `${Math.round(bestScore)}%` : '—'}`,
+            `سلسلة المذاكرة الحالية: ${streakInfo.current} يوم`,
+            `أخطاء تم إتقانها بالتدريب: ${masteredMistakesCount}`,
+            `أخطاء بانتظار المراجعة: ${pendingMistakesCount}`,
+          ].join('\n');
+          try {
+            await navigator.clipboard.writeText(report);
+            showToast('تم نسخ تقرير ولي الأمر لمشاركته عبر واتساب أو أي تطبيق.', 'success');
+          } catch {
+            showToast('تعذر نسخ التقرير تلقائيًا.', 'error');
+          }
+        };
+
+        return (
+          <>
+            <StudentBadgesPanel badges={badges} />
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1 max-w-xl">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">تقرير متابعة ولي الأمر (للقراءة فقط)</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  انسخ ملخصًا فوريًا بدرجاتك، متوسطك العام، سلسلة مذاكرتك، والأخطاء التي تحتاج لمراجعة لمشاركته مع ولي الأمر بأمان دون مشاركة كلمة مرور أو بيانات حساب.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyParentSummary()}
+                className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer shrink-0"
+              >
+                نسخ تقرير ولي الأمر
+              </button>
+            </section>
+          </>
+        );
+      })()}
 
       <PushNotificationsPanel />
 

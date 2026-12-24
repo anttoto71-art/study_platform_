@@ -7,6 +7,7 @@ import {useApp} from '../contexts/AppContext';
 import type {MistakeLog} from '../types';
 import {normalizeArabicSearch} from '../utils/arabic';
 import {incrementPracticeCompleted} from '../utils/storage';
+import {getSrStageLabel, isSrDueToday, recordSrReview} from '../utils/studyEnhancements';
 import {useSEO} from '../utils/seo';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
 
@@ -18,6 +19,8 @@ export const PracticePage: React.FC = () => {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [correctMap, setCorrectMap] = useState<Record<string, boolean>>({});
+  const [srFilter, setSrFilter] = useState<'all' | 'due' | 'repeated'>('all');
+  const [srTick, setSrTick] = useState(0);
 
   useSEO({
     title: 'تدريب على الأخطاء',
@@ -68,9 +71,22 @@ export const PracticePage: React.FC = () => {
     return unsub;
   }, [authReady, userUid, reloadKey]);
 
+  const dueTodayCount = useMemo(
+    () => mistakes.filter((m) => matchesSubjectName(m.subject, subjectFilter) && isSrDueToday(m.id)).length,
+    [mistakes, subjectFilter, srTick],
+  );
+
   const visibleMistakes = useMemo(
-    () => mistakes.filter((m) => matchesSubjectName(m.subject, subjectFilter)).slice(0, 10),
-    [mistakes, subjectFilter],
+    () =>
+      mistakes
+        .filter((m) => matchesSubjectName(m.subject, subjectFilter))
+        .filter((m) => {
+          if (srFilter === 'due') return isSrDueToday(m.id);
+          if (srFilter === 'repeated') return m.wrongCount >= 2;
+          return true;
+        })
+        .slice(0, 10),
+    [mistakes, subjectFilter, srFilter, srTick],
   );
 
   const checkAnswer = async (m: MistakeLog) => {
@@ -93,6 +109,8 @@ export const PracticePage: React.FC = () => {
     setCorrectMap((p) => ({...p, [m.id]: ok}));
 
     try {
+      recordSrReview(m.id, ok);
+      setSrTick((t) => t + 1);
       if (ok) {
         await updateDoc(doc(db, 'mistakeLogs', m.id), {
           mastered: true,
@@ -178,6 +196,42 @@ export const PracticePage: React.FC = () => {
         label="تصفية التدريب حسب المادة:"
       />
 
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => setSrFilter('all')}
+          className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+            srFilter === 'all'
+              ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'
+              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          كل الأخطاء ({mistakes.filter((m) => matchesSubjectName(m.subject, subjectFilter)).length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSrFilter('due')}
+          className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+            srFilter === 'due'
+              ? 'border-amber-500 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          مستحق اليوم بالتكرار المتباعد ({dueTodayCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSrFilter('repeated')}
+          className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+            srFilter === 'repeated'
+              ? 'border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          الأكثر تكرارًا (2+)
+        </button>
+      </div>
+
       {loading ? (
         <div className="h-48 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
       ) : visibleMistakes.length === 0 ? (
@@ -224,8 +278,24 @@ export const PracticePage: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-4">
                   <div className="space-y-1">
-                    <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                      سؤال {idx + 1} · {m.subject} · تكرر الخطأ {m.wrongCount} مرة
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span>سؤال {idx + 1} · {m.subject} · تكرر الخطأ {m.wrongCount} مرة</span>
+                      {(() => {
+                        const sr = getSrStageLabel(m.id);
+                        return (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              sr.tone === 'due'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                                : sr.tone === 'scheduled'
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                                  : 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'
+                            }`}
+                          >
+                            {sr.label}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <h2 className="text-base font-bold text-slate-900 dark:text-white leading-relaxed">{m.prompt}</h2>
                   </div>

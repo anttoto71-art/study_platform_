@@ -21,6 +21,12 @@ import {useSEO} from '../utils/seo';
 import {subscribeToUserNotifications} from '../utils/notificationQueries';
 import {NotificationEngagement} from '../components/NotificationEngagement';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
+import {NotificationPrefsPanel} from '../components/NotificationPrefsPanel';
+import {
+  getNotificationPrefs,
+  saveNotificationPrefs,
+  type NotificationPrefs,
+} from '../utils/studyEnhancements';
 import {useStudentEnrollments} from '../hooks/useStudentEnrollments';
 
 export const NotificationsPage: React.FC = () => {
@@ -55,6 +61,9 @@ export const NotificationsPage: React.FC = () => {
   const targetNotifId = searchParams.get('notif');
   const targetCommentId = searchParams.get('comment');
   const [highlightedNotifId, setHighlightedNotifId] = useState<string | null>(null);
+  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [showPrefs, setShowPrefs] = useState(false);
+  const [prefs, setPrefs] = useState<NotificationPrefs>(() => getNotificationPrefs());
   const scrolledNotifRef = useRef<string | null>(null);
 
   useSEO({
@@ -229,8 +238,11 @@ export const NotificationsPage: React.FC = () => {
   }, [authReady, profileReady, userUid, isAdmin, studentGradeId]);
 
   const visibleItems = useMemo(
-    () => (isAdmin ? items : items.filter((n) => !hiddenIds.has(n.id))),
-    [items, hiddenIds, isAdmin],
+    () =>
+      (isAdmin ? items : items.filter((n) => !hiddenIds.has(n.id))).filter((n) =>
+        typeFilter === 'all' ? true : n.type === typeFilter,
+      ),
+    [items, hiddenIds, isAdmin, typeFilter],
   );
 
   const markRead = useCallback(async (notifId: string) => {
@@ -405,6 +417,52 @@ export const NotificationsPage: React.FC = () => {
       </div>
 
       <PushNotificationsPanel compact />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            {id: 'all', label: 'الكل'},
+            {id: 'new_exam', label: 'امتحانات'},
+            {id: 'live_session', label: 'حصص مباشرة'},
+            {id: 'manual_grade', label: 'تصحيح يدوي'},
+            {id: 'ai_graded', label: 'تصحيح ذكي'},
+            {id: 'reply_mention', label: 'ردود'},
+            {id: 'print_order', label: 'طباعة'},
+            {id: 'announcement', label: 'عام'},
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setTypeFilter(tab.id)}
+              className={`rounded-lg border px-2.5 py-1 font-semibold cursor-pointer ${
+                typeFilter === tab.id
+                  ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowPrefs((v) => !v)}
+          className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          {showPrefs ? 'إخفاء التفضيلات' : 'تفضيلات وساعات الهدوء'}
+        </button>
+      </div>
+
+      {showPrefs && (
+        <NotificationPrefsPanel
+          prefs={prefs}
+          onChange={(next) => {
+            setPrefs(next);
+            saveNotificationPrefs(next);
+            showToast('تم حفظ تفضيلات الإشعارات', 'success');
+          }}
+        />
+      )}
 
       {loading ? (
         <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />

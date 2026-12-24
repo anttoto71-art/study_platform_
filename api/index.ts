@@ -123,8 +123,173 @@ const DEFAULT_AI_MODEL = 'openai/gpt-oss-120b';
 
 interface AiConfig {
   apiKey: string;
+  apiKeys: string[];
   baseUrl: string;
   model: string;
+}
+
+const aiKeyCooldowns = new Map<string, number>();
+let aiKeyRoundRobinCursor = 0;
+
+function parseAiKeyList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\s,;]+/)
+    .map((part) => part.trim().replace(/^['"]+|['"]+$/g, '').trim())
+    .filter(Boolean);
+}
+
+function getAiApiKeys(): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const pushUnique = (key: string) => {
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    ordered.push(key);
+  };
+
+  // 1) Comma/newline/space-separated pool: AI_API_KEYS
+  for (const key of parseAiKeyList(process.env.AI_API_KEYS)) {
+    pushUnique(key);
+  }
+
+  // 2) Backward-compatible single key (also tolerates comma/newline-separated lists)
+  for (const key of parseAiKeyList(process.env.AI_API_KEY)) {
+    pushUnique(key);
+  }
+
+  // 3) Unlimited numbered keys: AI_API_KEY_1, AI_API_KEY_2, ... AI_API_KEY_N
+  const numbered = Object.keys(process.env)
+    .map((name) => {
+      const match = /^AI_API_KEY_(\d+)$/.exec(name);
+      return match ? {name, idx: Number(match[1])} : null;
+    })
+    .filter((item): item is {name: string; idx: number} => item !== null)
+    .sort((a, b) => a.idx - b.idx);
+
+  for (const {name} of numbered) {
+    for (const key of parseAiKeyList(process.env[name])) {
+      pushUnique(key);
+    }
+  }
+
+  return ordered;
+}
+
+function getAiKeyFingerprint(apiKey: string): string {
+  return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+}
+
+function getKeyCooldownUntil(apiKey: string, now = Date.now()): number {
+  const fp = getAiKeyFingerprint(apiKey);
+  const until = aiKeyCooldowns.get(fp);
+  if (!until) return 0;
+  if (until <= now) {
+    aiKeyCooldowns.delete(fp);
+    return 0;
+  }
+  return until;
+}
+
+function markAiKeyCooldown(apiKey: string, durationMs: number): void {
+  const safeMs = Math.max(5_000, Math.min(durationMs, 24 * 60 * 60 * 1000));
+  aiKeyCooldowns.set(getAiKeyFingerprint(apiKey), Date.now() + safeMs);
+}
+
+function clearAiKeyCooldown(apiKey: string): void {
+  aiKeyCooldowns.delete(getAiKeyFingerprint(apiKey));
+}
+
+function getAiPoolStatus(): {total: number; available: number; coolingDown: number} {
+  const keys = getAiApiKeys();
+  const now = Date.now();
+  let coolingDown = 0;
+  for (const key of keys) {
+    if (getKeyCooldownUntil(key, now) > now) coolingDown += 1;
+  }
+  return {
+    total: keys.length,
+    available: Math.max(0, keys.length - coolingDown),
+    coolingDown,
+  };
+}
+
+function getOrderedAiKeys(apiKeys: string[]): string[] {
+  if (apiKeys.length <= 1) return apiKeys;
+  const now = Date.now();
+  const start = aiKeyRoundRobinCursor % apiKeys.length;
+  aiKeyRoundRobinCursor = (aiKeyRoundRobinCursor + 1) % apiKeys.length;
+
+  const rotated: string[] = [];
+  for (let i = 0; i < apiKeys.length; i++) {
+    rotated.push(apiKeys[(start + i) % apiKeys.length]);
+  }
+
+  const ready: string[] = [];
+  const cooling: Array<{key: string; until: number}> = [];
+  for (const key of rotated) {
+    const until = getKeyCooldownUntil(key, now);
+    if (until > now) {
+      cooling.push({key, until});
+    } else {
+      ready.push(key);
+    }
+  }
+  cooling.sort((a, b) => a.until - b.until);
+  return [...ready, ...cooling.map((item) => item.key)];
+}
+
+function parseRetryAfterMs(headerVal: string | null): number | null {
+  if (!headerVal) return null;
+  const trimmed = headerVal.trim();
+  const secs = Number(trimmed);
+  if (Number.isFinite(secs) && secs >= 0) {
+    return Math.max(5_000, Math.min(secs * 1000, 6 * 60 * 60 * 1000));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const diff = dateMs - Date.now();
+    if (diff > 0) return Math.max(5_000, Math.min(diff, 6 * 60 * 60 * 1000));
+  }
+  return null;
+}
+
+class AiProviderHttpError extends Error {
+  status: number;
+  detail: string;
+  retryAfterMs: number | null;
+
+  constructor(status: number, detail: string, retryAfterMs: number | null) {
+    super(`AI provider returned HTTP ${status}${detail ? `: ${detail.slice(0, 180)}` : ''}`);
+    this.name = 'AiProviderHttpError';
+    this.status = status;
+    this.detail = detail;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function computeFailoverCooldownMs(err: unknown): number | null {
+  if (err instanceof AiProviderHttpError) {
+    if (err.status === 401 || err.status === 403) {
+      return 6 * 60 * 60 * 1000; // invalid/revoked key: 6 hours
+    }
+    if (err.status === 402) {
+      return 60 * 60 * 1000; // billing/credits exhausted: 1 hour
+    }
+    if (err.status === 429) {
+      if (err.retryAfterMs !== null) return err.retryAfterMs;
+      if (/day|daily|tpd|quota|exceeded|insufficient|credit/i.test(err.detail)) {
+        return 10 * 60 * 1000; // likely daily/quota limit: 10 minutes
+      }
+      return 60 * 1000; // likely per-minute rate limit: 60 seconds
+    }
+    if (err.status >= 500 && err.status <= 599) {
+      return 15 * 1000; // transient server error: 15 seconds
+    }
+    return null; // non-retryable 4xx (400/404/413/422 etc.)
+  }
+  // Network error or AbortError timeout
+  return 15 * 1000;
 }
 
 function getActiveAiModel(): string {
@@ -146,14 +311,14 @@ function resolveAiBaseUrl(): string | null {
 }
 
 function getAiConfig(): AiConfig | null {
-  const apiKey = (process.env.AI_API_KEY || '').trim();
-  if (!apiKey) return null;
+  const apiKeys = getAiApiKeys();
+  if (apiKeys.length === 0) return null;
   const baseUrl = resolveAiBaseUrl();
   if (!baseUrl) {
     console.error('Invalid AI_BASE_URL; only https:// (or localhost http://) is allowed.');
     return null;
   }
-  return {apiKey, baseUrl, model: getActiveAiModel()};
+  return {apiKey: apiKeys[0], apiKeys, baseUrl, model: getActiveAiModel()};
 }
 
 function extractJsonObject(raw: string): string {
@@ -187,7 +352,7 @@ async function callAiChat(params: {
   }
   messages.push({role: 'user', content: userInput});
 
-  const makeRequest = async (useJsonFormat: boolean): Promise<string> => {
+  const makeRequest = async (apiKey: string, useJsonFormat: boolean, attemptTimeoutMs: number): Promise<string> => {
     const body: Record<string, unknown> = {
       model: config.model,
       messages,
@@ -199,12 +364,12 @@ async function callAiChat(params: {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), attemptTimeoutMs);
     try {
       const resp = await fetch(`${config.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${config.apiKey}`,
+          Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
@@ -219,7 +384,7 @@ async function callAiChat(params: {
         } catch {
           errDetail = '';
         }
-        throw new Error(`AI provider returned HTTP ${resp.status}${errDetail ? `: ${errDetail.slice(0, 180)}` : ''}`);
+        throw new AiProviderHttpError(resp.status, errDetail, parseRetryAfterMs(resp.headers.get('retry-after')));
       }
 
       const data = (await resp.json()) as {
@@ -247,15 +412,57 @@ async function callAiChat(params: {
     }
   };
 
-  try {
-    return await makeRequest(jsonMode);
-  } catch (err) {
-    // Some OpenAI-compatible models reject response_format json_object — retry once without it
-    if (jsonMode && err instanceof Error && err.message.includes('HTTP 400')) {
-      return await makeRequest(false);
+  const rawPool = config.apiKeys && config.apiKeys.length > 0 ? config.apiKeys : [config.apiKey];
+  const candidates = getOrderedAiKeys(rawPool);
+  const totalBudgetMs = candidates.length > 1 ? Math.max(timeoutMs, 45_000) : timeoutMs;
+  const deadlineMs = Date.now() + totalBudgetMs;
+
+  let lastErr: unknown = null;
+  let attemptsMade = 0;
+
+  for (const apiKey of candidates) {
+    const remainingMs = deadlineMs - Date.now();
+    if (attemptsMade > 0 && remainingMs < 4_000) {
+      break;
     }
-    throw err;
+    attemptsMade += 1;
+    const attemptTimeoutMs =
+      candidates.length > 1 ? Math.max(4_000, Math.min(timeoutMs, remainingMs, 20_000)) : timeoutMs;
+
+    try {
+      let result: string;
+      try {
+        result = await makeRequest(apiKey, jsonMode, attemptTimeoutMs);
+      } catch (innerErr) {
+        // Some OpenAI-compatible models reject response_format json_object — retry once without it on the same key
+        if (jsonMode && innerErr instanceof AiProviderHttpError && innerErr.status === 400) {
+          result = await makeRequest(apiKey, false, Math.max(4_000, Math.min(attemptTimeoutMs, deadlineMs - Date.now())));
+        } else {
+          throw innerErr;
+        }
+      }
+      clearAiKeyCooldown(apiKey);
+      return result;
+    } catch (err) {
+      lastErr = err;
+      const cooldownMs = computeFailoverCooldownMs(err);
+      if (cooldownMs === null) {
+        throw err;
+      }
+      markAiKeyCooldown(apiKey, cooldownMs);
+      if (candidates.length > 1) {
+        const statusLabel = err instanceof AiProviderHttpError ? `HTTP ${err.status}` : 'network/timeout';
+        console.warn(
+          `AI key ${getAiKeyFingerprint(apiKey).slice(0, 6)}… failed (${statusLabel}); cooling down ${Math.round(cooldownMs / 1000)}s and failing over.`,
+        );
+      }
+    }
   }
+
+  if (attemptsMade > 1 && lastErr instanceof Error) {
+    throw new Error(`${lastErr.message} (all ${attemptsMade} attempted AI keys failed)`);
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('AI provider request failed');
 }
 
 // ---------------------------------------------------------------------------
@@ -759,13 +966,57 @@ export function createApiApp(): express.Express {
   app.get('/api/health', (_req, res) => {
     const hasAdminEnvSub = parseAdminEnvSubscriptions().length > 0;
     const hasServiceAccount = Boolean((process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim());
+    const aiPool = getAiPoolStatus();
     res.json({
       status: 'ok',
       service: 'study-platform',
       aiConfigured: Boolean(getAiConfig()),
+      aiKeysCount: aiPool.total,
+      aiKeysAvailable: aiPool.available,
       aiModel: getActiveAiModel(),
       pushConfigured: Boolean(getVapidConfig()),
       adminPushConfigured: hasAdminEnvSub || hasServiceAccount,
+    });
+  });
+
+  // Admin runtime diagnostics (usage thresholds & service readiness)
+  app.get('/api/admin/diagnostics', requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
+    const rawToken = req.rawIdToken!;
+    const platformSettings = await fetchPlatformSettings(rawToken);
+    const aiUsedToday = getTodayAiCount();
+    const aiLimit = platformSettings.aiDailyLimit;
+    const aiUsagePct = aiLimit > 0 ? Math.min(100, Math.round((aiUsedToday / aiLimit) * 100)) : 0;
+    const aiPool = getAiPoolStatus();
+    const hasDrive =
+      Boolean((process.env.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON || '').trim()) ||
+      Boolean((process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim()) ||
+      (Boolean((process.env.GOOGLE_DRIVE_OAUTH_CLIENT_ID || '').trim()) &&
+        Boolean((process.env.GOOGLE_DRIVE_OAUTH_CLIENT_SECRET || '').trim()) &&
+        Boolean((process.env.GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN || '').trim()));
+    const hasLiveKit =
+      Boolean((process.env.LIVEKIT_URL || '').trim()) &&
+      Boolean((process.env.LIVEKIT_API_KEY || '').trim()) &&
+      Boolean((process.env.LIVEKIT_API_SECRET || '').trim());
+
+    res.json({
+      ok: true,
+      uptimeSeconds: Math.round(process.uptime()),
+      aiConfigured: Boolean(getAiConfig()),
+      aiKeysCount: aiPool.total,
+      aiKeysAvailable: aiPool.available,
+      aiKeysCoolingDown: aiPool.coolingDown,
+      aiGradingEnabled: platformSettings.aiGradingEnabled,
+      aiModel: getActiveAiModel(),
+      aiUsedToday,
+      aiDailyLimit: aiLimit,
+      aiUsagePct,
+      aiNearLimit: aiLimit > 0 && aiUsagePct >= 80,
+      pushConfigured: Boolean(getVapidConfig()),
+      driveConfigured: hasDrive,
+      liveKitConfigured: hasLiveKit,
+      activeRateBuckets: rateBuckets.size,
+      memoryMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+      note: 'عدادات AI والـ Rate Limiting تعمل بالذاكرة الحالية للخادم وتُعاد عند إعادة التشغيل.',
     });
   });
 

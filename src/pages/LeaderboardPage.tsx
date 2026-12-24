@@ -11,6 +11,7 @@ export const LeaderboardPage: React.FC = () => {
   const studentGradeId = !isAdmin && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
   const [gradeId, setGradeId] = useState(studentGradeId ?? profile?.gradeId ?? selectedGradeId);
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
+  const [sortMode, setSortMode] = useState<'avg' | 'best' | 'attempts' | 'week'>('avg');
   const [loading, setLoading] = useState(true);
 
   useSEO({
@@ -55,10 +56,26 @@ export const LeaderboardPage: React.FC = () => {
     return unsub;
   }, [userUid, isAdmin, effectiveGradeId]);
 
+  const displayedEntries = useMemo(() => {
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const base =
+      sortMode === 'week'
+        ? entries.filter((e) => {
+            const ms = e.updatedAt?.toMillis?.() ?? (e.updatedAt?.seconds ? e.updatedAt.seconds * 1000 : 0);
+            return ms >= weekAgo;
+          })
+        : entries;
+    return [...base].sort((a, b) => {
+      if (sortMode === 'best') return b.bestScore - a.bestScore || b.avgScore - a.avgScore;
+      if (sortMode === 'attempts') return b.attemptsCount - a.attemptsCount || b.avgScore - a.avgScore;
+      return b.avgScore - a.avgScore || b.attemptsCount - a.attemptsCount;
+    });
+  }, [entries, sortMode]);
+
   const myRank = useMemo(() => {
     if (!user) return -1;
-    return entries.findIndex((e) => e.uid === user.uid);
-  }, [entries, user]);
+    return displayedEntries.findIndex((e) => e.uid === user.uid);
+  }, [displayedEntries, user]);
 
   return (
     <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
@@ -114,13 +131,66 @@ export const LeaderboardPage: React.FC = () => {
         </div>
       ) : (
         <>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {(
+              [
+                {id: 'avg', label: 'الأعلى متوسطًا'},
+                {id: 'best', label: 'أعلى درجة'},
+                {id: 'attempts', label: 'الأكثر نشاطًا'},
+                {id: 'week', label: 'نشط هذا الأسبوع'},
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSortMode(tab.id)}
+                className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+                  sortMode === tab.id
+                    ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {displayedEntries.length >= 1 && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {displayedEntries.slice(0, 3).map((e, i) => {
+                const isMe = e.uid === user.uid;
+                const name = e.hideInLeaderboard && !isMe ? e.aliasName : e.displayName;
+                const medalClass =
+                  i === 0
+                    ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/25'
+                    : i === 1
+                      ? 'border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/40'
+                      : 'border-orange-200 dark:border-orange-800 bg-orange-50/50 dark:bg-orange-950/20';
+                return (
+                  <div key={e.uid} className={`rounded-xl border p-4 text-center space-y-1 ${medalClass}`}>
+                    <div className="text-xs font-extrabold font-mono text-slate-700 dark:text-slate-200">
+                      المركز #{i + 1}
+                    </div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{name}</div>
+                    <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
+                      {Math.round(sortMode === 'best' ? e.bestScore : e.avgScore)}%
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {e.attemptsCount} محاولة
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {myRank >= 0 && (
             <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex flex-wrap items-center justify-between gap-4 text-sm">
               <span className="font-semibold text-slate-900 dark:text-white">
-                ترتيبك الحالي في {getGradeName(effectiveGradeId)}: <strong className="font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">#{myRank + 1}</strong> من {entries.length}
+                ترتيبك الحالي في {getGradeName(effectiveGradeId)}: <strong className="font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">#{myRank + 1}</strong> من {displayedEntries.length}
               </span>
               <span className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                متوسطك: {Math.round(entries[myRank].avgScore)}% · المحاولات: {entries[myRank].attemptsCount}
+                متوسطك: {Math.round(displayedEntries[myRank].avgScore)}% · المحاولات: {displayedEntries[myRank].attemptsCount}
               </span>
             </div>
           )}
@@ -137,7 +207,7 @@ export const LeaderboardPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {entries.map((entry, idx) => {
+                {displayedEntries.map((entry, idx) => {
                   const isMe = entry.uid === user.uid;
                   const shownName =
                     entry.hideInLeaderboard && !isMe ? entry.aliasName : entry.displayName;

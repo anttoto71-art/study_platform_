@@ -37,6 +37,7 @@ import {
 } from 'firebase/firestore';
 import {db, getDriveAccessToken} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
+import {countPdfPages} from '../utils/pdfPageCount';
 import {
   DEFAULT_LIBRARY_PRICING,
   PRINT_STATUS_LABELS,
@@ -599,6 +600,32 @@ export const PrintCenterPage: React.FC = () => {
       }
       return merged;
     });
+
+    const hadExistingFiles = selectedFiles.length > 0;
+    const pdfs = incomingList.filter(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
+    );
+    if (pdfs.length > 0) {
+      void (async () => {
+        let totalPages = 0;
+        let countedAny = false;
+        for (const pdf of pdfs) {
+          const n = await countPdfPages(pdf);
+          if (n && n > 0) {
+            totalPages += n;
+            countedAny = true;
+          }
+        }
+        if (countedAny && totalPages > 0) {
+          setPagesCount((prev) => {
+            const existing = Number(prev) || 0;
+            const nextVal = existing > 0 && hadExistingFiles ? existing + totalPages : totalPages;
+            return String(Math.min(5000, nextVal));
+          });
+          showToast(`تم حساب عدد الصفحات تلقائيًا: ${totalPages} صفحة لحساب السعر بدقة.`, 'success');
+        }
+      })();
+    }
   };
 
   const handleRemoveSelectedFile = (idx: number) => {
@@ -606,6 +633,7 @@ export const PrintCenterPage: React.FC = () => {
       const next = prev.filter((_, i) => i !== idx);
       if (next.length === 0) {
         setFileName('');
+        setPagesCount('');
         if (fileInputRef.current) fileInputRef.current.value = '';
       }
       return next;

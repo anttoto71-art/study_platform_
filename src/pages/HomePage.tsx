@@ -34,6 +34,7 @@ import {formatArabicDate} from '../utils/arabic';
 import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
 import {HomeHeroBanner} from '../components/HomeHeroBanner';
 import {SuggestionsPanel, type SuggestionItem} from '../components/SuggestionsPanel';
+import {DailyStudyPlanCard} from '../components/DailyStudyPlanCard';
 import {computeStudyStreak, tsToMs} from '../utils/insights';
 
 export const HomePage: React.FC = () => {
@@ -626,6 +627,14 @@ export const HomePage: React.FC = () => {
             </div>
           </div>
         </section>
+
+        {/* Daily 3-Task Interactive Study Plan */}
+        <DailyStudyPlanCard
+          hasAttemptToday={streak.activeToday}
+          mistakesCount={mistakesCount}
+          hasViewedFileRecently={Boolean(recentFile && Date.now() - recentFile.openedAt < 24 * 60 * 60 * 1000)}
+          weakestSubjectName={weakestSubject?.name}
+        />
 
         {/* Personalized Student Suggestions */}
         <SuggestionsPanel

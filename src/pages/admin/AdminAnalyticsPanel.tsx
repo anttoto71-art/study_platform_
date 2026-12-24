@@ -1,4 +1,4 @@
-import React, {useMemo} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   Bar,
   BarChart,
@@ -8,8 +8,28 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import {BarChart3, TrendingDown, Users} from 'lucide-react';
+import {AlertTriangle, BarChart3, Download, TrendingDown, Users} from 'lucide-react';
+import {authedFetch} from '../../lib/firebase';
+import {downloadCsvFile} from '../../utils/exportCsv';
 import {getGradeShort, type AdminMember, type Exam, type ExamAttempt, type LibraryItem} from '../../types';
+
+interface ServerDiagnostics {
+  ok: boolean;
+  aiConfigured: boolean;
+  aiKeysCount?: number;
+  aiKeysAvailable?: number;
+  aiKeysCoolingDown?: number;
+  aiUsedToday: number;
+  aiDailyLimit: number;
+  aiUsagePct: number;
+  aiNearLimit: boolean;
+  pushConfigured: boolean;
+  driveConfigured: boolean;
+  liveKitConfigured: boolean;
+  activeRateBuckets: number;
+  memoryMb: number;
+  uptimeSeconds: number;
+}
 
 interface Props {
   attempts: ExamAttempt[];
@@ -24,6 +44,23 @@ export const AdminAnalyticsPanel: React.FC<Props> = ({
   libraryItems,
   adminMembers,
 }) => {
+  const [diag, setDiag] = useState<ServerDiagnostics | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void authedFetch('/api/admin/diagnostics')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: ServerDiagnostics | null) => {
+        if (active && data?.ok) setDiag(data);
+      })
+      .catch(() => {
+        // non-blocking for viewers or offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const gradePassStats = useMemo(() => {
     const map = new Map<number, {count: number; passed: number; sumPct: number}>();
     for (const a of attempts) {
@@ -93,6 +130,42 @@ export const AdminAnalyticsPanel: React.FC<Props> = ({
 
   return (
     <section className="space-y-5">
+      {diag && (
+        <div
+          className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 text-xs ${
+            diag.aiNearLimit
+              ? 'border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+              : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+          }`}
+        >
+          <div className="inline-flex items-center gap-2 font-semibold">
+            {diag.aiNearLimit && <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />}
+            <span>
+              حالة الخادم والخدمات:
+              {' '}AI (
+              {diag.aiConfigured
+                ? `${diag.aiUsedToday}/${diag.aiDailyLimit || '∞'} (${diag.aiUsagePct}%)${
+                    typeof diag.aiKeysCount === 'number' && diag.aiKeysCount > 0
+                      ? ` · ${diag.aiKeysAvailable ?? diag.aiKeysCount}/${diag.aiKeysCount} مفاتيح`
+                      : ''
+                  }${
+                    typeof diag.aiKeysCoolingDown === 'number' && diag.aiKeysCoolingDown > 0
+                      ? ` · ${diag.aiKeysCoolingDown} مؤقتاً`
+                      : ''
+                  }`
+                : 'غير مضبوط'}
+              )
+              {' · '}Push ({diag.pushConfigured ? 'مفعّل' : 'غير مضبوط'})
+              {' · '}Drive ({diag.driveConfigured ? 'مفعّل' : 'غير مضبوط'})
+              {' · '}LiveKit ({diag.liveKitConfigured ? 'مفعّل' : 'غير مضبوط'})
+            </span>
+          </div>
+          <span className="font-mono tabular-nums text-[11px] opacity-80">
+            RAM: {diag.memoryMb} MB · Buckets: {diag.activeRateBuckets}
+          </span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
           <div className="flex items-center gap-2">
@@ -151,9 +224,32 @@ export const AdminAnalyticsPanel: React.FC<Props> = ({
 
       {teacherActivity.length > 0 && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">نشاط المعلمين على المنصة</h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">نشاط المعلمين على المنصة</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                downloadCsvFile({
+                  filename: 'teacher-activity.csv',
+                  headers: ['المعلم', 'التخصص', 'الامتحانات', 'ملفات المكتبة', 'محاولات الطلاب', 'الحالة'],
+                  rows: teacherActivity.map((t) => [
+                    t.name,
+                    t.specialty,
+                    t.examsCount,
+                    t.filesCount,
+                    t.attemptsCount,
+                    t.isActive ? 'نشط' : 'موقوف',
+                  ]),
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Download className="w-3 h-3" />
+              تصدير CSV
+            </button>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-right">

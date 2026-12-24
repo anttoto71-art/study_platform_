@@ -1100,6 +1100,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
             body: text,
             tag: `notif-act-${change.doc.id}`,
             url: '/admin?tab=notifications',
+            type: 'reply_mention',
           });
         }
       },

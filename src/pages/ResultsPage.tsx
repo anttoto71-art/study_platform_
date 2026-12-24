@@ -8,6 +8,7 @@ import {getExamTypeLabel, getGradeName, type Exam, type ExamAttempt, type Mistak
 import {formatArabicDate} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {StudentInsightsPanel} from '../components/StudentInsightsPanel';
+import {AchievementCertificate} from '../components/AchievementCertificate';
 
 function statusLabel(a: ExamAttempt): {text: string; cls: string} {
   if (a.gradingStatus === 'grading_ai') return {text: 'جاري التصحيح بالذكاء الاصطناعي', cls: 'text-[#0B57D0] dark:text-blue-400'};
@@ -39,6 +40,7 @@ export const ResultsPage: React.FC = () => {
     subjectAttemptsCount: number;
   } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [showCertificate, setShowCertificate] = useState(false);
 
   useSEO({
     title: attemptId ? 'تفاصيل النتيجة' : 'نتائجي',
@@ -227,6 +229,22 @@ export const ResultsPage: React.FC = () => {
           </Link>
 
           <div className="flex flex-wrap items-center gap-2">
+            {detail.percentage >= 75 && (
+              <button
+                type="button"
+                onClick={() => setShowCertificate(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950/30 px-3 py-1.5 text-xs font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer"
+              >
+                <Award className="w-3.5 h-3.5" />
+                شهادة التقدير
+              </button>
+            )}
+            <Link
+              to={`/library?subject=${encodeURIComponent(detail.subject)}`}
+              className="rounded-lg border border-blue-200 dark:border-blue-800 px-3 py-1.5 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30"
+            >
+              ذاكر {detail.subject}
+            </Link>
             {wrongObjectiveCount > 0 && (
               <Link
                 to="/practice"
@@ -415,6 +433,20 @@ export const ResultsPage: React.FC = () => {
             </div>
           ))}
         </section>
+
+        {showCertificate && (
+          <AchievementCertificate
+            studentName={detail.studentName}
+            examTitle={detail.examTitle}
+            subject={detail.subject}
+            gradeId={detail.gradeId}
+            score={detail.totalScore}
+            maxScore={detail.maxScore}
+            percentage={detail.percentage}
+            dateLabel={formatArabicDate(detail.submittedAt)}
+            onClose={() => setShowCertificate(false)}
+          />
+        )}
       </main>
     );
   }

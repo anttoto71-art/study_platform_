@@ -223,6 +223,7 @@ export const TimedExamBanner: React.FC = () => {
               : `مادة ${exam.subject} — اضغط للدخول إلى الامتحان.`,
             tag: `timed-live-${exam.id}`,
             url: isAdmin ? `/admin?tab=monitor&exam=${exam.id}` : `/exams/${exam.id}`,
+            type: 'new_exam',
           });
         }
       } else if (state === 'upcoming') {
@@ -237,6 +238,7 @@ export const TimedExamBanner: React.FC = () => {
               body: `يبدأ خلال ${minsLeft} دقائق (${exam.subject} · ${getGradeShort(exam.gradeId)}).`,
               tag: `timed-warn-${exam.id}`,
               url: isAdmin ? `/admin?tab=monitor&exam=${exam.id}` : `/exams`,
+              type: 'new_exam',
             });
           }
         }
@@ -262,6 +264,7 @@ export const TimedExamBanner: React.FC = () => {
             body: `${session.subject}${session.teacherName ? ` · أ. ${session.teacherName}` : ''} — اضغط للانضمام للحصة.`,
             tag: `live-session-start-${session.id}`,
             url: '/live',
+            type: 'live_session',
           });
         }
       } else if (state === 'upcoming') {
@@ -276,6 +279,7 @@ export const TimedExamBanner: React.FC = () => {
               body: `تبدأ خلال ${minsLeft} دقائق (${session.subject}${session.gradeId ? ` · ${getGradeShort(session.gradeId)}` : ''}).`,
               tag: `live-session-warn-${session.id}`,
               url: '/live',
+              type: 'live_session',
             });
           }
         }
