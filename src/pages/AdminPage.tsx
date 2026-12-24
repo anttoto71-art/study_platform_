@@ -1542,6 +1542,23 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const pwaStats = useMemo(() => {
+    let installed = 0;
+    let uninstalled = 0;
+    let notInstalled = 0;
+    for (const d of pwaDevices) {
+      if (d.status === 'installed') installed++;
+      else if (d.status === 'uninstalled') uninstalled++;
+      else notInstalled++;
+    }
+    return {installed, uninstalled, notInstalled, total: pwaDevices.length};
+  }, [pwaDevices]);
+
+  const filteredPwaDevices = useMemo(
+    () => (pwaFilter === 'all' ? pwaDevices : pwaDevices.filter((d) => d.status === pwaFilter)),
+    [pwaDevices, pwaFilter],
+  );
+
   if (!authReady) {
     return (
       <main className="mx-auto max-w-7xl px-4 py-12">
@@ -1629,23 +1646,6 @@ export const AdminPage: React.FC = () => {
   ];
   const navItems = allNavItems.filter((item) => allowedTabIds.includes(item.id));
   const navItemById = new Map(navItems.map((item) => [item.id, item]));
-
-  const pwaStats = useMemo(() => {
-    let installed = 0;
-    let uninstalled = 0;
-    let notInstalled = 0;
-    for (const d of pwaDevices) {
-      if (d.status === 'installed') installed++;
-      else if (d.status === 'uninstalled') uninstalled++;
-      else notInstalled++;
-    }
-    return {installed, uninstalled, notInstalled, total: pwaDevices.length};
-  }, [pwaDevices]);
-
-  const filteredPwaDevices = useMemo(
-    () => (pwaFilter === 'all' ? pwaDevices : pwaDevices.filter((d) => d.status === pwaFilter)),
-    [pwaDevices, pwaFilter],
-  );
 
   const panelTitle = isTeacher ? 'لوحة المعلم' : isLibrarian ? 'لوحة المطبعة والمنتجات' : 'لوحة الإدارة';
 

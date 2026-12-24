@@ -26,6 +26,9 @@ export default defineConfig(() => {
           theme_color: '#0B57D0',
           background_color: '#F8FAFC',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui', 'browser'],
+          orientation: 'any',
+          prefer_related_applications: false,
           start_url: '/',
           scope: '/',
           icons: [
@@ -50,8 +53,24 @@ export default defineConfig(() => {
           ],
         },
         injectManifest: {
-          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+          globPatterns: [
+            '**/*.{html,ico,svg,webmanifest}',
+            'pwa-*.png',
+            'apple-touch-icon.png',
+            'assets/index-*.{js,css}',
+            'assets/react-vendor-*.js',
+            'assets/lucide-vendor-*.js',
+          ],
+          globIgnores: [
+            '**/src/assets/images/**',
+            '**/assets/aistudio/**',
+            '**/assets/LiveClassesPage-*.js',
+            '**/assets/livekit-vendor-*.js',
+            '**/assets/Admin*.js',
+            '**/assets/mammoth-vendor-*.js',
+            '**/assets/recharts-vendor-*.js',
+          ],
         },
         devOptions: {
           enabled: false,
@@ -105,6 +124,38 @@ export default defineConfig(() => {
       dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      target: ['es2019', 'chrome79', 'edge88', 'firefox78', 'safari13.1'],
+      cssTarget: ['chrome79', 'safari13.1'],
+      minify: 'esbuild' as const,
+      chunkSizeWarningLimit: 1000,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/react-router')) {
+              return 'react-vendor';
+            }
+            if (id.includes('/firebase/') || id.includes('/@firebase/')) {
+              return 'firebase-vendor';
+            }
+            if (id.includes('/recharts/') || id.includes('/d3-')) {
+              return 'recharts-vendor';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'lucide-vendor';
+            }
+            if (id.includes('/livekit-client/')) {
+              return 'livekit-vendor';
+            }
+            if (id.includes('/mammoth/')) {
+              return 'mammoth-vendor';
+            }
+            return undefined;
+          },
+        },
       },
     },
     server: {

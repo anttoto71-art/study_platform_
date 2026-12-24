@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import {cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute} from 'workbox-precaching';
 import {NavigationRoute, registerRoute} from 'workbox-routing';
-import {CacheFirst, NetworkFirst} from 'workbox-strategies';
+import {CacheFirst, NetworkFirst, StaleWhileRevalidate} from 'workbox-strategies';
 import {ExpirationPlugin} from 'workbox-expiration';
 import {CacheableResponsePlugin} from 'workbox-cacheable-response';
 
@@ -30,7 +30,10 @@ const fallbackIndex = createHandlerBoundToURL('index.html');
 const navStrategy = new NetworkFirst({
   cacheName: 'pages-cache',
   networkTimeoutSeconds: 4,
-  plugins: [new CacheableResponsePlugin({statuses: [200]})],
+  plugins: [
+    new ExpirationPlugin({maxEntries: 12, maxAgeSeconds: 60 * 60 * 24 * 7}),
+    new CacheableResponsePlugin({statuses: [200]}),
+  ],
 });
 
 // Prefer fresh HTML from network so deploys never trap users on deleted asset hashes; fall back offline
@@ -43,12 +46,46 @@ registerRoute(
       } catch {
         // Offline — fall through to precached shell
       }
-      return fallbackIndex(options);
+      try {
+        return await fallbackIndex(options);
+      } catch {
+        return fetch(options.request);
+      }
     },
     {
       denylist: [/^\/api\//, /^\/assets\//],
     },
   ),
+);
+
+// Runtime cache for lazy JS/CSS chunks so heavy admin/live modules never bloat install precache
+registerRoute(
+  ({url, request}) =>
+    url.origin === self.location.origin &&
+    url.pathname.startsWith('/assets/') &&
+    (request.destination === 'script' || request.destination === 'style'),
+  new StaleWhileRevalidate({
+    cacheName: 'assets-runtime-cache',
+    plugins: [
+      new ExpirationPlugin({maxEntries: 30, maxAgeSeconds: 60 * 60 * 24 * 14}),
+      new CacheableResponsePlugin({statuses: [200]}),
+    ],
+  }),
+);
+
+// Runtime cache for images with tight entry cap to protect low-memory/storage older tablets
+registerRoute(
+  ({url, request}) =>
+    url.origin === self.location.origin &&
+    request.destination === 'image' &&
+    !url.pathname.startsWith('/api/'),
+  new CacheFirst({
+    cacheName: 'images-runtime-cache',
+    plugins: [
+      new ExpirationPlugin({maxEntries: 36, maxAgeSeconds: 60 * 60 * 24 * 14}),
+      new CacheableResponsePlugin({statuses: [200]}),
+    ],
+  }),
 );
 
 // Cache Google Fonts stylesheets and font files

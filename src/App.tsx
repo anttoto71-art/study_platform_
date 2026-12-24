@@ -6,18 +6,24 @@ import {Header} from './components/Header';
 import {Footer} from './components/Footer';
 import {OfflineIndicator, PWAInstallModal} from './components/PWAInstallButton';
 import {AppUpdateBanner} from './components/AppUpdateBanner';
-import {FloatingSupportChat} from './components/FloatingSupportChat';
-import {FloatingLibraryChat} from './components/FloatingLibraryChat';
 import {TimedExamBanner} from './components/TimedExamBanner';
 import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
 import {HomePage} from './pages/HomePage';
-import {ExamsPage} from './pages/ExamsPage';
-import {NotificationsPage} from './pages/NotificationsPage';
-import {ProfilePage} from './pages/ProfilePage';
-import {ServicesPage} from './pages/ServicesPage';
-import {PrivacyPage} from './pages/PrivacyPage';
 import {NotFoundPage} from './pages/NotFoundPage';
 
+const FloatingSupportChat = lazy(() =>
+  import('./components/FloatingSupportChat').then((m) => ({default: m.FloatingSupportChat})),
+);
+const FloatingLibraryChat = lazy(() =>
+  import('./components/FloatingLibraryChat').then((m) => ({default: m.FloatingLibraryChat})),
+);
+const ExamsPage = lazy(() => import('./pages/ExamsPage').then((m) => ({default: m.ExamsPage})));
+const NotificationsPage = lazy(() =>
+  import('./pages/NotificationsPage').then((m) => ({default: m.NotificationsPage})),
+);
+const ProfilePage = lazy(() => import('./pages/ProfilePage').then((m) => ({default: m.ProfilePage})));
+const ServicesPage = lazy(() => import('./pages/ServicesPage').then((m) => ({default: m.ServicesPage})));
+const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((m) => ({default: m.PrivacyPage})));
 const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({default: m.LibraryPage})));
 const ExamRunnerPage = lazy(() => import('./pages/ExamRunnerPage').then((m) => ({default: m.ExamRunnerPage})));
 const PracticePage = lazy(() => import('./pages/PracticePage').then((m) => ({default: m.PracticePage})));
@@ -87,8 +93,10 @@ const AppShell: React.FC = () => {
       <OfflineIndicator />
       <PWAInstallModal />
       <AppUpdateBanner />
-      {!showPendingStaff && !isLibrarian && <FloatingSupportChat />}
-      {!showPendingStaff && isLibrarian && <FloatingLibraryChat />}
+      <Suspense fallback={null}>
+        {!showPendingStaff && !isLibrarian && <FloatingSupportChat />}
+        {!showPendingStaff && isLibrarian && <FloatingLibraryChat />}
+      </Suspense>
     </div>
   );
 };

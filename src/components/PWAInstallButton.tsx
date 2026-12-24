@@ -92,11 +92,18 @@ function hasInstallQueryFlag(): boolean {
 
 function checkIsStandalone(): boolean {
   if (typeof window === 'undefined') return false;
-  return (
-    window.matchMedia('(display-mode: standalone)').matches ||
-    window.matchMedia('(display-mode: fullscreen)').matches ||
-    (window.navigator as unknown as {standalone?: boolean}).standalone === true
-  );
+  try {
+    const mm = typeof window.matchMedia === 'function' ? window.matchMedia.bind(window) : null;
+    const standalone = mm ? mm('(display-mode: standalone)').matches : false;
+    const fullscreen = mm ? mm('(display-mode: fullscreen)').matches : false;
+    return (
+      standalone ||
+      fullscreen ||
+      (window.navigator as unknown as {standalone?: boolean}).standalone === true
+    );
+  } catch {
+    return (window.navigator as unknown as {standalone?: boolean}).standalone === true;
+  }
 }
 
 function readLocalFlag(key: string): boolean {
