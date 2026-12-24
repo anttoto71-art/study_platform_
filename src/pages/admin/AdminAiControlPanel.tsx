@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import {doc, serverTimestamp, setDoc} from 'firebase/firestore';
 import {authedFetch, db} from '../../lib/firebase';
-import type {PlatformSettings} from '../../types';
+import type {AiUsageLog, PlatformSettings} from '../../types';
+import {formatArabicDate} from '../../utils/arabic';
 
 interface AiKeyRateLimits {
   limitRequests: number | null;
@@ -108,10 +109,14 @@ interface Props {
   settings: PlatformSettings;
   userUid: string | null;
   isFullAdmin: boolean;
+  aiLogs: AiUsageLog[];
+  aiStats: {total: number; ok: number; failed: number; avgLatency: number};
   onRefreshSettings: () => Promise<void>;
   onRecordAudit: (action: string, entityType: string, entityId: string, summary: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
+
+type SubTab = 'keys' | 'settings' | 'logs';
 
 function formatNum(n: number | null | undefined): string {
   if (typeof n !== 'number' || !Number.isFinite(n)) return '—';
@@ -120,37 +125,76 @@ function formatNum(n: number | null | undefined): string {
 
 function formatTimeShort(ms: number | null): string {
   if (!ms) return '—';
-  return new Date(ms).toLocaleTimeString('ar-EG', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  return new Date(ms).toLocaleTimeString('ar-EG', {hour: '2-digit', minute: '2-digit'});
 }
 
 function formatCooldown(sec: number): string {
   if (sec <= 0) return '';
   if (sec < 60) return `${sec}ث`;
   const mins = Math.floor(sec / 60);
-  const rem = sec % 60;
-  if (mins < 60) return rem > 0 ? `${mins}د ${rem}ث` : `${mins}د`;
+  if (mins < 60) return `${mins}د`;
   const hrs = Math.floor(mins / 60);
-  const remM = mins % 60;
-  return remM > 0 ? `${hrs}س ${remM}د` : `${hrs}س`;
+  return `${hrs}س`;
 }
 
-function calcBarPct(remaining: number | null, limit: number | null): number | null {
-  if (remaining === null || limit === null || limit <= 0) return null;
-  return Math.max(0, Math.min(100, Math.round((remaining / limit) * 100)));
+function statusMeta(k: AiKeyStatusItem): {label: string; cls: string; dot: string} {
+  switch (k.status) {
+    case 'active':
+      return {
+        label: 'نشط الآن',
+        cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+        dot: 'bg-emerald-500',
+      };
+    case 'ready':
+      return {
+        label: 'جاهز',
+        cls: 'bg-blue-50 text-[#0B57D0] border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
+        dot: 'bg-[#0B57D0]',
+      };
+    case 'cooling':
+      return {
+        label: `تهدئة ${formatCooldown(k.cooldownRemainingSec)}`,
+        cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+        dot: 'bg-amber-500',
+      };
+    case 'disabled':
+      return {
+        label: 'موقوف',
+        cls: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+        dot: 'bg-slate-400',
+      };
+    case 'error':
+      return {
+        label: 'خطأ',
+        cls: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800',
+        dot: 'bg-red-500',
+      };
+  }
+}
+
+function quotaText(rem: number | null | undefined, lim: number | null | undefined): string {
+  if (rem === null || rem === undefined) return '—';
+  if (lim === null || lim === undefined) return formatNum(rem);
+  return `${formatNum(rem)} / ${formatNum(lim)}`;
+}
+
+function quotaPct(rem: number | null | undefined, lim: number | null | undefined): number | null {
+  if (rem === null || rem === undefined || !lim || lim <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((rem / lim) * 100)));
 }
 
 export const AdminAiControlPanel: React.FC<Props> = ({
   settings,
   userUid,
   isFullAdmin,
+  aiLogs,
+  aiStats,
   onRefreshSettings,
   onRecordAudit,
   showToast,
 }) => {
+  const [subTab, setSubTab] = useState<SubTab>('keys');
+  const [logView, setLogView] = useState<'events' | 'firestore'>('events');
   const [status, setStatus] = useState<AiAdminStatusResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [testingAll, setTestingAll] = useState(false);
@@ -169,24 +213,27 @@ export const AdminAiControlPanel: React.FC<Props> = ({
     setAiPerStudentDailyLimit(settings.aiPerStudentDailyLimit ?? 10);
   }, [settings.aiGradingEnabled, settings.aiDailyLimit, settings.aiPerStudentDailyLimit]);
 
-  const fetchStatus = useCallback(async (silent = false) => {
-    if (!isFullAdmin) return;
-    if (!silent) setLoading(true);
-    try {
-      const resp = await authedFetch('/api/admin/ai/status');
-      const data = (await resp.json()) as AiAdminStatusResponse & {error?: string};
-      if (!resp.ok || !data.ok) {
-        if (!silent) setErrorMsg(data.error || 'تعذر قراءة حالة مفاتيح الذكاء الاصطناعي.');
-        return;
+  const fetchStatus = useCallback(
+    async (silent = false) => {
+      if (!isFullAdmin) return;
+      if (!silent) setLoading(true);
+      try {
+        const resp = await authedFetch('/api/admin/ai/status');
+        const data = (await resp.json()) as AiAdminStatusResponse & {error?: string};
+        if (!resp.ok || !data.ok) {
+          if (!silent) setErrorMsg(data.error || 'تعذر قراءة حالة الذكاء الاصطناعي.');
+          return;
+        }
+        setErrorMsg(null);
+        setStatus(data);
+      } catch {
+        if (!silent) setErrorMsg('تعذر الاتصال بخادم المراقبة.');
+      } finally {
+        if (!silent) setLoading(false);
       }
-      setErrorMsg(null);
-      setStatus(data);
-    } catch {
-      if (!silent) setErrorMsg('تعذر الاتصال بخادم المراقبة.');
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }, [isFullAdmin]);
+    },
+    [isFullAdmin],
+  );
 
   useEffect(() => {
     void fetchStatus(false);
@@ -194,9 +241,7 @@ export const AdminAiControlPanel: React.FC<Props> = ({
 
   useEffect(() => {
     if (!autoRefreshSec || !isFullAdmin) return;
-    const id = window.setInterval(() => {
-      void fetchStatus(true);
-    }, autoRefreshSec * 1000);
+    const id = window.setInterval(() => void fetchStatus(true), autoRefreshSec * 1000);
     return () => window.clearInterval(id);
   }, [autoRefreshSec, isFullAdmin, fetchStatus]);
 
@@ -218,17 +263,17 @@ export const AdminAiControlPanel: React.FC<Props> = ({
         return;
       }
       setStatus(data);
-      const labels: Record<typeof action, string> = {
-        pause: `تم إيقاف المفتاح #${keyIndex} يدوياً`,
-        resume: `تم تشغيل المفتاح #${keyIndex} بنجاح`,
-        clear_cooldown: keyIndex ? `تم فك التهدئة للمفتاح #${keyIndex}` : 'تم فك التهدئة لكل المفاتيح',
-        pin: `تم تثبيت المفتاح #${keyIndex} كمفتاح أساسي أول`,
-        unpin: 'تم العودة إلى الوضع التلقائي (Round-Robin)',
-        reset_stats: keyIndex ? `تم تصفير إحصائيات المفتاح #${keyIndex}` : 'تم تصفير إحصائيات جميع المفاتيح',
+      const msgs: Record<typeof action, string> = {
+        pause: `تم إيقاف مفتاح #${keyIndex}`,
+        resume: `تم تشغيل مفتاح #${keyIndex}`,
+        clear_cooldown: keyIndex ? `تم فك تهدئة #${keyIndex}` : 'تم فك التهدئة للكل',
+        pin: `تم تثبيت مفتاح #${keyIndex} كأساسي`,
+        unpin: 'تم الرجوع للوضع التلقائي',
+        reset_stats: keyIndex ? `تم تصفير #${keyIndex}` : 'تم تصفير العدادات',
       };
-      showToast(labels[action], 'success');
+      showToast(msgs[action], 'success');
     } catch {
-      showToast('تعذر الاتصال بالخادم لتنفيذ الإجراء.', 'error');
+      showToast('تعذر الاتصال بالخادم.', 'error');
     } finally {
       setBusyKey(null);
     }
@@ -251,24 +296,24 @@ export const AdminAiControlPanel: React.FC<Props> = ({
         status?: AiAdminStatusResponse;
       };
       if (!resp.ok || !data.ok) {
-        showToast(data.error || 'فشل فحص المفاتيح.', 'error');
+        showToast(data.error || 'فشل الفحص.', 'error');
         return;
       }
       if (data.status) setStatus(data.status);
       const list = data.results || [];
       const okCount = list.filter((r) => r.ok).length;
       if (opts.testAll) {
-        showToast(`اكتمل فحص ${list.length} مفتاح: نجح ${okCount} · فشل ${list.length - okCount}`, okCount > 0 ? 'success' : 'error');
+        showToast(`فحص ${list.length} مفاتيح: نجح ${okCount} · فشل ${list.length - okCount}`, okCount > 0 ? 'success' : 'error');
       } else if (list[0]) {
         showToast(
           list[0].ok
-            ? `المفتاح #${list[0].index} يعمل بنجاح (${list[0].latencyMs}ms · ${list[0].totalTokens} توكن)`
-            : `فشل فحص المفتاح #${list[0].index}: ${list[0].error || 'خطأ'}`,
+            ? `مفتاح #${list[0].index} يعمل (${list[0].latencyMs}ms · ${list[0].totalTokens} توكن)`
+            : `فشل #${list[0].index}: ${list[0].error || 'خطأ'}`,
           list[0].ok ? 'success' : 'error',
         );
       }
     } catch {
-      showToast('تعذر الاتصال بنقطة فحص المفاتيح.', 'error');
+      showToast('تعذر الاتصال بنقطة الفحص.', 'error');
     } finally {
       setTestingAll(false);
       setBusyKey(null);
@@ -293,570 +338,622 @@ export const AdminAiControlPanel: React.FC<Props> = ({
       });
       await onRecordAudit('update_settings', 'settings', 'platform', 'تحديث إعدادات وحدود الذكاء الاصطناعي');
       await onRefreshSettings();
-      showToast('تم حفظ إعدادات وحدود الذكاء الاصطناعي', 'success');
+      showToast('تم حفظ الإعدادات بنجاح', 'success');
       void fetchStatus(true);
     } catch {
-      showToast('تعذر حفظ إعدادات الذكاء الاصطناعي.', 'error');
+      showToast('تعذر حفظ الإعدادات.', 'error');
     } finally {
       setSavingLimits(false);
     }
   };
 
-  if (!isFullAdmin) {
-    return (
-      <div className="rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30 p-4 text-xs text-amber-900 dark:text-amber-200">
-        مراقبة والتحكم التفصيلي في مفاتيح الذكاء الاصطناعي متاحة لحساب المدير الكامل فقط.
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-5">
-      {/* Toolbar */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
-            <Sparkles className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
-            مركز مراقبة المفاتيح والتحكم
-          </span>
-          {status && (
-            <>
-              <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-semibold text-slate-700 dark:text-slate-200">
-                {status.provider}
+      {/* Single Clean Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white inline-flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-[#0B57D0] dark:text-blue-400" />
+              الذكاء الاصطناعي
+            </h2>
+            {status && (
+              <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-mono text-slate-700 dark:text-slate-200">
+                {status.provider} · {status.model}
               </span>
-              <span className="rounded-md bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 font-mono text-[11px] text-[#0B57D0] dark:text-blue-300">
-                {status.model}
+            )}
+            {status && (
+              <span
+                className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                  status.aiGradingEnabled
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                }`}
+              >
+                {status.aiGradingEnabled ? 'مفعّل' : 'متوقف من الإعدادات'}
               </span>
-              <span className="rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
-                {status.pool.pinnedKeyIndex
-                  ? `مثبّت على مفتاح #${status.pool.pinnedKeyIndex}`
-                  : 'الوضع: تلقائي (Round-Robin)'}
-              </span>
-            </>
-          )}
+            )}
+          </div>
+          <p className="text-xs text-slate-500">
+            متابعة المفاتيح المتاحة، التبديل التلقائي عند نفاد الكوتا، واستهلاك التوكنز والحدود اليومية في مكان واحد.
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={autoRefreshSec}
-            onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
-            aria-label="التحديث التلقائي"
-            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200"
-          >
-            <option value={0}>تحديث يدوي</option>
-            <option value={15}>كل 15 ثانية</option>
-            <option value={30}>كل 30 ثانية</option>
-          </select>
-
-          <button
-            type="button"
-            onClick={() => void fetchStatus(false)}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            تحديث
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleTestKeys({testAll: true})}
-            disabled={testingAll || !status?.configured}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer disabled:opacity-50"
-          >
-            <Zap className="w-3.5 h-3.5" />
-            {testingAll ? 'جاري فحص الكل...' : 'فحص كل المفاتيح'}
-          </button>
-
-          {status?.pool.pinnedKeyIndex && (
+        {isFullAdmin && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={autoRefreshSec}
+              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+              aria-label="التحديث التلقائي"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs text-slate-700 dark:text-slate-200"
+            >
+              <option value={0}>تحديث يدوي</option>
+              <option value={15}>كل 15ث</option>
+              <option value={30}>كل 30ث</option>
+            </select>
             <button
               type="button"
-              onClick={() => void handleControl('unpin')}
-              disabled={busyKey !== null}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 px-3 py-1.5 text-xs font-semibold text-[#0B57D0] dark:text-blue-300 cursor-pointer"
+              onClick={() => void fetchStatus(false)}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
             >
-              <PinOff className="w-3.5 h-3.5" />
-              العودة للتلقائي
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              تحديث
             </button>
-          )}
-
-          {status && status.pool.coolingDown > 0 && (
             <button
               type="button"
-              onClick={() => void handleControl('clear_cooldown')}
-              disabled={busyKey !== null}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
+              onClick={() => void handleTestKeys({testAll: true})}
+              disabled={testingAll || !status?.configured}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer disabled:opacity-50"
             >
-              <Clock className="w-3.5 h-3.5" />
-              فك التهدئة للكل
+              <Zap className="w-3.5 h-3.5" />
+              {testingAll ? 'جاري الفحص...' : 'فحص كل المفاتيح'}
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void handleControl('reset_stats')}
-            disabled={busyKey !== null || !status}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            تصفير العدادات
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {errorMsg && (
-        <div className="rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 p-3 text-xs text-red-800 dark:text-red-300">
+        <div className="rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 p-3 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
           {errorMsg}
         </div>
       )}
 
-      {/* Pool & Token KPIs */}
-      {status && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <div className="text-xs text-slate-500">المفاتيح المتاحة</div>
-            <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                {status.pool.available}
-              </span>
-              <span className="text-sm font-mono text-slate-400">/ {status.pool.total}</span>
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-              تهدئة: {status.pool.coolingDown} · موقوف يدوياً: {status.pool.manuallyDisabled}
-            </div>
+      {/* Single Clean 4-KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs text-slate-500">المفاتيح الجاهزة</div>
+          <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums">
+            <span className="text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+              {status ? status.pool.available : '—'}
+            </span>
+            <span className="text-sm text-slate-400">/ {status ? status.pool.total : '—'}</span>
           </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <div className="text-xs text-slate-500">المفتاح النشط / التالي</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-bold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
-                {status.pool.lastActiveKeyIndex ? `#${status.pool.lastActiveKeyIndex}` : '—'}
-              </span>
-              <span className="text-xs text-slate-500">
-                التالي: {status.pool.nextKeyIndex ? `#${status.pool.nextKeyIndex}` : 'لا يوجد'}
-              </span>
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500">
-              {status.pool.pinnedKeyIndex
-                ? `تثبيت يدوي على #${status.pool.pinnedKeyIndex}`
-                : 'تبديل تلقائي عند نفاد الكوتا'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <div className="text-xs text-slate-500">نداءات المفاتيح (الجلسة)</div>
-            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-              {formatNum(status.totals.totalCalls)}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-              نجح: <span className="text-emerald-600 font-semibold">{formatNum(status.totals.successCalls)}</span> · فشل:{' '}
-              <span className="text-red-600 font-semibold">{formatNum(status.totals.failedCalls)}</span> · اليوم:{' '}
-              {formatNum(status.totals.todayCalls)}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <div className="text-xs text-slate-500">التوكنز المستهلكة</div>
-            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-              {formatNum(status.totals.totalTokens)}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-              دخول: {formatNum(status.totals.promptTokens)} · خروج: {formatNum(status.totals.completionTokens)} · اليوم:{' '}
-              {formatNum(status.totals.todayTokens)}
-            </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {status
+              ? status.pool.coolingDown > 0 || status.pool.manuallyDisabled > 0
+                ? `${status.pool.coolingDown} تهدئة · ${status.pool.manuallyDisabled} موقوف`
+                : 'كل المفاتيح تعمل بدون مشاكل'
+              : 'مراقبة المدير الكامل'}
           </div>
         </div>
-      )}
 
-      {/* Quick Control Bar for AI Limits */}
-      <form
-        onSubmit={handleSaveAiLimits}
-        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-            <ShieldCheck className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
-            التحكم السريع وحدود الاستخدام اليومية (محفوظة في Firestore)
-          </div>
-          {status && (
-            <span
-              className={`text-xs font-mono tabular-nums font-semibold ${
-                status.aiNearLimit ? 'text-amber-600 dark:text-amber-400' : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              اليوم: {status.aiUsedToday} / {status.aiDailyLimit || '∞'} ({status.aiUsagePct}%)
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs text-slate-500">المفتاح النشط الآن</div>
+          <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+            <span className="text-2xl font-bold text-[#0B57D0] dark:text-blue-400">
+              {status?.pool.lastActiveKeyIndex ? `#${status.pool.lastActiveKeyIndex}` : '—'}
             </span>
+            <span className="text-[11px] text-slate-400 font-sans">
+              التالي: {status?.pool.nextKeyIndex ? `#${status.pool.nextKeyIndex}` : '—'}
+            </span>
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {status?.pool.pinnedKeyIndex
+              ? `مثبّت يدوياً على #${status.pool.pinnedKeyIndex}`
+              : 'توزيع تلقائي بالتناوب'}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>الحد اليومي</span>
+            {status && <span className="font-mono tabular-nums">{status.aiUsagePct}%</span>}
+          </div>
+          <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
+            {status ? `${status.aiUsedToday}` : aiStats.total}
+            <span className="text-sm font-normal text-slate-400">
+              {status ? ` / ${status.aiDailyLimit || '∞'}` : ' نداء'}
+            </span>
+          </div>
+          {status && status.aiDailyLimit > 0 ? (
+            <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full transition-all ${
+                  status.aiUsagePct >= 90 ? 'bg-red-500' : status.aiUsagePct >= 75 ? 'bg-amber-500' : 'bg-[#0B57D0]'
+                }`}
+                style={{width: `${Math.min(100, status.aiUsagePct)}%`}}
+              />
+            </div>
+          ) : (
+            <div className="mt-1 text-[11px] text-slate-500">بلا حد يومي مقيد</div>
           )}
         </div>
 
-        {status && status.aiDailyLimit > 0 && (
-          <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-            <div
-              className={`h-full transition-all ${
-                status.aiUsagePct >= 90
-                  ? 'bg-red-500'
-                  : status.aiUsagePct >= 75
-                    ? 'bg-amber-500'
-                    : 'bg-[#0B57D0]'
-              }`}
-              style={{width: `${Math.min(100, status.aiUsagePct)}%`}}
-            />
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs text-slate-500">التوكنز المستهلكة</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {status ? formatNum(status.totals.totalTokens) : `${aiStats.avgLatency}ms`}
           </div>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end pt-1">
-          <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pb-2">
-            <input
-              type="checkbox"
-              checked={aiGradingEnabled}
-              onChange={(e) => setAiGradingEnabled(e.target.checked)}
-              className="w-4 h-4 accent-[#0B57D0]"
-            />
-            تفعيل تصحيح المقالي بالذكاء الاصطناعي
-          </label>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-slate-500">الحد اليومي الكلي (0 = بلا حد)</label>
-            <input
-              type="number"
-              min={0}
-              max={100000}
-              value={aiDailyLimit}
-              onChange={(e) => setAiDailyLimit(Number(e.target.value))}
-              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-mono"
-            />
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {status
+              ? `نجح ${formatNum(status.totals.successCalls)} · فشل ${formatNum(status.totals.failedCalls)} · اليوم ${formatNum(status.totals.todayTokens)}`
+              : `نجح ${aiStats.ok} · فشل ${aiStats.failed}`}
           </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-slate-500">حد كل طالب يومياً (0 = بلا حد)</label>
-            <input
-              type="number"
-              min={0}
-              max={1000}
-              value={aiPerStudentDailyLimit}
-              onChange={(e) => setAiPerStudentDailyLimit(Number(e.target.value))}
-              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-mono"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={savingLimits}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer disabled:opacity-50"
-          >
-            <Save className="w-3.5 h-3.5" />
-            {savingLimits ? 'جاري الحفظ...' : 'حفظ الحدود'}
-          </button>
         </div>
-      </form>
-
-      {/* Per-Key Cards */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white inline-flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
-            تفاصيل كل مفتاح ({status?.keys.length ?? 0})
-          </h3>
-          <span className="text-[11px] text-slate-500">
-            لا يتم عرض قيم المفاتيح السرية مطلقاً — يتم تمييزها برقم ومعرّف مشفّر فقط
-          </span>
-        </div>
-
-        {!status || status.keys.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs text-slate-500">
-            {loading
-              ? 'جاري تحميل حالة المفاتيح...'
-              : 'لا توجد مفاتيح مضافة على الخادم بعد. أضف AI_API_KEYS أو AI_API_KEY في متغيرات البيئة ثم أعد النشر.'}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            {status.keys.map((k) => {
-              const reqPct = calcBarPct(k.rateLimits?.remainingRequests ?? null, k.rateLimits?.limitRequests ?? null);
-              const tokPct = calcBarPct(k.rateLimits?.remainingTokens ?? null, k.rateLimits?.limitTokens ?? null);
-              const isBusy = busyKey === k.index || busyKey === -1;
-
-              const statusBadge = (() => {
-                switch (k.status) {
-                  case 'active':
-                    return {label: 'نشط الآن', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'};
-                  case 'ready':
-                    return {label: 'جاهز', cls: 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'};
-                  case 'cooling':
-                    return {
-                      label: `تهدئة (${formatCooldown(k.cooldownRemainingSec)})`,
-                      cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300',
-                    };
-                  case 'disabled':
-                    return {label: 'موقوف يدوياً', cls: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'};
-                  case 'error':
-                    return {label: 'آخر طلب فشل', cls: 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'};
-                }
-              })();
-
-              return (
-                <div
-                  key={k.id}
-                  className={`rounded-xl border bg-white dark:bg-slate-900 p-4 space-y-3 ${
-                    k.isLastActive
-                      ? 'border-emerald-300 dark:border-emerald-700'
-                      : k.isPinned
-                        ? 'border-blue-300 dark:border-blue-700'
-                        : 'border-slate-200 dark:border-slate-800'
-                  }`}
-                >
-                  {/* Card Header */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center justify-center rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-2.5 py-1 text-xs font-mono font-bold">
-                        مفتاح #{k.index}
-                      </span>
-                      <span className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${statusBadge.cls}`}>
-                        {statusBadge.label}
-                      </span>
-                      {k.isPinned && (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-blue-100 dark:bg-blue-950/60 px-2 py-0.5 text-[11px] font-semibold text-[#0B57D0] dark:text-blue-300">
-                          <Pin className="w-3 h-3" /> أساسي مثبّت
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] font-mono text-slate-400">
-                      ID: {k.id.slice(0, 8)} · {k.source}
-                    </span>
-                  </div>
-
-                  {/* Call & Token Metrics */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-2.5">
-                      <div className="text-[10px] text-slate-500">النداءات</div>
-                      <div className="font-mono font-bold tabular-nums mt-0.5">{formatNum(k.totalCalls)}</div>
-                      <div className="text-[10px] text-slate-500 tabular-nums">اليوم: {formatNum(k.todayCalls)}</div>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-2.5">
-                      <div className="text-[10px] text-slate-500">نجاح / فشل</div>
-                      <div className="font-mono font-bold tabular-nums mt-0.5">
-                        <span className="text-emerald-600">{formatNum(k.successCalls)}</span>
-                        {' / '}
-                        <span className="text-red-600">{formatNum(k.failedCalls)}</span>
-                      </div>
-                      <div className="text-[10px] text-slate-500 tabular-nums">
-                        زمن: {k.avgLatencyMs !== null ? `${k.avgLatencyMs}ms` : '—'}
-                      </div>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-2.5">
-                      <div className="text-[10px] text-slate-500">توكنز مستهلكة</div>
-                      <div className="font-mono font-bold tabular-nums mt-0.5">{formatNum(k.totalTokens)}</div>
-                      <div className="text-[10px] text-slate-500 tabular-nums">اليوم: {formatNum(k.todayTokens)}</div>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-2.5">
-                      <div className="text-[10px] text-slate-500">آخر استخدام</div>
-                      <div className="font-mono font-bold tabular-nums mt-0.5 text-[11px]">{formatTimeShort(k.lastUsedAt)}</div>
-                      <div className="text-[10px] text-slate-500">
-                        دخول/خروج: {formatNum(k.promptTokens)}/{formatNum(k.completionTokens)}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Live Provider Quota Headers */}
-                  <div className="rounded-lg border border-slate-100 dark:border-slate-800 p-3 space-y-2">
-                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      <span>الصلاحية والكوتا الحية من المزوّد (Groq / OpenAI Headers)</span>
-                      {k.rateLimits && (
-                        <span className="text-[10px] font-mono text-slate-400">
-                          {formatTimeShort(k.rateLimits.updatedAt)}
-                        </span>
-                      )}
-                    </div>
-
-                    {!k.rateLimits ? (
-                      <div className="text-[11px] text-slate-400">
-                        اضغط «فحص» أو نفّذ طلباً بهذا المفتاح لقراءة المتبقي من الطلبات والتوكنز مباشرة من المزوّد.
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-500">الطلبات المتبقية</span>
-                            <span className="font-mono font-semibold tabular-nums">
-                              {formatNum(k.rateLimits.remainingRequests)} / {formatNum(k.rateLimits.limitRequests)}
-                            </span>
-                          </div>
-                          {reqPct !== null && (
-                            <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                              <div
-                                className={`h-full ${reqPct <= 15 ? 'bg-red-500' : reqPct <= 35 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                                style={{width: `${reqPct}%`}}
-                              />
-                            </div>
-                          )}
-                          {k.rateLimits.resetRequests && (
-                            <div className="text-[10px] text-slate-400 font-mono">
-                              يتجدد خلال: {k.rateLimits.resetRequests}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-500">التوكنز المتبقية</span>
-                            <span className="font-mono font-semibold tabular-nums">
-                              {formatNum(k.rateLimits.remainingTokens)} / {formatNum(k.rateLimits.limitTokens)}
-                            </span>
-                          </div>
-                          {tokPct !== null && (
-                            <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                              <div
-                                className={`h-full ${tokPct <= 15 ? 'bg-red-500' : tokPct <= 35 ? 'bg-amber-500' : 'bg-[#0B57D0]'}`}
-                                style={{width: `${tokPct}%`}}
-                              />
-                            </div>
-                          )}
-                          {k.rateLimits.resetTokens && (
-                            <div className="text-[10px] text-slate-400 font-mono">
-                              يتجدد خلال: {k.rateLimits.resetTokens}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {k.lastError && (
-                    <div className="rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 px-3 py-2 text-[11px] text-red-700 dark:text-red-300 flex items-start gap-2">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      <span className="break-words">{k.lastError}</span>
-                    </div>
-                  )}
-
-                  {/* Per-Key Controls */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={isBusy || testingAll}
-                      onClick={() => void handleTestKeys({keyIndex: k.index})}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                    >
-                      <Zap className="w-3 h-3 text-[#0B57D0]" />
-                      فحص الآن
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleControl(k.isPinned ? 'unpin' : 'pin', k.isPinned ? undefined : k.index)}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
-                        k.isPinned
-                          ? 'border-blue-300 bg-blue-50 text-[#0B57D0] dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300'
-                          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      {k.isPinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-                      {k.isPinned ? 'فك التثبيت' : 'تثبيت كأساسي'}
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleControl(k.manuallyDisabled ? 'resume' : 'pause', k.index)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                    >
-                      {k.manuallyDisabled ? (
-                        <>
-                          <PlayCircle className="w-3 h-3 text-emerald-600" /> تشغيل
-                        </>
-                      ) : (
-                        <>
-                          <PauseCircle className="w-3 h-3 text-amber-600" /> إيقاف مؤقت
-                        </>
-                      )}
-                    </button>
-
-                    {k.cooldownRemainingSec > 0 && !k.manuallyDisabled && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleControl('clear_cooldown', k.index)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950/30 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 cursor-pointer disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="w-3 h-3" />
-                        فك التهدئة
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleControl('reset_stats', k.index)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      تصفير
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
       </div>
 
-      {/* Recent Failover & Key Activity Log */}
-      {status && status.recentEvents.length > 0 && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-            <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-              سجل التبديل وأحداث المفاتيح الأخيرة ({status.recentEvents.length})
-            </h3>
-            <span className="text-[10px] text-slate-400">آخر 40 حدث في الجلسة الحالية</span>
-          </div>
-          <table className="w-full text-xs text-right">
-            <thead>
-              <tr className="border-b border-slate-100 dark:border-slate-800 text-slate-500 text-[11px]">
-                <th className="py-2 px-4">الوقت</th>
-                <th className="py-2 px-4">المفتاح</th>
-                <th className="py-2 px-4">الحدث</th>
-                <th className="py-2 px-4">التفاصيل</th>
-                <th className="py-2 px-4">الزمن</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {status.recentEvents.slice(0, 20).map((ev) => (
-                <tr key={ev.id}>
-                  <td className="py-2 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                    {formatTimeShort(ev.at)}
-                  </td>
-                  <td className="py-2 px-4 font-mono font-semibold whitespace-nowrap">
-                    {ev.keyIndex ? `#${ev.keyIndex}` : 'الكل'}
-                  </td>
-                  <td className="py-2 px-4 whitespace-nowrap">
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                        ev.event === 'error'
-                          ? 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-                          : ev.event === 'failover'
-                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
-                            : ev.event === 'success' || ev.event === 'test' || ev.event === 'enabled'
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                      }`}
+      {/* Sub-navigation Tabs (keeps the page calm & organized) */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800">
+        {(
+          [
+            {id: 'keys', label: 'المفاتيح والكوتا', icon: <Activity className="w-4 h-4" />},
+            {id: 'settings', label: 'الإعدادات والحدود', icon: <ShieldCheck className="w-4 h-4" />},
+            {id: 'logs', label: `السجلات (${aiLogs.length})`, icon: <Clock className="w-4 h-4" />},
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setSubTab(t.id)}
+            className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
+              subTab === t.id
+                ? 'border-[#0B57D0] text-[#0B57D0] dark:text-blue-400'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            {t.icon}
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* SUB-TAB 1: KEYS & QUOTA */}
+      {subTab === 'keys' && (
+        <div className="space-y-4">
+          {!isFullAdmin ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30 p-4 text-xs text-amber-900 dark:text-amber-200">
+              عرض والتحكم في المفاتيح متاح لحساب المدير الكامل فقط. يمكنك مراجعة تبويب «السجلات» لمتابعة أداء الذكاء الاصطناعي.
+            </div>
+          ) : !status || status.keys.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-2">
+              <Sparkles className="w-7 h-7 text-slate-300 mx-auto" />
+              <div className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                {loading ? 'جاري قراءة حالة المفاتيح...' : 'لا توجد مفاتيح AI مضبوطة على هذا الخادم'}
+              </div>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                أضف <span className="font-mono">AI_API_KEYS</span> في متغيرات Vercel (مفصولة بفاصلة أو سطر جديد) ثم أعد النشر ليتم التبديل التلقائي بينها.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Clean single table */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+                <table className="w-full text-xs text-right min-w-[780px]">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-slate-500">
+                      <th className="py-3 px-4 font-semibold">المفتاح</th>
+                      <th className="py-3 px-4 font-semibold">الحالة</th>
+                      <th className="py-3 px-4 font-semibold">النداءات والسرعة</th>
+                      <th className="py-3 px-4 font-semibold">التوكنز المستهلكة</th>
+                      <th className="py-3 px-4 font-semibold">المتبقي من المزوّد (الطلبات)</th>
+                      <th className="py-3 px-4 font-semibold">المتبقي من المزوّد (التوكنز)</th>
+                      <th className="py-3 px-4 font-semibold text-left">التحكم</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {status.keys.map((k) => {
+                      const meta = statusMeta(k);
+                      const reqP = quotaPct(k.rateLimits?.remainingRequests, k.rateLimits?.limitRequests);
+                      const tokP = quotaPct(k.rateLimits?.remainingTokens, k.rateLimits?.limitTokens);
+                      const isBusy = busyKey === k.index || busyKey === -1;
+
+                      return (
+                        <tr key={k.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-slate-900 dark:text-white">#{k.index}</span>
+                              {k.isPinned && (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-blue-100 dark:bg-blue-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-[#0B57D0] dark:text-blue-300">
+                                  <Pin className="w-2.5 h-2.5" /> أساسي
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                              {k.id.slice(0, 8)} · {k.source}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4">
+                            <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${meta.cls}`}>
+                              <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+                              {meta.label}
+                            </span>
+                            {k.lastError && (
+                              <div className="mt-1 max-w-[190px] truncate text-[10px] text-red-600 dark:text-red-400" title={k.lastError}>
+                                {k.lastError}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
+                            <div className="font-semibold text-slate-800 dark:text-slate-100">
+                              {formatNum(k.totalCalls)}
+                              <span className="text-[10px] font-normal text-slate-400">
+                                {' '}({formatNum(k.successCalls)}✓ / {formatNum(k.failedCalls)}✕)
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              {k.avgLatencyMs !== null ? `سرعة: ${k.avgLatencyMs}ms` : 'لم يُستخدم بعد'}
+                              {k.lastUsedAt ? ` · ${formatTimeShort(k.lastUsedAt)}` : ''}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
+                            <div className="font-semibold text-slate-800 dark:text-slate-100">
+                              {formatNum(k.totalTokens)}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              اليوم: {formatNum(k.todayTokens)} ({formatNum(k.promptTokens)}↓ / {formatNum(k.completionTokens)}↑)
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4 font-mono tabular-nums min-w-[140px]">
+                            {k.rateLimits ? (
+                              <div className="space-y-1">
+                                <div className="text-[11px] font-semibold">
+                                  {quotaText(k.rateLimits.remainingRequests, k.rateLimits.limitRequests)}
+                                </div>
+                                {reqP !== null && (
+                                  <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                    <div
+                                      className={`h-full ${reqP <= 15 ? 'bg-red-500' : reqP <= 35 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                                      style={{width: `${reqP}%`}}
+                                    />
+                                  </div>
+                                )}
+                                {k.rateLimits.resetRequests && (
+                                  <div className="text-[10px] text-slate-400 font-sans">تجدد: {k.rateLimits.resetRequests}</div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 font-sans">اضغط فحص للقراءة</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4 font-mono tabular-nums min-w-[140px]">
+                            {k.rateLimits ? (
+                              <div className="space-y-1">
+                                <div className="text-[11px] font-semibold">
+                                  {quotaText(k.rateLimits.remainingTokens, k.rateLimits.limitTokens)}
+                                </div>
+                                {tokP !== null && (
+                                  <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                    <div
+                                      className={`h-full ${tokP <= 15 ? 'bg-red-500' : tokP <= 35 ? 'bg-amber-500' : 'bg-[#0B57D0]'}`}
+                                      style={{width: `${tokP}%`}}
+                                    />
+                                  </div>
+                                )}
+                                {k.rateLimits.resetTokens && (
+                                  <div className="text-[10px] text-slate-400 font-sans">تجدد: {k.rateLimits.resetTokens}</div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 font-sans">اضغط فحص للقراءة</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy || testingAll}
+                                onClick={() => void handleTestKeys({keyIndex: k.index})}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-[#0B57D0] dark:text-blue-400 cursor-pointer disabled:opacity-40"
+                                title="فحص المفتاح وقراءة الكوتا الحية"
+                              >
+                                <Zap className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleControl(k.isPinned ? 'unpin' : 'pin', k.isPinned ? undefined : k.index)}
+                                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer disabled:opacity-40 ${
+                                  k.isPinned
+                                    ? 'border-blue-300 bg-blue-50 text-[#0B57D0] dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                                title={k.isPinned ? 'فك التثبيت والرجوع للتلقائي' : 'تثبيت كمفتاح أساسي أول'}
+                              >
+                                {k.isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleControl(k.manuallyDisabled ? 'resume' : 'pause', k.index)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+                                title={k.manuallyDisabled ? 'تشغيل المفتاح' : 'إيقاف المفتاح يدوياً'}
+                              >
+                                {k.manuallyDisabled ? (
+                                  <PlayCircle className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                                )}
+                              </button>
+
+                              {k.cooldownRemainingSec > 0 && !k.manuallyDisabled && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleControl('clear_cooldown', k.index)}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-40"
+                                  title="فك التهدئة الآن"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Quiet helper footer + bulk actions */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 px-4 py-3 text-[11px] text-slate-600 dark:text-slate-400">
+                <span>
+                  النظام يبدّل تلقائياً بين المفاتيح المتاحة عند نفاد الكوتا أو حدوث خطأ. يتم حماية المفاتيح ولا تظهر قيمها السرية أبداً.
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {status.pool.pinnedKeyIndex && (
+                    <button
+                      type="button"
+                      onClick={() => void handleControl('unpin')}
+                      disabled={busyKey !== null}
+                      className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline cursor-pointer"
                     >
-                      {ev.event}
-                    </span>
-                  </td>
-                  <td className="py-2 px-4 text-slate-700 dark:text-slate-300">{ev.detail}</td>
-                  <td className="py-2 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                    {ev.latencyMs !== null ? `${ev.latencyMs}ms` : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      الرجوع للوضع التلقائي
+                    </button>
+                  )}
+                  {status.pool.coolingDown > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleControl('clear_cooldown')}
+                      disabled={busyKey !== null}
+                      className="font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                    >
+                      فك التهدئة للكل
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleControl('reset_stats')}
+                    disabled={busyKey !== null}
+                    className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    تصفير عدادات الجلسة
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 2: SETTINGS & LIMITS */}
+      {subTab === 'settings' && (
+        <form
+          onSubmit={handleSaveAiLimits}
+          className="max-w-2xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5"
+        >
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">إعدادات وحدود الذكاء الاصطناعي</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              تُحفظ هذه الإعدادات بشكل دائم في قاعدة البيانات وتُطبَّق فوراً على جميع الطلاب والمعلمين.
+            </p>
+          </div>
+
+          <label className="flex items-start gap-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!isFullAdmin}
+              checked={aiGradingEnabled}
+              onChange={(e) => setAiGradingEnabled(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-[#0B57D0]"
+            />
+            <div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                تفعيل التصحيح الذكي للأسئلة المقالية
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                عند إيقافه، تُرسل إجابات الطلاب المقالية مباشرة للمراجعة اليدوية من المعلم أو الإدارة.
+              </div>
+            </div>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200">الحد اليومي الكلي للمنصة</label>
+              <input
+                type="number"
+                min={0}
+                max={100000}
+                disabled={!isFullAdmin}
+                value={aiDailyLimit}
+                onChange={(e) => setAiDailyLimit(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+              />
+              <p className="text-[11px] text-slate-500">أقصى عدد طلبات AI للمنصة كلها يومياً (0 = بلا حد).</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200">الحد اليومي لكل طالب</label>
+              <input
+                type="number"
+                min={0}
+                max={1000}
+                disabled={!isFullAdmin}
+                value={aiPerStudentDailyLimit}
+                onChange={(e) => setAiPerStudentDailyLimit(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+              />
+              <p className="text-[11px] text-slate-500">يمنع استهلاك طالب واحد لكل الكوتا اليومية (0 = بلا حد).</p>
+            </div>
+          </div>
+
+          {isFullAdmin && (
+            <button
+              type="submit"
+              disabled={savingLimits}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0B57D0] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#0842A0] cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-4 h-4" />
+              {savingLimits ? 'جاري الحفظ...' : 'حفظ الإعدادات'}
+            </button>
+          )}
+        </form>
+      )}
+
+      {/* SUB-TAB 3: LOGS */}
+      {subTab === 'logs' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-1">
+              <button
+                type="button"
+                onClick={() => setLogView('events')}
+                className={`rounded-md px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                  logView === 'events'
+                    ? 'bg-white dark:bg-slate-800 text-[#0B57D0] dark:text-blue-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                أحداث المفاتيح والتبديل ({status?.recentEvents.length ?? 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setLogView('firestore')}
+                className={`rounded-md px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                  logView === 'firestore'
+                    ? 'bg-white dark:bg-slate-800 text-[#0B57D0] dark:text-blue-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                السجل الدائم ({aiLogs.length})
+              </button>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              متوسط زمن الرد الدائم: <strong className="font-mono">{aiStats.avgLatency}ms</strong>
+            </span>
+          </div>
+
+          {logView === 'events' ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <table className="w-full text-xs text-right">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-2.5 px-4">الوقت</th>
+                    <th className="py-2.5 px-4">المفتاح</th>
+                    <th className="py-2.5 px-4">الحدث</th>
+                    <th className="py-2.5 px-4">التفاصيل</th>
+                    <th className="py-2.5 px-4">الزمن</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {!status || status.recentEvents.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-500">
+                        لا توجد أحداث مسجلة في هذه الجلسة بعد.
+                      </td>
+                    </tr>
+                  ) : (
+                    status.recentEvents.map((ev) => (
+                      <tr key={ev.id}>
+                        <td className="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">{formatTimeShort(ev.at)}</td>
+                        <td className="py-2.5 px-4 font-mono font-semibold whitespace-nowrap">{ev.keyIndex ? `#${ev.keyIndex}` : 'الكل'}</td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              ev.event === 'error'
+                                ? 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                                : ev.event === 'failover'
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                  : ev.event === 'success' || ev.event === 'test' || ev.event === 'enabled'
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                    : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {ev.event}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300">{ev.detail}</td>
+                        <td className="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">
+                          {ev.latencyMs !== null ? `${ev.latencyMs}ms` : '—'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+              <table className="w-full text-xs text-right">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-2.5 px-4">النموذج</th>
+                    <th className="py-2.5 px-4">النتيجة</th>
+                    <th className="py-2.5 px-4">الزمن</th>
+                    <th className="py-2.5 px-4">الخطأ</th>
+                    <th className="py-2.5 px-4">التاريخ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {aiLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-500">
+                        لا توجد سجلات استخدام دائمة بعد.
+                      </td>
+                    </tr>
+                  ) : (
+                    aiLogs.slice(0, 40).map((log) => (
+                      <tr key={log.id}>
+                        <td className="py-2.5 px-4 font-mono">{log.model}</td>
+                        <td className={`py-2.5 px-4 font-semibold ${log.success ? 'text-emerald-700' : 'text-red-600'}`}>
+                          {log.success ? 'نجح' : 'فشل'}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono tabular-nums">{log.latencyMs}ms</td>
+                        <td className="py-2.5 px-4 text-slate-500 max-w-xs truncate">{log.errorMessage || '—'}</td>
+                        <td className="py-2.5 px-4 text-slate-500 tabular-nums">{formatArabicDate(log.createdAt)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
       {status?.note && (
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
-          ملاحظة: {status.note}
-        </p>
+        <p className="text-[11px] text-slate-400 px-1">{status.note}</p>
       )}
     </div>
   );

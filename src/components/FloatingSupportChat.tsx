@@ -782,10 +782,13 @@ export const FloatingSupportChat: React.FC = () => {
 
   const libraryUnreadCount = useMemo(() => {
     if (isAdmin) {
-      return libraryThreads.reduce((acc, t) => acc + (t.unreadForLibrary || 0), 0);
+      return libraryThreads.reduce(
+        (acc, t) => acc + (t.userUid === userUid ? t.unreadForUser || 0 : t.unreadForLibrary || 0),
+        0,
+      );
     }
     return libraryThreads.reduce((acc, t) => acc + (t.unreadForUser || 0), 0);
-  }, [isAdmin, libraryThreads]);
+  }, [isAdmin, libraryThreads, userUid]);
 
   const badgeCount = supportUnreadCount + libraryUnreadCount;
 

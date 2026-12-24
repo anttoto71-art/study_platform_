@@ -3532,99 +3532,16 @@ export const AdminPage: React.FC = () => {
         )}
 
         {tab === 'ai' && (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-bold text-slate-900 dark:text-white">حالة الذكاء الاصطناعي</h2>
-                <p className="text-xs text-slate-500">المزوّد: Groq (متوافق مع OpenAI) — النموذج الافتراضي لتصحيح المقالي وقراءة Word: openai/gpt-oss-120b</p>
-              </div>
-              <button
-                onClick={() => void handleTestAi()}
-                className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer"
-              >
-                اختبار الاتصال المباشر
-              </button>
-            </div>
-
-            {aiHealthResult && (
-              <div
-                className={`rounded-xl border p-4 text-sm ${
-                  aiHealthResult.ok
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300'
-                    : 'border-red-200 bg-red-50 text-red-900 dark:bg-red-950/30 dark:border-red-800 dark:text-red-300'
-                }`}
-              >
-                {aiHealthResult.message} ({aiHealthResult.latencyMs}ms)
-              </div>
-            )}
-
-            <AdminAiControlPanel
-              settings={settings}
-              userUid={user?.uid || null}
-              isFullAdmin={isFullAdmin}
-              onRefreshSettings={refreshSettings}
-              onRecordAudit={recordAudit}
-              showToast={showToast}
-            />
-
-            <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-3">
-                سجل استخدام الذكاء الاصطناعي الدائم (Firestore)
-              </h3>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs text-slate-500">إجمالي النداءات</div>
-                <div className="text-2xl font-bold font-mono tabular-nums mt-1">{aiStats.total}</div>
-              </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs text-slate-500">نجاح</div>
-                <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">{aiStats.ok}</div>
-              </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs text-slate-500">فشل</div>
-                <div className="text-2xl font-bold font-mono tabular-nums text-red-700 dark:text-red-400 mt-1">{aiStats.failed}</div>
-              </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs text-slate-500">متوسط زمن الرد</div>
-                <div className="text-2xl font-bold font-mono tabular-nums mt-1">{aiStats.avgLatency}ms</div>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-              <table className="w-full text-xs text-right">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                    <th className="py-3 px-4">النموذج</th>
-                    <th className="py-3 px-4">النتيجة</th>
-                    <th className="py-3 px-4">الزمن</th>
-                    <th className="py-3 px-4">الخطأ</th>
-                    <th className="py-3 px-4">التاريخ</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {aiLogs.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="py-8 text-center text-slate-500">لا توجد سجلات استخدام بعد.</td>
-                    </tr>
-                  ) : (
-                    aiLogs.slice(0, 30).map((log) => (
-                      <tr key={log.id}>
-                        <td className="py-2.5 px-4 font-mono">{log.model}</td>
-                        <td className={`py-2.5 px-4 font-semibold ${log.success ? 'text-emerald-700' : 'text-red-600'}`}>
-                          {log.success ? 'نجح' : 'فشل'}
-                        </td>
-                        <td className="py-2.5 px-4 font-mono tabular-nums">{log.latencyMs}ms</td>
-                        <td className="py-2.5 px-4 text-slate-500 max-w-xs truncate">{log.errorMessage || '—'}</td>
-                        <td className="py-2.5 px-4 text-slate-500 tabular-nums">{formatArabicDate(log.createdAt)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <AdminAiControlPanel
+            settings={settings}
+            userUid={user?.uid || null}
+            isFullAdmin={isFullAdmin}
+            aiLogs={aiLogs}
+            aiStats={aiStats}
+            onRefreshSettings={refreshSettings}
+            onRecordAudit={recordAudit}
+            showToast={showToast}
+          />
         )}
 
         {tab === 'alerts' && (
