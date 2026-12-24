@@ -38,12 +38,13 @@ export function stripFileExtension(fileName: string): string {
     .trim();
 }
 
-export function validateLibraryFile(file: File): string | null {
+export function validateLibraryFile(file: File, maxSizeMb: number = MAX_UPLOAD_SIZE_MB): string | null {
   if (!file || file.size <= 0) {
     return 'الملف فارغ أو غير صالح.';
   }
-  if (file.size > MAX_UPLOAD_SIZE_BYTES) {
-    return `حجم الملف (${(file.size / (1024 * 1024)).toFixed(1)} MB) يتجاوز الحد الأقصى المسموح (${MAX_UPLOAD_SIZE_MB} MB). استخدم رابط Google Drive للملفات الأكبر.`;
+  const safeMaxMb = Math.max(1, maxSizeMb);
+  if (file.size > safeMaxMb * 1024 * 1024) {
+    return `حجم الملف (${(file.size / (1024 * 1024)).toFixed(1)} MB) يتجاوز الحد الأقصى المسموح للملف الواحد (${safeMaxMb} MB).`;
   }
   const ext = getFileExtension(file.name);
   if (!ALLOWED_EXTENSIONS.includes(ext)) {

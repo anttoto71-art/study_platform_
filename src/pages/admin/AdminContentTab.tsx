@@ -2,9 +2,13 @@ import React, {useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Copy,
   ExternalLink,
   FolderSync,
+  HardDrive,
   Link as LinkIcon,
   Pencil,
   Plus,
@@ -13,33 +17,38 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import {collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc} from 'firebase/firestore';
+import {collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc, writeBatch} from 'firebase/firestore';
 import {db} from '../../lib/firebase';
 import {useApp} from '../../contexts/AppContext';
 import {
+  ADMIN_MAX_UPLOAD_MB,
   getCategoryLabel,
   getGradeName,
   getGradeShort,
   GRADES,
   LIBRARY_CATEGORIES,
+  TEACHER_APPROVAL_THRESHOLD_MB,
+  TEACHER_DAILY_QUOTA_MB,
+  TEACHER_TOTAL_QUOTA_MB,
   type LibraryCategory,
   type LibraryItem,
+  type PendingLibraryUpload,
 } from '../../types';
 import {
   ACCEPT_ATTR,
   extractGoogleDriveFileId,
-  MAX_UPLOAD_SIZE_MB,
   stripFileExtension,
   validateLibraryFile,
 } from '../../utils/fileStorage';
 import {
   checkContentDriveServerStatus,
+  deleteDriveContentFileViaServer,
   DRIVE_ROOT_FOLDER_ID,
   DriveAuthExpiredError,
+  finalizeDriveContentFileViaServer,
   getLibraryDrivePath,
   scanDriveContentViaServer,
   scanLibraryFilesInDrive,
-  trashDriveContentFileViaServer,
   trashDriveFile,
   uploadContentFileToDriveViaServer,
   uploadFileToDrive,
@@ -71,8 +80,14 @@ interface PendingSyncPlan {
   totalScanned: number;
 }
 
+interface DeleteTarget {
+  item: LibraryItem | PendingLibraryUpload;
+  collection: 'libraryItems' | 'pendingLibraryUploads';
+}
+
 interface Props {
   items: LibraryItem[];
+  pendingUploads?: PendingLibraryUpload[];
   isFullAdmin: boolean;
   isTeacher?: boolean;
   teacherName?: string;
@@ -83,6 +98,59 @@ interface Props {
   onRefresh: () => Promise<void>;
   onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+function getCairoDayStartMs(nowMs: number = Date.now()): number {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const parts = fmt.formatToParts(new Date(nowMs));
+  const y = Number(parts.find((p) => p.type === 'year')?.value || '1970');
+  const m = Number(parts.find((p) => p.type === 'month')?.value || '1');
+  const d = Number(parts.find((p) => p.type === 'day')?.value || '1');
+  const utcAsLocal = new Date(
+    new Date(nowMs).toLocaleString('en-US', {timeZone: 'Africa/Cairo'}),
+  ).getTime();
+  const utcNow = new Date(
+    new Date(nowMs).toLocaleString('en-US', {timeZone: 'UTC'}),
+  ).getTime();
+  return Date.UTC(y, m - 1, d, 0, 0, 0, 0) - (utcAsLocal - utcNow);
+}
+
+function getTimestampMs(v: unknown): number {
+  if (!v) return 0;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'string') {
+    const parsed = Date.parse(v);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (typeof v === 'object') {
+    const t = v as {toMillis?: () => number; seconds?: number};
+    if (typeof t.toMillis === 'function') return t.toMillis();
+    if (typeof t.seconds === 'number') return t.seconds * 1000;
+  }
+  return 0;
+}
+
+function formatSizeMb(mb: number): string {
+  const safe = Number.isFinite(mb) && mb > 0 ? mb : 0;
+  return safe >= 10 ? `${safe.toFixed(1)} MB` : `${safe.toFixed(2)} MB`;
+}
+
+function resolveItemDriveId(item: {driveFileId?: string; fileUrl: string}): string | null {
+  return item.driveFileId?.trim() || extractGoogleDriveFileId(item.fileUrl) || null;
+}
+
+function getItemMb(item: {fileSizeMb?: number; fileSizeBytes?: number}): number {
+  if (typeof item.fileSizeBytes === 'number' && Number.isFinite(item.fileSizeBytes) && item.fileSizeBytes > 0) {
+    return item.fileSizeBytes / (1024 * 1024);
+  }
+  return typeof item.fileSizeMb === 'number' && Number.isFinite(item.fileSizeMb) && item.fileSizeMb > 0
+    ? item.fileSizeMb
+    : 0;
 }
 
 const GoogleIcon: React.FC = () => (
@@ -96,6 +164,7 @@ const GoogleIcon: React.FC = () => (
 
 export const AdminContentTab: React.FC<Props> = ({
   items,
+  pendingUploads = [],
   isFullAdmin,
   isTeacher = false,
   teacherName = '',
@@ -200,11 +269,124 @@ export const AdminContentTab: React.FC<Props> = ({
   const [uploadError, setUploadError] = useState<string>('');
 
   // Row inline controls & explicit Drive delete confirmation modal
-  const [deleteCandidate, setDeleteCandidate] = useState<LibraryItem | null>(null);
-  const [deleteAlsoFromDrive, setDeleteAlsoFromDrive] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteAlsoFromDrive, setDeleteAlsoFromDrive] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [expandedTeacherUid, setExpandedTeacherUid] = useState<string | null>(null);
   const [copyingItem, setCopyingItem] = useState<LibraryItem | null>(null);
   const [copyTargetGrade, setCopyTargetGrade] = useState<number>(defaultGradeId);
+
+  const maxSingleFileMb = isTeacher && !isFullAdmin ? TEACHER_DAILY_QUOTA_MB : ADMIN_MAX_UPLOAD_MB;
+
+  // Teacher's own quota stats (combines approved libraryItems + pending >100 MB uploads)
+  const teacherQuotaStats = useMemo(() => {
+    const dayStartMs = getCairoDayStartMs(Date.now());
+    const seen = new Map<string, {mb: number; createdMs: number}>();
+    for (const it of items) {
+      seen.set(`lib_${it.id}`, {mb: getItemMb(it), createdMs: getTimestampMs(it.createdAt)});
+    }
+    for (const p of pendingUploads) {
+      seen.set(`pend_${p.id}`, {mb: getItemMb(p), createdMs: getTimestampMs(p.createdAt)});
+    }
+    let totalMb = 0;
+    let dailyMb = 0;
+    for (const entry of seen.values()) {
+      totalMb += entry.mb;
+      if (entry.createdMs >= dayStartMs) dailyMb += entry.mb;
+    }
+    return {
+      totalMb: Math.round(totalMb * 100) / 100,
+      dailyMb: Math.round(dailyMb * 100) / 100,
+      totalPct: Math.min(100, Math.round((totalMb / TEACHER_TOTAL_QUOTA_MB) * 100)),
+      dailyPct: Math.min(100, Math.round((dailyMb / TEACHER_DAILY_QUOTA_MB) * 100)),
+      remainingTotalMb: Math.max(0, Math.round((TEACHER_TOTAL_QUOTA_MB - totalMb) * 100) / 100),
+      remainingDailyMb: Math.max(0, Math.round((TEACHER_DAILY_QUOTA_MB - dailyMb) * 100) / 100),
+    };
+  }, [items, pendingUploads]);
+
+  // Admin per-teacher storage dashboard rows (includes both approved & pending uploads)
+  const teacherStorageRows = useMemo(() => {
+    if (!isFullAdmin || isTeacher) return [];
+    const dayStartMs = getCairoDayStartMs(Date.now());
+    const teacherNameByUid = new Map<string, string>();
+    const map = new Map<
+      string,
+      {
+        uid: string;
+        displayName: string;
+        approvedItems: LibraryItem[];
+        pendingItems: PendingLibraryUpload[];
+        totalMb: number;
+        dailyMb: number;
+      }
+    >();
+
+    for (const t of teachers) {
+      teacherNameByUid.set(t.uid, t.displayName);
+      map.set(t.uid, {
+        uid: t.uid,
+        displayName: t.displayName,
+        approvedItems: [],
+        pendingItems: [],
+        totalMb: 0,
+        dailyMb: 0,
+      });
+    }
+
+    const ensureRow = (uid: string, fallbackName: string) => {
+      let row = map.get(uid);
+      if (!row) {
+        row = {
+          uid,
+          displayName: teacherNameByUid.get(uid) || fallbackName || 'معلم',
+          approvedItems: [],
+          pendingItems: [],
+          totalMb: 0,
+          dailyMb: 0,
+        };
+        map.set(uid, row);
+      }
+      return row;
+    };
+
+    for (const it of items) {
+      const ownerUid = it.teacherUid || (it.createdBy !== adminUid ? it.createdBy : '');
+      if (!ownerUid) continue;
+      if (it.teacherUid || teacherNameByUid.has(ownerUid) || it.teacherName) {
+        const row = ensureRow(ownerUid, it.teacherName || 'معلم');
+        row.approvedItems.push(it);
+        const mb = getItemMb(it);
+        row.totalMb += mb;
+        if (getTimestampMs(it.createdAt) >= dayStartMs) row.dailyMb += mb;
+      }
+    }
+
+    for (const p of pendingUploads) {
+      const ownerUid = p.teacherUid || p.createdBy;
+      if (!ownerUid) continue;
+      const row = ensureRow(ownerUid, p.teacherName || 'معلم');
+      row.pendingItems.push(p);
+      const mb = getItemMb(p);
+      row.totalMb += mb;
+      if (getTimestampMs(p.createdAt) >= dayStartMs) row.dailyMb += mb;
+    }
+
+    return Array.from(map.values())
+      .map((r) => ({
+        ...r,
+        totalMb: Math.round(r.totalMb * 100) / 100,
+        dailyMb: Math.round(r.dailyMb * 100) / 100,
+        totalPct: Math.min(100, Math.round((r.totalMb / TEACHER_TOTAL_QUOTA_MB) * 100)),
+        dailyPct: Math.min(100, Math.round((r.dailyMb / TEACHER_DAILY_QUOTA_MB) * 100)),
+      }))
+      .sort((a, b) => b.pendingItems.length - a.pendingItems.length || b.totalMb - a.totalMb);
+  }, [isFullAdmin, isTeacher, teachers, items, pendingUploads, adminUid]);
+
+  const totalTeachersUsedMb = useMemo(
+    () => Math.round(teacherStorageRows.reduce((sum, r) => sum + r.totalMb, 0) * 100) / 100,
+    [teacherStorageRows],
+  );
 
   const effectiveTeacher = useMemo(() => {
     if (isTeacher) {
@@ -300,7 +482,7 @@ export const AdminContentTab: React.FC<Props> = ({
     setUploadError('');
     const valid: File[] = [];
     for (const file of Array.from(list)) {
-      const err = validateLibraryFile(file);
+      const err = validateLibraryFile(file, maxSingleFileMb);
       if (err) {
         setUploadError(`${file.name}: ${err}`);
       } else {
@@ -479,6 +661,7 @@ export const AdminContentTab: React.FC<Props> = ({
             subject: (f.subject || activeSubjectNames[0] || 'عربي').slice(0, 80),
             description: '',
             fileUrl: f.viewUrl,
+            ...(f.id ? {driveFileId: f.id} : {}),
             fileSizeMb: f.sizeMb,
             pagesCount: 0,
             orderIndex: items.length + importedCount + 1,
@@ -586,7 +769,7 @@ export const AdminContentTab: React.FC<Props> = ({
     const safePages = Math.round(Math.max(0, Math.min(5000, Number(pagesCount) || 0)));
     const safeOrder = Math.round(Math.max(0, Math.min(10000, Number(orderIndex) || 1)));
 
-    const uploadViaServerOrFallback = async (file: File, targetGrade: number) => {
+    const uploadViaServerOrFallback = async (file: File, targetGrade: number, batchTotalBytes?: number) => {
       const idToken = user ? await user.getIdToken().catch(() => null) : null;
       if (idToken) {
         const srvRes = await uploadContentFileToDriveViaServer({
@@ -595,6 +778,7 @@ export const AdminContentTab: React.FC<Props> = ({
           subject: cleanSubject,
           gradeId: targetGrade,
           category,
+          ...(typeof batchTotalBytes === 'number' && batchTotalBytes > 0 ? {batchTotalBytes} : {}),
           ...(isFullAdmin && effectiveTeacher.driveFolderName
             ? {teacherFolderName: effectiveTeacher.driveFolderName}
             : {}),
@@ -634,11 +818,19 @@ export const AdminContentTab: React.FC<Props> = ({
       try {
         let nextUrl = fileUrl.trim().slice(0, 1000);
         let nextSizeMb: number | undefined;
+        let nextDriveFileId: string | undefined;
         if (uploadMode === 'upload' && selectedFiles.length > 0) {
-          setUploadingLabel(`جاري رفع ${selectedFiles[0].name}...`);
-          const res = await uploadViaServerOrFallback(selectedFiles[0], gradeId);
+          const replaceFile = selectedFiles[0];
+          if (isTeacher && !isFullAdmin && replaceFile.size > TEACHER_APPROVAL_THRESHOLD_MB * 1024 * 1024) {
+            setUploadError(`استبدال ملف مباشر بملف أكبر من ${TEACHER_APPROVAL_THRESHOLD_MB} MB يتطلب رفعه كملف جديد لموافقة الإدارة.`);
+            setSaving(false);
+            return;
+          }
+          setUploadingLabel(`جاري رفع ${replaceFile.name}...`);
+          const res = await uploadViaServerOrFallback(replaceFile, gradeId, replaceFile.size);
           nextUrl = res.viewUrl;
           nextSizeMb = res.sizeMb;
+          nextDriveFileId = res.fileId;
           if (isFullAdmin && res.shareWarning) showToast(res.shareWarning, 'info');
         }
         if (!/^(https?:\/\/|\/)/i.test(nextUrl)) {
@@ -659,6 +851,7 @@ export const AdminContentTab: React.FC<Props> = ({
           isHealthy: true,
           updatedAt: serverTimestamp(),
         };
+        if (nextDriveFileId) payload.driveFileId = nextDriveFileId;
         if (effectiveTeacher.uid) payload.teacherUid = effectiveTeacher.uid;
         if (effectiveTeacher.name) payload.teacherName = effectiveTeacher.name.slice(0, 120);
         if (nextSizeMb !== undefined) payload.fileSizeMb = nextSizeMb;
@@ -688,9 +881,29 @@ export const AdminContentTab: React.FC<Props> = ({
         setUploadError('اختر ملفًا واحدًا على الأقل من جهازك أو بدّل إلى «رابط».');
         return;
       }
+
+      const batchTotalBytes = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+      const batchTotalMb = batchTotalBytes / (1024 * 1024);
+
+      if (isTeacher && !isFullAdmin) {
+        if (teacherQuotaStats.totalMb + batchTotalMb > TEACHER_TOTAL_QUOTA_MB) {
+          setUploadError(
+            `تجاوزت الحد الكلي لمساحة التخزين (${TEACHER_TOTAL_QUOTA_MB} MB). المستخدم: ${formatSizeMb(teacherQuotaStats.totalMb)} · المتبقي: ${formatSizeMb(teacherQuotaStats.remainingTotalMb)}. احذف ملفات قديمة لتحرير مساحة.`,
+          );
+          return;
+        }
+        if (teacherQuotaStats.dailyMb + batchTotalMb > TEACHER_DAILY_QUOTA_MB) {
+          setUploadError(
+            `تجاوزت الحد اليومي للرفع (${TEACHER_DAILY_QUOTA_MB} MB). المرفوع اليوم: ${formatSizeMb(teacherQuotaStats.dailyMb)} · المتبقي اليوم: ${formatSizeMb(teacherQuotaStats.remainingDailyMb)}.`,
+          );
+          return;
+        }
+      }
+
       setSaving(true);
       try {
         let createdCount = 0;
+        let pendingCount = 0;
         let lastWarning: string | undefined;
 
         for (let i = 0; i < selectedFiles.length; i++) {
@@ -701,7 +914,7 @@ export const AdminContentTab: React.FC<Props> = ({
               : `جاري رفع الملف (${i + 1}/${selectedFiles.length}): ${file.name}`,
           );
           setUploadProgress(0);
-          const uploaded = await uploadViaServerOrFallback(file, gradesToPublish[0]);
+          const uploaded = await uploadViaServerOrFallback(file, gradesToPublish[0], batchTotalBytes);
           if (isFullAdmin && uploaded.shareWarning) lastWarning = uploaded.shareWarning;
 
           const itemTitle =
@@ -709,43 +922,97 @@ export const AdminContentTab: React.FC<Props> = ({
               ? title.trim().slice(0, 180)
               : (stripFileExtension(file.name) || 'ملف دراسي').slice(0, 180);
 
+          const requiresApproval =
+            isTeacher &&
+            !isFullAdmin &&
+            (('requiresApproval' in uploaded && Boolean(uploaded.requiresApproval)) ||
+              batchTotalMb > TEACHER_APPROVAL_THRESHOLD_MB ||
+              file.size > TEACHER_APPROVAL_THRESHOLD_MB * 1024 * 1024);
+
+          const uploadedBytes =
+            'fileSizeBytes' in uploaded && typeof uploaded.fileSizeBytes === 'number' && uploaded.fileSizeBytes > 0
+              ? Math.round(uploaded.fileSizeBytes)
+              : Math.round(file.size);
+
           for (const gId of gradesToPublish) {
-            const ref = doc(collection(db, 'libraryItems'));
-            await setDoc(ref, {
-              title: itemTitle,
-              category,
-              gradeId: gId,
-              folder: cleanFolder,
-              subject: cleanSubject,
-              description: cleanDesc,
-              fileUrl: uploaded.viewUrl,
-              fileSizeMb: uploaded.sizeMb,
-              pagesCount: safePages,
-              orderIndex: safeOrder + i,
-              isHealthy: true,
-              ...(effectiveTeacher.uid ? {teacherUid: effectiveTeacher.uid} : {}),
-              ...(effectiveTeacher.name ? {teacherName: effectiveTeacher.name.slice(0, 120)} : {}),
-              createdBy: adminUid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            createdCount += 1;
-            await onAudit(
-              'add_library_item',
-              'libraryItem',
-              ref.id,
-              isFullAdmin && uploaded.drivePathLabel
-                ? `رفع "${itemTitle}" (${uploaded.drivePathLabel})`
-                : `رفع ملف "${itemTitle}" (${getGradeName(gId)} - ${getCategoryLabel(category)})`,
-            );
+            if (requiresApproval) {
+              const ref = doc(collection(db, 'pendingLibraryUploads'));
+              await setDoc(ref, {
+                title: itemTitle,
+                category,
+                gradeId: gId,
+                folder: cleanFolder,
+                subject: cleanSubject,
+                description: cleanDesc,
+                fileUrl: uploaded.viewUrl,
+                ...(uploaded.fileId ? {driveFileId: uploaded.fileId} : {}),
+                fileSizeMb: Math.min(TEACHER_DAILY_QUOTA_MB, uploaded.sizeMb),
+                ...(uploadedBytes > 0 ? {fileSizeBytes: uploadedBytes} : {}),
+                pagesCount: safePages,
+                orderIndex: safeOrder + i,
+                ...(effectiveTeacher.uid ? {teacherUid: effectiveTeacher.uid} : {}),
+                ...(effectiveTeacher.name ? {teacherName: effectiveTeacher.name.slice(0, 120)} : {}),
+                status: 'pending',
+                reason: `حجم الرفع يتجاوز ${TEACHER_APPROVAL_THRESHOLD_MB} MB ويتطلب موافقة الإدارة قبل الظهور للطلاب`,
+                createdBy: adminUid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              pendingCount += 1;
+              await onAudit(
+                'submit_large_upload',
+                'pendingLibraryUpload',
+                ref.id,
+                `رفع ملف كبير بانتظار الموافقة: "${itemTitle}" (${uploaded.sizeMb} MB)`,
+              );
+            } else {
+              const ref = doc(collection(db, 'libraryItems'));
+              await setDoc(ref, {
+                title: itemTitle,
+                category,
+                gradeId: gId,
+                folder: cleanFolder,
+                subject: cleanSubject,
+                description: cleanDesc,
+                fileUrl: uploaded.viewUrl,
+                ...(uploaded.fileId ? {driveFileId: uploaded.fileId} : {}),
+                fileSizeMb: uploaded.sizeMb,
+                pagesCount: safePages,
+                orderIndex: safeOrder + i,
+                isHealthy: true,
+                ...(effectiveTeacher.uid ? {teacherUid: effectiveTeacher.uid} : {}),
+                ...(effectiveTeacher.name ? {teacherName: effectiveTeacher.name.slice(0, 120)} : {}),
+                createdBy: adminUid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              createdCount += 1;
+              await onAudit(
+                'add_library_item',
+                'libraryItem',
+                ref.id,
+                isFullAdmin && uploaded.drivePathLabel
+                  ? `رفع "${itemTitle}" (${uploaded.drivePathLabel})`
+                  : `رفع ملف "${itemTitle}" (${getGradeName(gId)} - ${getCategoryLabel(category)})`,
+              );
+            }
           }
         }
-        showToast(
-          isFullAdmin
-            ? `تم رفع ونشر ${createdCount} ملف بنجاح`
-            : `تم رفع ونشر ${createdCount} ملف في ${getCategoryLabel(category)} بنجاح`,
-          'success',
-        );
+        if (pendingCount > 0 && createdCount === 0) {
+          showToast(
+            `تم رفع ${pendingCount} ملف بنجاح، وبما أن الحجم يتجاوز ${TEACHER_APPROVAL_THRESHOLD_MB} MB فلن يظهر للطلاب إلا بعد موافقة الإدارة.`,
+            'info',
+          );
+        } else if (pendingCount > 0) {
+          showToast(`تم نشر ${createdCount} ملف، وإرسال ${pendingCount} ملف لموافقة الإدارة.`, 'success');
+        } else {
+          showToast(
+            isFullAdmin
+              ? `تم رفع ونشر ${createdCount} ملف بنجاح`
+              : `تم رفع ونشر ${createdCount} ملف في ${getCategoryLabel(category)} بنجاح`,
+            'success',
+          );
+        }
         if (isFullAdmin && lastWarning) showToast(lastWarning, 'info');
         resetForm();
         await onRefresh();
@@ -821,6 +1088,7 @@ export const AdminContentTab: React.FC<Props> = ({
     if (!canManage || !copyingItem) return;
     try {
       const ref = doc(collection(db, 'libraryItems'));
+      const driveId = resolveItemDriveId(copyingItem);
       await setDoc(ref, {
         title: copyingItem.title,
         category: copyingItem.category,
@@ -829,6 +1097,7 @@ export const AdminContentTab: React.FC<Props> = ({
         subject: copyingItem.subject,
         description: copyingItem.description || '',
         fileUrl: copyingItem.fileUrl,
+        ...(driveId ? {driveFileId: driveId} : {}),
         fileSizeMb: copyingItem.fileSizeMb ?? 0,
         pagesCount: copyingItem.pagesCount,
         orderIndex: copyingItem.orderIndex,
@@ -853,49 +1122,128 @@ export const AdminContentTab: React.FC<Props> = ({
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!canManage || !deleteCandidate) return;
-    const driveId = extractGoogleDriveFileId(deleteCandidate.fileUrl);
-    const shouldTrashDrive = isFullAdmin && deleteAlsoFromDrive && Boolean(driveId);
-    setDeleting(true);
+  const handleApprovePending = async (pending: PendingLibraryUpload) => {
+    if (!isFullAdmin || isTeacher) return;
+    setApprovingId(pending.id);
     try {
-      if (shouldTrashDrive && driveId) {
+      const driveId = resolveItemDriveId(pending);
+      if (driveId) {
         const idToken = user ? await user.getIdToken().catch(() => null) : null;
-        let trashedViaServer = false;
         if (idToken) {
-          trashedViaServer = await trashDriveContentFileViaServer({idToken, fileId: driveId});
-        }
-        if (!trashedViaServer) {
-          let token: string | null = null;
-          if (!driveConnected) {
-            token = await connectGoogleDrive();
-            if (!token) {
-              setDeleting(false);
-              return;
-            }
-          }
-          await trashDriveFile(driveId, token);
+          const fin = await finalizeDriveContentFileViaServer({idToken, fileId: driveId});
+          if (fin.shareWarning) showToast(fin.shareWarning, 'info');
         }
       }
 
-      await deleteDoc(doc(db, 'libraryItems', deleteCandidate.id));
-      if (editingId === deleteCandidate.id) resetForm();
+      const batch = writeBatch(db);
+      const libRef = doc(collection(db, 'libraryItems'));
+      batch.set(libRef, {
+        title: pending.title,
+        category: pending.category,
+        gradeId: pending.gradeId,
+        folder: pending.folder,
+        subject: pending.subject,
+        description: pending.description || '',
+        fileUrl: pending.fileUrl,
+        ...(driveId ? {driveFileId: driveId} : {}),
+        fileSizeMb: pending.fileSizeMb,
+        pagesCount: pending.pagesCount,
+        orderIndex: pending.orderIndex,
+        isHealthy: true,
+        teacherUid: pending.teacherUid || pending.createdBy,
+        ...(pending.teacherName ? {teacherName: pending.teacherName} : {}),
+        approvedBy: adminUid,
+        approvedAt: serverTimestamp(),
+        createdBy: pending.createdBy,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.delete(doc(db, 'pendingLibraryUploads', pending.id));
+      await batch.commit();
+
       await onAudit(
-        'delete_library_item',
+        'approve_library_upload',
         'libraryItem',
-        deleteCandidate.id,
-        shouldTrashDrive
-          ? `حذف ملف "${deleteCandidate.title}" ونقله لسلة مهملات Google Drive`
-          : `حذف ملف "${deleteCandidate.title}" من المنصة فقط`,
+        libRef.id,
+        `اعتماد ونشر ملف كبير للمعلم "${pending.teacherName || ''}" — "${pending.title}" (${pending.fileSizeMb} MB)`,
+      );
+      showToast(`تمت الموافقة ونشر «${pending.title}» للطلاب بنجاح`, 'success');
+      await onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر اعتماد الملف حاليًا.', 'error');
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!canManage || !deleteTarget) return;
+    const {item, collection: colName} = deleteTarget;
+    const driveId = resolveItemDriveId(item);
+
+    // Prevent deleting a shared Drive file while another grade/record still references it
+    const otherCopyExists = driveId
+      ? [
+          ...items.filter((x) => !(colName === 'libraryItems' && x.id === item.id)),
+          ...pendingUploads.filter((x) => !(colName === 'pendingLibraryUploads' && x.id === item.id)),
+        ].some((other) => resolveItemDriveId(other) === driveId)
+      : false;
+
+    // Teachers ALWAYS auto-delete from Drive when deleting their own file
+    const shouldDeleteDrive = Boolean(driveId) && !otherCopyExists && (isTeacher || deleteAlsoFromDrive);
+
+    setDeleting(true);
+    try {
+      let deletedFromDrive = false;
+      if (shouldDeleteDrive && driveId) {
+        const idToken = user ? await user.getIdToken().catch(() => null) : null;
+        if (idToken) {
+          const drvRes = await deleteDriveContentFileViaServer({
+            idToken,
+            fileId: driveId,
+            docCollection: colName,
+            docId: item.id,
+          });
+          if (drvRes.deleted) {
+            deletedFromDrive = true;
+          } else if (drvRes.skipped && isFullAdmin) {
+            // Fallback to Admin browser OAuth only when server credentials are not configured
+            let token: string | null = null;
+            if (!driveConnected) {
+              token = await connectGoogleDrive();
+              if (!token) {
+                setDeleting(false);
+                return;
+              }
+            }
+            await trashDriveFile(driveId, token);
+            deletedFromDrive = true;
+          }
+        }
+      }
+
+      await deleteDoc(doc(db, colName, item.id));
+      if (colName === 'libraryItems' && editingId === item.id) resetForm();
+      await onAudit(
+        colName === 'pendingLibraryUploads' ? 'delete_pending_upload' : 'delete_library_item',
+        colName,
+        item.id,
+        deletedFromDrive
+          ? `حذف ملف "${item.title}" من المنصة ومن Google Drive`
+          : otherCopyExists
+            ? `حذف نسخة "${item.title}" من المنصة فقط (يوجد نسخ أخرى لنفس الملف)`
+            : `حذف ملف "${item.title}" من المنصة فقط`,
       );
       showToast(
-        shouldTrashDrive
-          ? 'تم حذف الملف من المنصة ونقله إلى سلة مهملات Google Drive'
+        deletedFromDrive
+          ? isFullAdmin
+            ? 'تم حذف الملف من المنصة ومن Google Drive بنجاح'
+            : 'تم حذف الملف من المنصة ومن مساحة التخزين تلقائيًا'
           : 'تم حذف الملف من قائمة المنصة',
         'info',
       );
-      setDeleteCandidate(null);
-      setDeleteAlsoFromDrive(false);
+      setDeleteTarget(null);
+      setDeleteAlsoFromDrive(true);
       await onRefresh();
     } catch (err) {
       if (err instanceof DriveAuthExpiredError) disconnectGoogleDrive();
@@ -976,6 +1324,333 @@ export const AdminContentTab: React.FC<Props> = ({
                 </button>
               )
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Teacher Storage Quota Indicators (visible to Teachers) */}
+      {isTeacher && !isFullAdmin && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+              <HardDrive className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
+              <span>مساحة الرفع المخصصة لحسابك</span>
+            </div>
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              أكثر من {TEACHER_APPROVAL_THRESHOLD_MB} MB في المرة يتطلب موافقة الإدارة قبل الظهور للطلاب
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">المرفوع اليوم</span>
+                <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {formatSizeMb(teacherQuotaStats.dailyMb)} / {TEACHER_DAILY_QUOTA_MB} MB
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all ${
+                    teacherQuotaStats.dailyPct >= 95
+                      ? 'bg-red-500'
+                      : teacherQuotaStats.dailyPct >= 75
+                        ? 'bg-amber-500'
+                        : 'bg-[#0B57D0]'
+                  }`}
+                  style={{width: `${teacherQuotaStats.dailyPct}%`}}
+                />
+              </div>
+              <div className="text-[11px] text-slate-500">
+                المتبقي اليوم: {formatSizeMb(teacherQuotaStats.remainingDailyMb)}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">الإجمالي الكلي</span>
+                <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {formatSizeMb(teacherQuotaStats.totalMb)} / {TEACHER_TOTAL_QUOTA_MB} MB
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all ${
+                    teacherQuotaStats.totalPct >= 95
+                      ? 'bg-red-500'
+                      : teacherQuotaStats.totalPct >= 75
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-600'
+                  }`}
+                  style={{width: `${teacherQuotaStats.totalPct}%`}}
+                />
+              </div>
+              <div className="text-[11px] text-slate-500">
+                المتبقي من الإجمالي: {formatSizeMb(teacherQuotaStats.remainingTotalMb)} · حذف أي ملف يحرر مساحته تلقائيًا
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Queue: Pending Large Teacher Uploads (>100 MB) */}
+      {isFullAdmin && !isTeacher && pendingUploads.length > 0 && (
+        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/25 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-amber-900 dark:text-amber-200">
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>ملفات كبيرة بانتظار موافقة الإدارة ({pendingUploads.length})</span>
+            </div>
+            <span className="text-xs text-amber-800 dark:text-amber-300">
+              لا تظهر للطلاب ولا تصبح متاحة للعرض إلا بعد موافقتك
+            </span>
+          </div>
+          <div className="divide-y divide-amber-200/80 dark:divide-amber-900/60 rounded-lg border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-900 overflow-hidden">
+            {pendingUploads.map((p) => (
+              <div key={p.id} className="p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{p.title}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    المعلم: <strong className="text-slate-700 dark:text-slate-200">{p.teacherName || 'غير محدد'}</strong> ·{' '}
+                    {getGradeName(p.gradeId)} · {getCategoryLabel(p.category)} · {p.subject} ·{' '}
+                    <strong className="text-amber-700 dark:text-amber-300">{formatSizeMb(getItemMb(p))}</strong>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {p.fileUrl && (
+                    <a
+                      href={p.fileUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      معاينة
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    disabled={approvingId === p.id}
+                    onClick={() => void handleApprovePending(p)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {approvingId === p.id ? 'جاري النشر...' : 'موافقة ونشر'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={approvingId === p.id}
+                    onClick={() => {
+                      setDeleteTarget({item: p, collection: 'pendingLibraryUploads'});
+                      setDeleteAlsoFromDrive(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    رفض وحذف
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Teacher's Own Pending Uploads Notice */}
+      {isTeacher && pendingUploads.length > 0 && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/25 p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-sm font-bold text-amber-900 dark:text-amber-200">
+            <Clock className="w-4 h-4 shrink-0" />
+            <span>ملفاتك المرفوعة بانتظار موافقة الإدارة ({pendingUploads.length})</span>
+          </div>
+          <div className="divide-y divide-amber-200/70 dark:divide-amber-900/50 rounded-lg border border-amber-200/80 dark:border-amber-900 bg-white dark:bg-slate-900">
+            {pendingUploads.map((p) => (
+              <div key={p.id} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">{p.title}</div>
+                  <div className="text-[11px] text-slate-500 tabular-nums">
+                    {getGradeName(p.gradeId)} · {getCategoryLabel(p.category)} · {p.subject} · {formatSizeMb(getItemMb(p))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                    بانتظار الموافقة
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteTarget({item: p, collection: 'pendingLibraryUploads'});
+                      setDeleteAlsoFromDrive(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900 px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    حذف
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Admin Per-Teacher Storage Usage Dashboard & File Deletion Panel */}
+      {isFullAdmin && !isTeacher && teacherStorageRows.length > 0 && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <HardDrive className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
+                <span>مؤشرات مساحة رفع المعلمين وإدارة ملفاتهم</span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                الحد اليومي: {TEACHER_DAILY_QUOTA_MB} MB · الحد الكلي لكل معلم: {TEACHER_TOTAL_QUOTA_MB} MB · الحد المباشر بدون موافقة: {TEACHER_APPROVAL_THRESHOLD_MB} MB
+              </p>
+            </div>
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 tabular-nums bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg">
+              إجمالي استهلاك المعلمين: <strong>{formatSizeMb(totalTeachersUsedMb)}</strong>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {teacherStorageRows.map((row) => {
+              const isOpen = expandedTeacherUid === row.uid;
+              const allFiles = [
+                ...row.pendingItems.map((p) => ({kind: 'pending' as const, data: p})),
+                ...row.approvedItems.map((it) => ({kind: 'approved' as const, data: it})),
+              ];
+              return (
+                <div
+                  key={row.uid}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 overflow-hidden"
+                >
+                  <div className="p-3.5 flex flex-wrap items-center justify-between gap-4">
+                    <div className="min-w-[160px]">
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                        <span>{row.displayName}</span>
+                        {row.pendingItems.length > 0 && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                            {row.pendingItems.length} بانتظار الموافقة
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        {row.approvedItems.length} ملف منشور{row.pendingItems.length > 0 ? ` · ${row.pendingItems.length} معلّق` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex-1 min-w-[240px] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-600 dark:text-slate-400">اليوم</span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                            {formatSizeMb(row.dailyMb)} / {TEACHER_DAILY_QUOTA_MB} MB
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full ${
+                              row.dailyPct >= 95 ? 'bg-red-500' : row.dailyPct >= 75 ? 'bg-amber-500' : 'bg-[#0B57D0]'
+                            }`}
+                            style={{width: `${row.dailyPct}%`}}
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-600 dark:text-slate-400">الإجمالي</span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                            {formatSizeMb(row.totalMb)} / {TEACHER_TOTAL_QUOTA_MB} MB
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full ${
+                              row.totalPct >= 95 ? 'bg-red-500' : row.totalPct >= 75 ? 'bg-amber-500' : 'bg-emerald-600'
+                            }`}
+                            style={{width: `${row.totalPct}%`}}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setExpandedTeacherUid(isOpen ? null : row.uid)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                    >
+                      <span>{isOpen ? 'إخفاء الملفات' : `إدارة الملفات (${allFiles.length})`}</span>
+                      {isOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+
+                  {isOpen && (
+                    <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
+                      {allFiles.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-slate-500">لم يرفع هذا المعلم أي ملفات بعد.</div>
+                      ) : (
+                        allFiles.map((entry) => {
+                          const d = entry.data;
+                          const isPending = entry.kind === 'pending';
+                          return (
+                            <div key={`${entry.kind}_${d.id}`} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                                  <span className="truncate max-w-[320px]">{d.title}</span>
+                                  {isPending && (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                      بانتظار الموافقة
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 tabular-nums">
+                                  {getGradeName(d.gradeId)} · {getCategoryLabel(d.category)} · {d.subject} · {formatSizeMb(getItemMb(d))}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {d.fileUrl && (
+                                  <a
+                                    href={d.fileUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="p-1.5 text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 rounded"
+                                    title="فتح الملف"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </a>
+                                )}
+                                {isPending && (
+                                  <button
+                                    type="button"
+                                    disabled={approvingId === d.id}
+                                    onClick={() => void handleApprovePending(entry.data as PendingLibraryUpload)}
+                                    className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                                  >
+                                    موافقة
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteTarget({
+                                      item: d,
+                                      collection: isPending ? 'pendingLibraryUploads' : 'libraryItems',
+                                    });
+                                    setDeleteAlsoFromDrive(true);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900 px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  حذف
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1182,8 +1857,12 @@ export const AdminContentTab: React.FC<Props> = ({
                   : 'اسحب الملفات هنا أو اضغط للاختيار من جهازك'}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                PDF، Word، PowerPoint، Excel، صور (PNG/JPG/WEBP)، أو صوت (MP3/WAV) — حتى {MAX_UPLOAD_SIZE_MB} MB لكل ملف
-                {isFullAdmin && !editingId ? ' · يُحفَظ مباشرة داخل مجلد الصف والقسم في Drive' : ''}
+                PDF، Word، PowerPoint، Excel، صور (PNG/JPG/WEBP)، أو صوت (MP3/WAV) — حتى {maxSingleFileMb} MB لكل ملف
+                {isTeacher && !isFullAdmin
+                  ? ` · أكثر من ${TEACHER_APPROVAL_THRESHOLD_MB} MB يُرفَع وينتظر موافقة الإدارة`
+                  : isFullAdmin && !editingId
+                    ? ' · يُحفَظ مباشرة داخل مجلد الصف والقسم في Drive'
+                    : ''}
               </p>
               {selectedFiles.length > 0 && (
                 <div className="mt-3 flex flex-wrap justify-center gap-2">
@@ -1586,8 +2265,8 @@ export const AdminContentTab: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                setDeleteCandidate(it);
-                                setDeleteAlsoFromDrive(false);
+                                setDeleteTarget({item: it, collection: 'libraryItems'});
+                                setDeleteAlsoFromDrive(true);
                               }}
                               className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
                               title="حذف الملف"
@@ -1607,20 +2286,20 @@ export const AdminContentTab: React.FC<Props> = ({
         </table>
       </div>
 
-      {/* Explicit Confirmation Modal for Deleting Files (with optional Google Drive Trash) */}
-      {deleteCandidate && (
+      {/* Explicit Confirmation Modal for Deleting Files (with Google Drive auto-delete) */}
+      {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h4 className="text-base font-bold text-slate-900 dark:text-white">تأكيد حذف الملف</h4>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                  هل أنت متأكد من حذف «{deleteCandidate.title}» من منصة المذاكرة؟
+                  هل أنت متأكد من حذف «{deleteTarget.item.title}» من منصة المذاكرة؟
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setDeleteCandidate(null)}
+                onClick={() => setDeleteTarget(null)}
                 className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                 aria-label="إغلاق"
               >
@@ -1628,7 +2307,13 @@ export const AdminContentTab: React.FC<Props> = ({
               </button>
             </div>
 
-            {isFullAdmin && extractGoogleDriveFileId(deleteCandidate.fileUrl) && (
+            {isTeacher && !isFullAdmin && resolveItemDriveId(deleteTarget.item) && (
+              <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                سيتم حذف هذا الملف نهائيًا من المنصة ومن مساحة التخزين السحابي تلقائيًا، وسيتم تحرير مساحته من حصتك فورًا.
+              </div>
+            )}
+
+            {isFullAdmin && resolveItemDriveId(deleteTarget.item) && (
               <label className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1637,7 +2322,7 @@ export const AdminContentTab: React.FC<Props> = ({
                   className="mt-0.5 accent-red-600"
                 />
                 <span className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
-                  نقل الملف أيضًا إلى سلة مهملات Google Drive (لن يُحذف من Google Drive إلا إذا حدّدت هذا الخيار).
+                  حذف الملف أيضًا من Google Drive تلقائيًا لتحرير المساحة.
                 </span>
               </label>
             )}
@@ -1646,7 +2331,7 @@ export const AdminContentTab: React.FC<Props> = ({
               <button
                 type="button"
                 disabled={deleting}
-                onClick={() => setDeleteCandidate(null)}
+                onClick={() => setDeleteTarget(null)}
                 className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold cursor-pointer"
               >
                 إلغاء

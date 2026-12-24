@@ -973,7 +973,9 @@ export interface ServerContentUploadResult {
   viewUrl: string;
   previewUrl: string;
   sizeMb: number;
+  fileSizeBytes?: number;
   mimeType: string;
+  requiresApproval?: boolean;
   drivePathLabel?: string;
   shareWarning?: string;
 }
@@ -1006,6 +1008,7 @@ export async function uploadContentFileToDriveViaServer(params: {
   examType?: ExamType;
   teacherFolderName?: string;
   teacherFolderId?: string;
+  batchTotalBytes?: number;
   idToken: string;
   onProgress?: (percent: number) => void;
 }): Promise<ServerContentUploadResult | null> {
@@ -1018,6 +1021,7 @@ export async function uploadContentFileToDriveViaServer(params: {
     examType,
     teacherFolderName,
     teacherFolderId,
+    batchTotalBytes,
     idToken,
     onProgress,
   } = params;
@@ -1036,6 +1040,7 @@ export async function uploadContentFileToDriveViaServer(params: {
       ...(examType ? {examType} : {}),
       ...(teacherFolderName ? {teacherFolderName} : {}),
       ...(teacherFolderId ? {teacherFolderId} : {}),
+      ...(typeof batchTotalBytes === 'number' && batchTotalBytes > 0 ? {batchTotalBytes} : {}),
       fileName: file.name,
       mimeType: file.type || 'application/octet-stream',
       fileSize: file.size,
@@ -1050,6 +1055,7 @@ export async function uploadContentFileToDriveViaServer(params: {
     ok?: boolean;
     uploadUrl?: string;
     drivePathLabel?: string;
+    requiresApproval?: boolean;
     error?: string;
   };
   if (!initResp.ok || !initJson.ok || !initJson.uploadUrl) {
@@ -1096,11 +1102,15 @@ export async function uploadContentFileToDriveViaServer(params: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify({fileId: uploaded.id}),
+    body: JSON.stringify({
+      fileId: uploaded.id,
+      ...(initJson.requiresApproval ? {skipPublicShare: true} : {}),
+    }),
   });
   const finJson = (await finResp.json().catch(() => ({}))) as {
     viewUrl?: string;
     previewUrl?: string;
+    requiresApproval?: boolean;
     shareWarning?: string;
   };
 
@@ -1112,7 +1122,9 @@ export async function uploadContentFileToDriveViaServer(params: {
     viewUrl: finJson.viewUrl || `https://drive.google.com/file/d/${uploaded.id}/view`,
     previewUrl: finJson.previewUrl || getDrivePreviewUrl(uploaded.id),
     sizeMb: Math.max(0.01, Math.round((byteSize / (1024 * 1024)) * 100) / 100),
+    fileSizeBytes: byteSize,
     mimeType: uploaded.mimeType || mimeType,
+    ...(initJson.requiresApproval || finJson.requiresApproval ? {requiresApproval: true} : {}),
     ...(initJson.drivePathLabel ? {drivePathLabel: initJson.drivePathLabel} : {}),
     ...(finJson.shareWarning ? {shareWarning: finJson.shareWarning} : {}),
   };
@@ -1204,4 +1216,63 @@ export async function trashDriveContentFileViaServer(params: {
     throw new Error(err.error || 'تعذر نقل الملف إلى سلة مهملات Google Drive.');
   }
   return true;
+}
+
+/**
+ * Grants public read access to an approved Drive file (called by Admin upon approving a >100 MB upload).
+ */
+export async function finalizeDriveContentFileViaServer(params: {
+  idToken: string;
+  fileId: string;
+}): Promise<{ok: boolean; shareWarning?: string}> {
+  const resp = await fetch('/api/content/drive/finalize-upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.idToken}`,
+    },
+    body: JSON.stringify({fileId: params.fileId}),
+  });
+  if (resp.status === 503) return {ok: false};
+  const json = (await resp.json().catch(() => ({}))) as {ok?: boolean; shareWarning?: string; error?: string};
+  if (!resp.ok || !json.ok) {
+    throw new Error(json.error || 'تعذر نشر صلاحية عرض الملف.');
+  }
+  return {ok: true, ...(json.shareWarning ? {shareWarning: json.shareWarning} : {})};
+}
+
+/**
+ * Permanently deletes (with trash fallback) a content file from Google Drive via the server.
+ * Teachers must pass docCollection + docId so the server verifies ownership before deleting.
+ * Returns {deleted: false, skipped: true} if server Drive credentials are not configured (503).
+ */
+export async function deleteDriveContentFileViaServer(params: {
+  idToken: string;
+  fileId: string;
+  docCollection?: 'libraryItems' | 'pendingLibraryUploads';
+  docId?: string;
+}): Promise<{deleted: boolean; skipped?: boolean; mode?: string}> {
+  const resp = await fetch('/api/content/drive/delete', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.idToken}`,
+    },
+    body: JSON.stringify({
+      fileId: params.fileId,
+      ...(params.docCollection ? {docCollection: params.docCollection} : {}),
+      ...(params.docId ? {docId: params.docId} : {}),
+    }),
+  });
+  if (resp.status === 503) return {deleted: false, skipped: true};
+  const json = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    deleted?: boolean;
+    mode?: string;
+    error?: string;
+  };
+  if (!resp.ok || !json.ok) {
+    throw new Error(json.error || 'تعذر حذف الملف من مساحة التخزين.');
+  }
+  return {deleted: Boolean(json.deleted), ...(json.mode ? {mode: json.mode} : {})};
 }

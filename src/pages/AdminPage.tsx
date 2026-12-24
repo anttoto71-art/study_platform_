@@ -81,6 +81,7 @@ import {
   type LibraryProduct,
   type LibraryProfileDoc,
   type LiveSession,
+  type PendingLibraryUpload,
   type NotificationActivityItem,
   type NotificationBlock,
   type NotificationItem,
@@ -282,6 +283,7 @@ export const AdminPage: React.FC = () => {
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
+  const [pendingLibraryUploads, setPendingLibraryUploads] = useState<PendingLibraryUpload[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notifActivity, setNotifActivity] = useState<NotificationActivityItem[]>([]);
   const [notifBlocks, setNotifBlocks] = useState<NotificationBlock[]>([]);
@@ -430,6 +432,7 @@ export const AdminPage: React.FC = () => {
       setAttempts([]);
       setExams([]);
       setLibraryItems([]);
+      setPendingLibraryUploads([]);
       setNotifications([]);
       setNotifActivity([]);
       setNotifBlocks([]);
@@ -550,7 +553,7 @@ export const AdminPage: React.FC = () => {
           (err) => console.error('Admin live questionReports error:', err),
         ),
         onSnapshot(
-          query(collection(db, 'libraryItems'), limit(200)),
+          query(collection(db, 'libraryItems'), limit(500)),
           (snap) => {
             setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
             markReady();
@@ -559,6 +562,15 @@ export const AdminPage: React.FC = () => {
             console.error('Admin live library error:', err);
             markReady();
           },
+        ),
+        onSnapshot(
+          query(collection(db, 'pendingLibraryUploads'), limit(200)),
+          (snap) => {
+            setPendingLibraryUploads(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PendingLibraryUpload, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live pendingLibraryUploads error:', err),
         ),
         onSnapshot(
           query(collection(db, 'liveSessions'), limit(150)),
@@ -681,6 +693,15 @@ export const AdminPage: React.FC = () => {
             u2();
           };
         })(),
+        onSnapshot(
+          query(collection(db, 'pendingLibraryUploads'), where('createdBy', '==', userUid), limit(100)),
+          (snap) => {
+            setPendingLibraryUploads(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PendingLibraryUpload, 'id'>)})),
+            );
+          },
+          (err) => console.error('Teacher live pendingLibraryUploads error:', err),
+        ),
       );
     }
 
@@ -1663,7 +1684,12 @@ export const AdminPage: React.FC = () => {
     {id: 'monitor', label: 'مراقبة المؤقت', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
     {id: 'live', label: isTeacher ? 'حصصي المباشرة' : 'الحصص المباشرة', icon: <Video className="w-4 h-4" />},
     {id: 'print', label: 'طلبات الطباعة والمنتجات', icon: <Printer className="w-4 h-4" />},
-    {id: 'content', label: isTeacher ? 'ملفاتي وملازمي' : 'المناهج والملازم', icon: <BookOpen className="w-4 h-4" />, badge: libraryItems.length || undefined},
+    {
+      id: 'content',
+      label: isTeacher ? 'ملفاتي وملازمي' : 'المناهج والملازم',
+      icon: <BookOpen className="w-4 h-4" />,
+      badge: (isAdmin && pendingLibraryUploads.length > 0 ? pendingLibraryUploads.length : libraryItems.length) || undefined,
+    },
     {id: 'subjects', label: 'المواد الدراسية', icon: <BookMarked className="w-4 h-4" />, badge: activeSubjectNames.length || undefined},
     {id: 'notifications', label: 'الإشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
     {id: 'ai', label: 'الذكاء الاصطناعي', icon: <Sparkles className="w-4 h-4" />},
@@ -2819,6 +2845,7 @@ export const AdminPage: React.FC = () => {
           <Suspense fallback={<AdminTabFallback />}>
             <AdminContentTab
               items={libraryItems}
+              pendingUploads={pendingLibraryUploads}
               isFullAdmin={isFullAdmin}
               isTeacher={isTeacher}
               teacherName={adminDisplayName || user.displayName || ''}

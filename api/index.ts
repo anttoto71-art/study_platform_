@@ -2752,6 +2752,182 @@ export function createApiApp(): express.Express {
     return found;
   }
 
+  const TEACHER_APPROVAL_THRESHOLD_BYTES = 100 * 1024 * 1024;
+  const TEACHER_DAILY_QUOTA_BYTES = 300 * 1024 * 1024;
+  const TEACHER_TOTAL_QUOTA_BYTES = 600 * 1024 * 1024;
+  const ADMIN_MAX_LIBRARY_BYTES = 500 * 1024 * 1024;
+  const RESERVATION_TTL_MS = 30 * 60 * 1000;
+
+  interface UploadReservation {
+    bytes: number;
+    createdAtMs: number;
+  }
+  const teacherUploadReservations = new Map<string, UploadReservation[]>();
+
+  function getCairoDayStartMs(nowMs: number = Date.now()): number {
+    // Format YYYY-MM-DD in Africa/Cairo and compute the UTC timestamp for that local midnight
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const parts = fmt.formatToParts(new Date(nowMs));
+    const y = Number(parts.find((p) => p.type === 'year')?.value || '1970');
+    const m = Number(parts.find((p) => p.type === 'month')?.value || '1');
+    const d = Number(parts.find((p) => p.type === 'day')?.value || '1');
+    // Offset Cairo vs UTC at current instant
+    const utcAsLocal = new Date(
+      new Date(nowMs).toLocaleString('en-US', {timeZone: 'Africa/Cairo'}),
+    ).getTime();
+    const utcNow = new Date(
+      new Date(nowMs).toLocaleString('en-US', {timeZone: 'UTC'}),
+    ).getTime();
+    const offsetMs = utcAsLocal - utcNow;
+    return Date.UTC(y, m - 1, d, 0, 0, 0, 0) - offsetMs;
+  }
+
+  function extractDriveFileIdFromUrlServer(url: string): string {
+    try {
+      const parsed = new URL(url);
+      if (!parsed.hostname.includes('drive.google.com')) return '';
+      const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
+      if (match?.[1]) return match[1];
+      return parsed.searchParams.get('id') || '';
+    } catch {
+      return '';
+    }
+  }
+
+  type RestFieldVal = {
+    stringValue?: string;
+    integerValue?: string;
+    doubleValue?: number;
+    timestampValue?: string;
+    booleanValue?: boolean;
+  };
+
+  interface RestQueryDoc {
+    name?: string;
+    fields?: Record<string, RestFieldVal>;
+  }
+
+  async function runFirestoreQueryRest(
+    collectionId: string,
+    fieldPath: string,
+    value: string,
+    idToken: string,
+    limitCount = 500,
+  ): Promise<RestQueryDoc[]> {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID,
+    )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents:runQuery`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{collectionId}],
+          where: {
+            fieldFilter: {
+              field: {fieldPath},
+              op: 'EQUAL',
+              value: {stringValue: value},
+            },
+          },
+          limit: limitCount,
+        },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!resp.ok) return [];
+    const rows = (await resp.json().catch(() => [])) as Array<{document?: RestQueryDoc}>;
+    return rows.map((r) => r.document).filter((d): d is RestQueryDoc => Boolean(d && d.name));
+  }
+
+  function getDocBytesServer(fields?: Record<string, RestFieldVal>): number {
+    if (!fields) return 0;
+    const rawBytes = fields.fileSizeBytes?.integerValue !== undefined
+      ? Number(fields.fileSizeBytes.integerValue)
+      : Number(fields.fileSizeBytes?.doubleValue ?? 0);
+    if (Number.isFinite(rawBytes) && rawBytes > 0) return Math.round(rawBytes);
+    const mb = fields.fileSizeMb?.doubleValue !== undefined
+      ? Number(fields.fileSizeMb.doubleValue)
+      : Number(fields.fileSizeMb?.integerValue ?? 0);
+    if (Number.isFinite(mb) && mb > 0) return Math.round(mb * 1024 * 1024);
+    return 0;
+  }
+
+  function getDocCreatedMsServer(fields?: Record<string, RestFieldVal>): number {
+    const ts = fields?.createdAt?.timestampValue;
+    if (!ts) return 0;
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function getActiveReservedBytes(uid: string): number {
+    const now = Date.now();
+    const list = (teacherUploadReservations.get(uid) || []).filter(
+      (r) => now - r.createdAtMs < RESERVATION_TTL_MS,
+    );
+    teacherUploadReservations.set(uid, list);
+    return list.reduce((sum, r) => sum + r.bytes, 0);
+  }
+
+  function addUploadReservation(uid: string, bytes: number): void {
+    const now = Date.now();
+    const list = (teacherUploadReservations.get(uid) || []).filter(
+      (r) => now - r.createdAtMs < RESERVATION_TTL_MS,
+    );
+    list.push({bytes, createdAtMs: now});
+    teacherUploadReservations.set(uid, list);
+  }
+
+  function releaseOneUploadReservation(uid: string, bytes: number): void {
+    const list = teacherUploadReservations.get(uid);
+    if (!list || list.length === 0) return;
+    const idx = list.findIndex((r) => Math.abs(r.bytes - bytes) < 4096);
+    if (idx >= 0) list.splice(idx, 1);
+    else list.shift();
+  }
+
+  async function computeTeacherStorageUsage(
+    uid: string,
+    idToken: string,
+  ): Promise<{totalBytesUsed: number; dailyBytesUsed: number}> {
+    const dayStartMs = getCairoDayStartMs(Date.now());
+    const [createdDocs, attributedDocs, pendingDocs] = await Promise.all([
+      runFirestoreQueryRest('libraryItems', 'createdBy', uid, idToken, 500),
+      runFirestoreQueryRest('libraryItems', 'teacherUid', uid, idToken, 500),
+      runFirestoreQueryRest('pendingLibraryUploads', 'createdBy', uid, idToken, 200),
+    ]);
+
+    const seen = new Map<string, RestQueryDoc>();
+    for (const d of [...createdDocs, ...attributedDocs, ...pendingDocs]) {
+      if (d.name && !seen.has(d.name)) seen.set(d.name, d);
+    }
+
+    let totalBytesUsed = 0;
+    let dailyBytesUsed = 0;
+    for (const d of seen.values()) {
+      const bytes = getDocBytesServer(d.fields);
+      if (bytes <= 0) continue;
+      totalBytesUsed += bytes;
+      if (getDocCreatedMsServer(d.fields) >= dayStartMs) {
+        dailyBytesUsed += bytes;
+      }
+    }
+
+    const reserved = getActiveReservedBytes(uid);
+    return {
+      totalBytesUsed: totalBytesUsed + reserved,
+      dailyBytesUsed: dailyBytesUsed + reserved,
+    };
+  }
+
   app.get('/api/content/drive/status', (_req, res) => {
     res.json({ok: true, configured: hasDriveServerCredentials()});
   });
@@ -2793,6 +2969,7 @@ export function createApiApp(): express.Express {
       fileName?: unknown;
       mimeType?: unknown;
       fileSize?: unknown;
+      batchTotalBytes?: unknown;
     };
 
     const kind = body.kind === 'exam' ? 'exam' : 'library';
@@ -2802,7 +2979,15 @@ export function createApiApp(): express.Express {
     const rawFileName = String(body.fileName || '').replace(/[\\/]+/g, '_').trim().slice(0, 180);
     const mimeType = sanitizeDriveMimeType(body.mimeType);
     const fileSize = Number(body.fileSize);
-    const maxBytes = kind === 'exam' ? 25 * 1024 * 1024 : 500 * 1024 * 1024;
+    const rawBatchBytes = Number(body.batchTotalBytes);
+    const batchTotalBytes =
+      Number.isFinite(rawBatchBytes) && rawBatchBytes >= fileSize ? rawBatchBytes : fileSize;
+    const maxBytes =
+      kind === 'exam'
+        ? 25 * 1024 * 1024
+        : isAdmin
+          ? ADMIN_MAX_LIBRARY_BYTES
+          : TEACHER_DAILY_QUOTA_BYTES;
 
     if (!subject || !gradeFolder || !rawFileName) {
       res.status(400).json({ok: false, error: 'تأكد من اختيار المادة والصف الدراسي والملف بشكل صحيح.'});
@@ -2811,12 +2996,22 @@ export function createApiApp(): express.Express {
     if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > maxBytes) {
       res.status(400).json({
         ok: false,
-        error: kind === 'exam' ? 'حجم ملف الامتحان غير صالح.' : 'حجم الملف يتجاوز الحد المسموح به.',
+        error:
+          kind === 'exam'
+            ? 'حجم ملف الامتحان غير صالح.'
+            : isAdmin
+              ? 'حجم الملف يتجاوز الحد المسموح به (500 MB).'
+              : 'حجم الملف يتجاوز الحد اليومي المسموح للمعلم (300 MB).',
       });
       return;
     }
 
-    // Strict scoping for teachers: enforce allowed subjects & allowed grades on the server!
+    let requiresApproval = false;
+    let quotaInfo:
+      | {dailyUsedMb: number; dailyLimitMb: number; totalUsedMb: number; totalLimitMb: number}
+      | undefined;
+
+    // Strict scoping & storage quota enforcement for teachers on the server
     if (isTeacher && !isAdmin && staff) {
       if (staff.allowedSubjects && staff.allowedSubjects.length > 0) {
         const subNorm = normalizeArabicCompareServer(subject);
@@ -2829,6 +3024,39 @@ export function createApiApp(): express.Express {
       if (staff.allowedGrades && staff.allowedGrades.length > 0 && !staff.allowedGrades.includes(gradeId)) {
         res.status(403).json({ok: false, error: 'هذا الصف الدراسي غير مخصص لحسابك.'});
         return;
+      }
+
+      if (kind === 'library') {
+        const usage = await computeTeacherStorageUsage(uid, idToken);
+        const dailyUsedMb = Math.round((usage.dailyBytesUsed / (1024 * 1024)) * 10) / 10;
+        const totalUsedMb = Math.round((usage.totalBytesUsed / (1024 * 1024)) * 10) / 10;
+        if (usage.totalBytesUsed + fileSize > TEACHER_TOTAL_QUOTA_BYTES) {
+          const remainingMb = Math.max(0, Math.round(((TEACHER_TOTAL_QUOTA_BYTES - usage.totalBytesUsed) / (1024 * 1024)) * 10) / 10);
+          res.status(400).json({
+            ok: false,
+            errorCode: 'TOTAL_QUOTA_EXCEEDED',
+            error: `تجاوزت الحد الكلي المسموح لمساحة التخزين (600 MB). المستخدم: ${totalUsedMb} MB · المتبقي: ${remainingMb} MB. احذف ملفات قديمة لتحرير مساحة.`,
+          });
+          return;
+        }
+        if (usage.dailyBytesUsed + fileSize > TEACHER_DAILY_QUOTA_BYTES) {
+          const remainingMb = Math.max(0, Math.round(((TEACHER_DAILY_QUOTA_BYTES - usage.dailyBytesUsed) / (1024 * 1024)) * 10) / 10);
+          res.status(400).json({
+            ok: false,
+            errorCode: 'DAILY_QUOTA_EXCEEDED',
+            error: `تجاوزت الحد اليومي المسموح للرفع (300 MB في اليوم). المرفوع اليوم: ${dailyUsedMb} MB · المتبقي اليوم: ${remainingMb} MB.`,
+          });
+          return;
+        }
+        requiresApproval =
+          fileSize > TEACHER_APPROVAL_THRESHOLD_BYTES ||
+          batchTotalBytes > TEACHER_APPROVAL_THRESHOLD_BYTES;
+        quotaInfo = {
+          dailyUsedMb,
+          dailyLimitMb: 300,
+          totalUsedMb,
+          totalLimitMb: 600,
+        };
       }
     }
 
@@ -2939,9 +3167,15 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      if (isTeacher && !isAdmin && kind === 'library') {
+        addUploadReservation(uid, Math.floor(fileSize));
+      }
+
       res.json({
         ok: true,
         uploadUrl,
+        ...(requiresApproval ? {requiresApproval: true} : {}),
+        ...(quotaInfo ? {quota: quotaInfo} : {}),
         ...(isAdmin ? {drivePathLabel: `static data / ${segments.join(' / ')}`} : {}),
       });
     } catch (err) {
@@ -2956,6 +3190,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/content/drive/finalize-upload', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
     const idToken = req.rawIdToken!;
     const staff = await getCallerStaffRole(req.decodedToken!, idToken);
     const isAdmin = Boolean(staff && staff.isActive && staff.role === 'admin');
@@ -2965,7 +3200,9 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const fileId = String((req.body as {fileId?: unknown})?.fileId || '').trim();
+    const body = (req.body || {}) as {fileId?: unknown; skipPublicShare?: unknown};
+    const fileId = String(body.fileId || '').trim();
+    const skipPublicShareReq = body.skipPublicShare === true;
     if (!/^[a-zA-Z0-9_-]{10,128}$/.test(fileId)) {
       res.status(400).json({ok: false, error: 'معرّف الملف غير صالح.'});
       return;
@@ -2978,28 +3215,55 @@ export function createApiApp(): express.Express {
     }
 
     try {
-      const permResp = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?supportsAllDrives=true`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${creds.token}`,
-            'Content-Type': 'application/json',
+      let deferPublicShare = false;
+      let actualSizeBytes = 0;
+
+      if (isTeacher && !isAdmin) {
+        // Verify real uploaded byte count so files >100 MB never receive public sharing before admin approval
+        const metaResp = await fetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+            fileId,
+          )}?fields=id,size&supportsAllDrives=true`,
+          {headers: {Authorization: `Bearer ${creds.token}`}, signal: AbortSignal.timeout(10_000)},
+        );
+        if (metaResp.ok) {
+          const meta = (await metaResp.json().catch(() => ({}))) as {size?: string};
+          actualSizeBytes = Number(meta.size) || 0;
+        }
+        releaseOneUploadReservation(uid, actualSizeBytes);
+        if (skipPublicShareReq || actualSizeBytes > TEACHER_APPROVAL_THRESHOLD_BYTES) {
+          deferPublicShare = true;
+        }
+      }
+
+      let shareWarning = '';
+      if (!deferPublicShare) {
+        const permResp = await fetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?supportsAllDrives=true`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${creds.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({role: 'reader', type: 'anyone'}),
+            signal: AbortSignal.timeout(10_000),
           },
-          body: JSON.stringify({role: 'reader', type: 'anyone'}),
-          signal: AbortSignal.timeout(10_000),
-        },
-      );
+        );
+        if (!permResp.ok && isAdmin) {
+          shareWarning = 'تم الرفع لكن تعذر ضبط المشاركة العامة للملف تلقائيًا.';
+        }
+      }
 
       res.json({
         ok: true,
         fileId,
+        ...(deferPublicShare ? {requiresApproval: true} : {}),
+        ...(actualSizeBytes > 0 ? {fileSizeBytes: actualSizeBytes} : {}),
         viewUrl: `https://drive.google.com/file/d/${fileId}/view`,
         previewUrl: `https://drive.google.com/file/d/${fileId}/preview`,
         downloadUrl: `https://drive.google.com/uc?export=download&id=${fileId}`,
-        ...(!permResp.ok && isAdmin
-          ? {shareWarning: 'تم الرفع لكن تعذر ضبط المشاركة العامة للملف تلقائيًا.'}
-          : {}),
+        ...(shareWarning ? {shareWarning} : {}),
       });
     } catch (err) {
       console.error('Content drive finalize-upload error:', err instanceof Error ? err.message : err);
@@ -3245,6 +3509,122 @@ export function createApiApp(): express.Express {
     } catch (err) {
       console.error('Content drive trash error:', err instanceof Error ? err.message : err);
       res.status(502).json({ok: false, error: 'تعذر الاتصال بخدمة Google Drive للحذف.'});
+    }
+  });
+
+  // Ownership-verified permanent Drive delete (with trash fallback) for both Admins and Teachers
+  app.post('/api/content/drive/delete', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    const idToken = req.rawIdToken!;
+    const staff = await getCallerStaffRole(req.decodedToken!, idToken);
+    const isAdmin = Boolean(staff && staff.isActive && staff.role === 'admin');
+    const isTeacher = Boolean(staff && staff.isActive && staff.role === 'teacher');
+    if (!isAdmin && !isTeacher) {
+      res.status(403).json({ok: false, error: 'غير مصرح بحذف هذا الملف.'});
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      fileId?: unknown;
+      docCollection?: unknown;
+      docId?: unknown;
+    };
+    const fileId = String(body.fileId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{10,128}$/.test(fileId)) {
+      res.status(400).json({ok: false, error: 'معرّف الملف غير صالح.'});
+      return;
+    }
+
+    const docCollection =
+      body.docCollection === 'pendingLibraryUploads'
+        ? 'pendingLibraryUploads'
+        : body.docCollection === 'libraryItems'
+          ? 'libraryItems'
+          : '';
+    const docId = String(body.docId || '').trim();
+
+    if (!isAdmin) {
+      if (!docCollection || !/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) {
+        res.status(400).json({ok: false, error: 'بيانات التحقق من ملكية الملف مطلوبة.'});
+        return;
+      }
+      const docFields = await readFirestoreDocRest(
+        `${docCollection}/${encodeURIComponent(docId)}`,
+        idToken,
+      );
+      if (!docFields) {
+        res.status(404).json({ok: false, error: 'الملف غير موجود في النظام.'});
+        return;
+      }
+      const ownerUid = docFields.createdBy?.stringValue || '';
+      if (ownerUid !== uid) {
+        res.status(403).json({ok: false, error: 'يمكنك حذف الملفات التي قمت برفعها فقط.'});
+        return;
+      }
+      const storedDriveId = docFields.driveFileId?.stringValue || '';
+      const urlDriveId = extractDriveFileIdFromUrlServer(docFields.fileUrl?.stringValue || '');
+      if (storedDriveId !== fileId && urlDriveId !== fileId) {
+        res.status(403).json({ok: false, error: 'معرّف الملف لا يطابق السجل المحدد.'});
+        return;
+      }
+    }
+
+    // If this Drive file is still referenced by another Firestore doc (e.g., copied to multiple grades), keep it on Drive
+    if (docCollection && docId) {
+      const targetName = `projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/${docCollection}/${docId}`;
+      const [libRefs, pendRefs] = await Promise.all([
+        runFirestoreQueryRest('libraryItems', 'driveFileId', fileId, idToken, 10),
+        runFirestoreQueryRest('pendingLibraryUploads', 'driveFileId', fileId, idToken, 10),
+      ]);
+      const otherRef = [...libRefs, ...pendRefs].find((d) => d.name && d.name !== targetName);
+      if (otherRef) {
+        res.json({ok: true, deleted: false, mode: 'still_referenced'});
+        return;
+      }
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({ok: false, configured: false, error: 'خدمة Google Drive غير مفعّلة على الخادم.'});
+      return;
+    }
+
+    try {
+      const delResp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+        {
+          method: 'DELETE',
+          headers: {Authorization: `Bearer ${creds.token}`},
+          signal: AbortSignal.timeout(12_000),
+        },
+      );
+      if (delResp.ok || delResp.status === 404) {
+        res.json({ok: true, deleted: true, mode: 'deleted'});
+        return;
+      }
+      // Fallback to trash if credentials only have Editor access (not Owner)
+      const trashResp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({trashed: true}),
+          signal: AbortSignal.timeout(12_000),
+        },
+      );
+      if (trashResp.ok || trashResp.status === 404) {
+        res.json({ok: true, deleted: true, mode: 'trashed'});
+        return;
+      }
+      const errText = await trashResp.text().catch(() => '');
+      console.error('Content drive delete/trash failed:', delResp.status, trashResp.status, errText.slice(0, 200));
+      res.status(502).json({ok: false, error: 'تعذر حذف الملف من مساحة التخزين السحابي.'});
+    } catch (err) {
+      console.error('Content drive delete error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ok: false, error: 'تعذر الاتصال بمساحة التخزين السحابي للحذف.'});
     }
   });
 

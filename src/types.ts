@@ -383,6 +383,11 @@ export interface ClassmateEntry {
   updatedAt?: TimestampLike | null;
 }
 
+export const TEACHER_APPROVAL_THRESHOLD_MB = 100;
+export const TEACHER_DAILY_QUOTA_MB = 300;
+export const TEACHER_TOTAL_QUOTA_MB = 600;
+export const ADMIN_MAX_UPLOAD_MB = 500;
+
 export interface LibraryItem {
   id: string;
   title: string;
@@ -392,12 +397,38 @@ export interface LibraryItem {
   subject: string;
   description?: string;
   fileUrl: string;
+  driveFileId?: string;
   fileSizeMb?: number;
   pagesCount: number;
   orderIndex: number;
   isHealthy: boolean;
   teacherUid?: string;
   teacherName?: string;
+  approvedBy?: string;
+  approvedAt?: TimestampLike | null;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface PendingLibraryUpload {
+  id: string;
+  title: string;
+  category: LibraryCategory;
+  gradeId: number;
+  folder: string;
+  subject: string;
+  description?: string;
+  fileUrl: string;
+  driveFileId?: string;
+  fileSizeMb: number;
+  fileSizeBytes?: number;
+  pagesCount: number;
+  orderIndex: number;
+  teacherUid?: string;
+  teacherName?: string;
+  status: 'pending';
+  reason?: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;

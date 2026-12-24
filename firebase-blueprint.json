@@ -361,17 +361,47 @@
         "subject": { "type": "string", "maxLength": 80 },
         "description": { "type": "string", "maxLength": 500 },
         "fileUrl": { "type": "string", "maxLength": 1000 },
+        "driveFileId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fileSizeMb": { "type": "number" },
         "pagesCount": { "type": "integer" },
         "orderIndex": { "type": "integer" },
         "isHealthy": { "type": "boolean" },
         "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "teacherName": { "type": "string", "maxLength": 120 },
+        "approvedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvedAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "category", "gradeId", "folder", "subject", "fileUrl", "pagesCount", "orderIndex", "isHealthy", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PendingLibraryUpload": {
+      "title": "PendingLibraryUpload",
+      "description": "Private moderation queue for teacher library uploads exceeding 100 MB awaiting admin approval before becoming visible to students.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "category": { "type": "string", "enum": ["textbooks", "external", "notes", "summaries"] },
+        "gradeId": { "type": "integer" },
+        "folder": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 500 },
+        "fileUrl": { "type": "string", "maxLength": 1000 },
+        "driveFileId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileSizeMb": { "type": "number" },
+        "fileSizeBytes": { "type": "integer" },
+        "pagesCount": { "type": "integer" },
+        "orderIndex": { "type": "integer" },
+        "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending"] },
+        "reason": { "type": "string", "maxLength": 200 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "gradeId", "folder", "subject", "fileUrl", "fileSizeMb", "pagesCount", "orderIndex", "status", "createdBy", "createdAt", "updatedAt"]
     },
     "Exam": {
       "title": "Exam",
@@ -989,6 +1019,10 @@
     "/libraryItems/{itemId}": {
       "schema": { "$ref": "#/entities/LibraryItem" },
       "description": "Study library PDF resources."
+    },
+    "/pendingLibraryUploads/{uploadId}": {
+      "schema": { "$ref": "#/entities/PendingLibraryUpload" },
+      "description": "Private moderation queue for teacher library uploads exceeding 100 MB pending admin approval."
     },
     "/exams/{examId}": {
       "schema": { "$ref": "#/entities/Exam" },
