@@ -17,6 +17,7 @@ import {useApp} from '../contexts/AppContext';
 import type {LibraryChatMessage, LibraryChatThread, TimestampLike, UserRoleTag} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {triggerPushForPrintOrder} from '../utils/browserNotifications';
+import {formatNameWithRole} from '../utils/printFiles';
 import {UserAvatar} from './UserAvatar';
 
 export interface ChatTargetLibrary {
@@ -83,7 +84,9 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
         ? 'viewer'
         : adminRole === 'teacher'
           ? 'teacher'
-          : 'student';
+          : adminRole === 'librarian'
+            ? 'librarian'
+            : 'student';
 
   const senderName = (
     adminRole
@@ -121,7 +124,7 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     const threadRef = doc(db, 'libraryChatThreads', threadId);
     const msgsQuery = query(
       collection(db, 'libraryChatThreads', threadId, 'messages'),
-      orderBy('createdAt', 'asc'),
+      orderBy('createdAt', 'desc'),
       limit(120),
     );
 
@@ -142,10 +145,16 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
         msgsQuery,
         (msgSnap) => {
           if (!active) return;
-          const serverList = msgSnap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<LibraryChatMessage, 'id'>),
-          }));
+          const serverList = msgSnap.docs
+            .map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<LibraryChatMessage, 'id'>),
+            }))
+            .sort((a, b) => {
+              const am = tsToMs(a.createdAt) || Number.MAX_SAFE_INTEGER;
+              const bm = tsToMs(b.createdAt) || Number.MAX_SAFE_INTEGER;
+              return am - bm;
+            });
           setMessages(serverList);
           // Drop optimistic entries that are now present in the server snapshot
           const confirmedIds = new Set(serverList.map((m) => m.id));
@@ -154,15 +163,16 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
           );
           setLoading(false);
         },
-        () => {
+        (err) => {
           if (!active) return;
+          console.error('[LibraryChatDrawer] messages listener error:', err);
           // Detach broken listener so it can re-attach once thread creation propagates on the server
           if (unsubMsgs) {
             unsubMsgs();
             unsubMsgs = null;
           }
           setLoading(false);
-          if (attempt < 5) {
+          if (attempt < 6) {
             retryTimer = window.setTimeout(() => {
               retryTimer = null;
               attachMsgs(attempt + 1);
@@ -476,11 +486,13 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
                               : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-sm'
                           }`}
                         >
-                          {!isMine && (
-                            <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 mb-0.5">
-                              {m.senderName}
-                            </div>
-                          )}
+                          <div
+                            className={`text-[10px] font-bold mb-0.5 ${
+                              isMine ? 'text-blue-100' : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {formatNameWithRole(m.senderName, m.senderRole)}
+                          </div>
                           <p>{m.text}</p>
                           <div
                             className={`mt-1 flex items-center gap-1.5 text-[10px] ${

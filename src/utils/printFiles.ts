@@ -16,6 +16,19 @@ export function buildLibraryChatThreadId(libraryUid: string, userUid: string): s
   return `${libraryUid}__${userUid}`;
 }
 
+export function formatChatRoleLabel(role?: UserRoleTag | string | null): string {
+  if (role === 'admin') return 'مدير';
+  if (role === 'viewer') return 'مشاهد';
+  if (role === 'teacher') return 'معلم';
+  if (role === 'librarian') return 'المكتبة';
+  return 'طالب';
+}
+
+export function formatNameWithRole(name?: string | null, role?: UserRoleTag | string | null): string {
+  const cleanName = (name || 'مستخدم').trim() || 'مستخدم';
+  return `${cleanName} (${formatChatRoleLabel(role)})`;
+}
+
 export function dispatchOpenLibraryChat(detail: OpenLibraryChatEventDetail): void {
   window.dispatchEvent(new CustomEvent<OpenLibraryChatEventDetail>(OPEN_LIBRARY_CHAT_EVENT, {detail}));
 }

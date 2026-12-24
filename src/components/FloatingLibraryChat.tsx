@@ -26,9 +26,17 @@ export const FloatingLibraryChat: React.FC = () => {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setThreads(snap.docs.map((d) => d.data() as LibraryChatThread));
+        setThreads(
+          snap.docs.map((d) => ({
+            threadId: d.id,
+            ...(d.data() as Omit<LibraryChatThread, 'threadId'>),
+          })),
+        );
       },
-      () => setThreads([]),
+      (err) => {
+        console.error('[FloatingLibraryChat] threads listener error:', err);
+        setThreads([]);
+      },
     );
     return unsub;
   }, [user, isLibrarian, isFullAdmin]);

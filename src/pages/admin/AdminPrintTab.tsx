@@ -415,9 +415,17 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setChatThreads(snap.docs.map((d) => d.data() as LibraryChatThread));
+        setChatThreads(
+          snap.docs.map((d) => ({
+            threadId: d.id,
+            ...(d.data() as Omit<LibraryChatThread, 'threadId'>),
+          })),
+        );
       },
-      () => setChatThreads([]),
+      (err) => {
+        console.error('[AdminPrintTab] chatThreads listener error:', err);
+        setChatThreads([]);
+      },
     );
     return unsub;
   }, [isFullAdmin, actorUid]);

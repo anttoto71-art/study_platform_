@@ -24,14 +24,13 @@ import {
 } from 'firebase/firestore';
 import {db} from '../../lib/firebase';
 import {
-  ADMIN_ROLE_LABELS,
-  type AdminRole,
   type LibraryChatMessage,
   type LibraryChatThread,
   type TimestampLike,
 } from '../../types';
 import {formatArabicDate} from '../../utils/arabic';
 import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
+import {formatNameWithRole} from '../../utils/printFiles';
 import {UserAvatar} from '../../components/UserAvatar';
 
 interface Props {
@@ -171,28 +170,65 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
       return;
     }
     setLoadingMsgs(true);
+    let active = true;
+    let unsubMsgs: (() => void) | null = null;
+    let retryTimer: number | null = null;
     const tId = selectedThread.threadId;
-    const unsub = onSnapshot(
-      query(collection(db, 'libraryChatThreads', tId, 'messages'), orderBy('createdAt', 'asc'), limit(120)),
-      (snap) => {
-        const serverList = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<LibraryChatMessage, 'id'>),
-        }));
-        setMessages(serverList);
-        const confirmedIds = new Set(serverList.map((m) => m.id));
-        setOptimisticMessages((prev) =>
-          prev.some((m) => confirmedIds.has(m.id)) ? prev.filter((m) => !confirmedIds.has(m.id)) : prev,
-        );
-        setLoadingMsgs(false);
-      },
-      () => {
-        setMessages([]);
-        setLoadingMsgs(false);
-      },
+
+    const msgsQuery = query(
+      collection(db, 'libraryChatThreads', tId, 'messages'),
+      orderBy('createdAt', 'desc'),
+      limit(120),
     );
 
-    return unsub;
+    const attachMsgs = (attempt = 0) => {
+      if (!active || unsubMsgs) return;
+      unsubMsgs = onSnapshot(
+        msgsQuery,
+        (snap) => {
+          if (!active) return;
+          const serverList = snap.docs
+            .map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<LibraryChatMessage, 'id'>),
+            }))
+            .sort((a, b) => {
+              const am = tsToMs(a.createdAt) || Number.MAX_SAFE_INTEGER;
+              const bm = tsToMs(b.createdAt) || Number.MAX_SAFE_INTEGER;
+              return am - bm;
+            });
+          setMessages(serverList);
+          const confirmedIds = new Set(serverList.map((m) => m.id));
+          setOptimisticMessages((prev) =>
+            prev.some((m) => confirmedIds.has(m.id)) ? prev.filter((m) => !confirmedIds.has(m.id)) : prev,
+          );
+          setLoadingMsgs(false);
+        },
+        (err) => {
+          if (!active) return;
+          console.error('[AdminLibraryChatsPanel] messages listener error:', err);
+          if (unsubMsgs) {
+            unsubMsgs();
+            unsubMsgs = null;
+          }
+          setLoadingMsgs(false);
+          if (attempt < 6) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              attachMsgs(attempt + 1);
+            }, 450 * (attempt + 1));
+          }
+        },
+      );
+    };
+
+    attachMsgs(0);
+
+    return () => {
+      active = false;
+      if (unsubMsgs) unsubMsgs();
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
   }, [selectedThread?.threadId]);
 
   // Container-only auto-scroll on thread open or new incoming/outgoing messages
@@ -396,11 +432,6 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   }
 
   const userReadMs = tsToMs(selectedThread?.userLastReadAt);
-  const selectedRoleLabel = selectedThread
-    ? selectedThread.userRole === 'student'
-      ? 'طالب'
-      : ADMIN_ROLE_LABELS[selectedThread.userRole as AdminRole] || 'مستخدم'
-    : '';
 
   const shellClass = isFloating
     ? 'h-full w-full flex overflow-hidden bg-white dark:bg-slate-900'
@@ -450,10 +481,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
           ) : (
             filteredThreads.map((t) => {
               const active = selectedThread?.threadId === t.threadId;
-              const roleLabel =
-                t.userRole === 'student'
-                  ? 'طالب'
-                  : ADMIN_ROLE_LABELS[t.userRole as AdminRole] || 'مستخدم';
+              const nameWithRole = formatNameWithRole(t.userName, t.userRole);
               const lastFromLibrary = t.lastSenderUid !== t.userUid;
               const lastReadByUser = lastFromLibrary && (t.unreadForUser || 0) === 0;
               const timeStr = formatThreadTime(t.updatedAt);
@@ -483,7 +511,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                             : 'font-bold text-slate-800 dark:text-slate-100'
                         }`}
                       >
-                        {t.userName}
+                        {nameWithRole}
                       </span>
                       {timeStr && (
                         <span
@@ -505,7 +533,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                           ) : (
                             <Check className="h-3 w-3 shrink-0 text-slate-400" strokeWidth={2.25} />
                           ))}
-                        <span className="truncate">{t.lastMessageText || `${roleLabel} · محادثة جديدة`}</span>
+                        <span className="truncate">{t.lastMessageText || 'محادثة جديدة'}</span>
                       </div>
                       {t.unreadForLibrary > 0 && (
                         <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[#0B57D0] px-1 text-[10px] font-bold font-mono text-white shrink-0">
@@ -515,7 +543,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                     </div>
                     {isFullAdmin && (
                       <div className="text-[10px] font-medium text-slate-400 truncate">
-                        {roleLabel} · {t.libraryName}
+                        المكتبة: {t.libraryName}
                       </div>
                     )}
                   </div>
@@ -544,12 +572,13 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                 <UserAvatar name={selectedThread.userName} size="sm" />
                 <div className="min-w-0">
                   <div className="font-bold text-sm text-slate-900 dark:text-white truncate leading-tight">
-                    {selectedThread.userName}
+                    {formatNameWithRole(selectedThread.userName, selectedThread.userRole)}
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">
-                    {selectedRoleLabel}
-                    {isFullAdmin ? ` · ${selectedThread.libraryName}` : ''}
-                  </div>
+                  {isFullAdmin && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">
+                      المكتبة: {selectedThread.libraryName}
+                    </div>
+                  )}
                 </div>
               </div>
               {selectedThread.userPhone && (
@@ -606,9 +635,13 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                                 }`
                           }`}
                         >
-                          {!sameSenderAsPrev && !isMine && (
-                            <div className="text-[10px] font-bold text-[#0B57D0] dark:text-blue-400 mb-0.5">
-                              {m.senderName}
+                          {!sameSenderAsPrev && (
+                            <div
+                              className={`text-[10px] font-bold mb-0.5 ${
+                                isMine ? 'text-blue-100' : 'text-[#0B57D0] dark:text-blue-400'
+                              }`}
+                            >
+                              {formatNameWithRole(m.senderName, m.senderRole)}
                             </div>
                           )}
                           <p>{m.text}</p>
