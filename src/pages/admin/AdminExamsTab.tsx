@@ -44,15 +44,27 @@ import {normalizeArabicSearch} from '../../utils/arabic';
 import {matchesSubjectName, matchKnownSubject} from '../../components/SubjectBar';
 import {triggerPushToStudents} from '../../utils/browserNotifications';
 import {
+  checkContentDriveServerStatus,
   downloadDriveFileAsFile,
+  downloadDriveFileViaServer,
   DRIVE_ROOT_FOLDER_ID,
   DriveAuthExpiredError,
   extractGoogleDriveFileId,
   getExamDrivePath,
+  scanDriveContentViaServer,
   scanExamFilesInDrive,
+  uploadContentFileToDriveViaServer,
   uploadFileToDrive,
   type DriveListedExamFile,
 } from '../../utils/googleDrive';
+import {matchTeacherFromFolder} from '../../utils/teacherMatch';
+
+interface TeacherOption {
+  uid: string;
+  displayName: string;
+  driveFolderName?: string;
+  driveFolderId?: string;
+}
 
 interface Props {
   exams: Exam[];
@@ -62,7 +74,7 @@ interface Props {
   teacherName?: string;
   allowedSubjects?: string[];
   allowedGrades?: number[];
-  teachers?: Array<{uid: string; displayName: string}>;
+  teachers?: TeacherOption[];
   adminUid: string;
   onRefresh: () => Promise<void>;
   onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
@@ -158,6 +170,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   showToast,
 }) => {
   const {
+    user,
     driveConnected,
     connectGoogleDrive,
     disconnectGoogleDrive,
@@ -168,9 +181,21 @@ export const AdminExamsTab: React.FC<Props> = ({
     adminDisplayName,
   } = useApp();
   const isTeacher = isTeacherProp ?? isTeacherCtx;
+  const canManage = isFullAdmin || isTeacher;
   const canSync = isFullAdmin && !isTeacher;
   const needsApproval = isTeacher && adminMember?.requireApproval === true;
+  const [serverDriveConfigured, setServerDriveConfigured] = useState<boolean | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    void checkContentDriveServerStatus().then((ok) => {
+      if (active) setServerDriveConfigured(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const availableSubjects = useMemo(() => {
     if (isTeacher && Array.isArray(allowedSubjects) && allowedSubjects.length > 0) {
@@ -207,6 +232,9 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [driveSyncSkipped, setDriveSyncSkipped] = useState(0);
   const [driveSyncError, setDriveSyncError] = useState<string | null>(null);
   const [syncTeacherName, setSyncTeacherName] = useState('');
+  const [syncTeacherFolderId, setSyncTeacherFolderId] = useState('');
+  const [syncTeacherUnmatched, setSyncTeacherUnmatched] = useState(false);
+  const [driveUploadFailedConfirm, setDriveUploadFailedConfirm] = useState<string | null>(null);
   const activeDriveSyncFile = driveSyncQueue.length > 0 ? driveSyncQueue[driveSyncIndex] ?? null : null;
 
   // Inline add-subject state
@@ -263,18 +291,38 @@ export const AdminExamsTab: React.FC<Props> = ({
 
   const effectiveTeacher = useMemo(() => {
     if (isTeacher) {
-      return {uid: adminUid, name: resolvedSelfTeacherName};
-    }
-    if (activeDriveSyncFile && syncTeacherName) {
-      const matched = teachers.find((t) => t.displayName.trim() === syncTeacherName.trim());
-      return {uid: matched?.uid || '', name: syncTeacherName.trim()};
+      return {uid: adminUid, name: resolvedSelfTeacherName, driveFolderName: '', driveFolderId: ''};
     }
     if (selectedTeacherUid) {
       const matched = teachers.find((t) => t.uid === selectedTeacherUid);
-      if (matched) return {uid: matched.uid, name: matched.displayName.trim()};
+      if (matched) {
+        return {
+          uid: matched.uid,
+          name: matched.displayName.trim(),
+          driveFolderName: matched.driveFolderName || matched.displayName.trim(),
+          driveFolderId: matched.driveFolderId || '',
+        };
+      }
     }
-    return {uid: '', name: ''};
-  }, [isTeacher, adminUid, resolvedSelfTeacherName, activeDriveSyncFile, syncTeacherName, selectedTeacherUid, teachers]);
+    if (activeDriveSyncFile && (syncTeacherName || syncTeacherFolderId)) {
+      const matched = matchTeacherFromFolder(teachers, syncTeacherName, syncTeacherFolderId);
+      if (matched.teacher) {
+        return {
+          uid: matched.teacher.uid,
+          name: matched.teacher.displayName.trim(),
+          driveFolderName: matched.teacher.driveFolderName || matched.teacher.displayName.trim(),
+          driveFolderId: matched.teacher.driveFolderId || '',
+        };
+      }
+      return {
+        uid: '',
+        name: syncTeacherName.trim(),
+        driveFolderName: syncTeacherName.trim(),
+        driveFolderId: syncTeacherFolderId,
+      };
+    }
+    return {uid: '', name: '', driveFolderName: '', driveFolderId: ''};
+  }, [isTeacher, adminUid, resolvedSelfTeacherName, activeDriveSyncFile, syncTeacherName, syncTeacherFolderId, selectedTeacherUid, teachers]);
 
   const targetDrivePathLabel = useMemo(
     () =>
@@ -295,6 +343,9 @@ export const AdminExamsTab: React.FC<Props> = ({
     setExamType('lesson');
     setSelectedTeacherUid('');
     setSyncTeacherName('');
+    setSyncTeacherFolderId('');
+    setSyncTeacherUnmatched(false);
+    setDriveUploadFailedConfirm(null);
     setDurationMinutes(30);
     setAvailableFromStr('');
     setAvailableUntilStr('');
@@ -444,10 +495,14 @@ export const AdminExamsTab: React.FC<Props> = ({
     setGradeId(item.gradeId);
     setExamType(item.examType);
     setSyncTeacherName(item.teacherName || '');
-    const matchedTeacher = item.teacherName
-      ? teachers.find((t) => t.displayName.trim() === item.teacherName!.trim())
-      : undefined;
-    setSelectedTeacherUid(matchedTeacher?.uid || '');
+    setSyncTeacherFolderId(item.teacherFolderId || '');
+
+    const match = item.teacherName || item.teacherFolderId
+      ? matchTeacherFromFolder(teachers, item.teacherName, item.teacherFolderId)
+      : {teacher: null, method: 'none' as const};
+    setSelectedTeacherUid(match.teacher?.uid || '');
+    setSyncTeacherUnmatched(Boolean((item.teacherName || item.teacherFolderId) && !match.teacher));
+
     const matchedSubj = detectSubjectExact(item.subject, activeSubjectNames);
     setSubject(matchedSubj || item.subject || activeSubjectNames[0] || 'عربي');
     setTitle(stripExamFileExtension(item.name));
@@ -457,13 +512,35 @@ export const AdminExamsTab: React.FC<Props> = ({
     setWarnings([]);
     setParsedBy(null);
 
+    const isPdf = item.name.toLowerCase().endsWith('.pdf') || item.mimeType === 'application/pdf';
+    if (isPdf) {
+      setWarnings([
+        'هذا الملف بصيغة PDF: تم إرفاق رابطه بالامتحان، ويمكنك إضافة أو مراجعة الأسئلة يدويًا قبل الموافقة.',
+      ]);
+      setDriveSyncLoadingItem(false);
+      window.setTimeout(() => formRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'}), 80);
+      return;
+    }
+
     try {
-      const file = await downloadDriveFileAsFile({
-        fileId: item.id,
-        fileName: item.name,
-        mimeType: item.mimeType,
-        accessToken: tokenOverride,
-      });
+      let file: File | null = null;
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      if (idToken) {
+        file = await downloadDriveFileViaServer({
+          idToken,
+          fileId: item.id,
+          fileName: item.name,
+          mimeType: item.mimeType,
+        });
+      }
+      if (!file) {
+        file = await downloadDriveFileAsFile({
+          fileId: item.id,
+          fileName: item.name,
+          mimeType: item.mimeType,
+          accessToken: tokenOverride,
+        });
+      }
       const parsed = await parseDocxExam(file);
       if (parsed.questions.length > 0) setQuestions(parsed.questions);
       setWarnings(parsed.warnings || []);
@@ -494,39 +571,87 @@ export const AdminExamsTab: React.FC<Props> = ({
 
   const handleSyncExamsFromDrive = async () => {
     if (!canSync || driveScanning) return;
-    let token: string | null = null;
-    if (!driveConnected) {
-      token = await connectGoogleDrive();
-      if (!token) return;
-    }
 
     setDriveScanning(true);
     setDriveScanStatus('جاري فحص مجلدات الامتحانات في Google Drive...');
     try {
-      const discovered = await scanExamFilesInDrive({
-        accessToken: token,
-        onStatus: setDriveScanStatus,
-      });
+      let discovered: DriveListedExamFile[] | null = null;
+      let token: string | null = null;
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      if (idToken) {
+        discovered = await scanDriveContentViaServer<DriveListedExamFile>({
+          idToken,
+          kind: 'exams',
+          includePdfExams: true,
+        });
+      }
+      if (discovered === null) {
+        if (!driveConnected) {
+          token = await connectGoogleDrive();
+          if (!token) return;
+        }
+        discovered = await scanExamFilesInDrive({
+          accessToken: token,
+          includePdf: true,
+          onStatus: setDriveScanStatus,
+        });
+      }
 
-      const existingIds = new Set<string>();
+      const examsByDriveId = new Map<string, Exam[]>();
       for (const ex of exams) {
         if (!ex.sourceFileUrl) continue;
         const fid = extractGoogleDriveFileId(ex.sourceFileUrl);
-        if (fid) existingIds.add(fid);
+        if (!fid) continue;
+        const list = examsByDriveId.get(fid) || [];
+        list.push(ex);
+        examsByDriveId.set(fid, list);
       }
 
-      const fresh = discovered.filter((f) => !existingIds.has(f.id));
+      // Backfill missing/mismatched teacher attribution on already-synced exams automatically
+      let backfilledCount = 0;
+      for (const f of discovered) {
+        if (!f.teacherName && !f.teacherFolderId) continue;
+        const existingList = examsByDriveId.get(f.id);
+        if (!existingList) continue;
+        const matched = matchTeacherFromFolder(teachers, f.teacherName, f.teacherFolderId);
+        if (!matched.teacher) continue;
+        for (const existingExam of existingList) {
+          if (
+            existingExam.teacherUid !== matched.teacher.uid ||
+            existingExam.teacherName !== matched.teacher.displayName
+          ) {
+            try {
+              await updateDoc(doc(db, 'exams', makeSafeId(existingExam.id)), {
+                teacherUid: matched.teacher.uid,
+                teacherName: matched.teacher.displayName.slice(0, 100),
+                updatedAt: serverTimestamp(),
+              });
+              backfilledCount += 1;
+            } catch (updErr) {
+              console.error('Failed to backfill teacher on exam:', existingExam.id, updErr);
+            }
+          }
+        }
+      }
+      if (backfilledCount > 0) {
+        showToast(`تم تحديث نسب المدرس لـ ${backfilledCount} امتحان مستورد سابقًا.`, 'success');
+        await onAudit('backfill_exam_teachers', 'exam', DRIVE_ROOT_FOLDER_ID, `تحديث نسب المدرس لـ ${backfilledCount} امتحان`);
+        await onRefresh();
+      }
+
+      const fresh = discovered.filter((f) => !examsByDriveId.has(f.id));
       if (fresh.length === 0) {
         showToast(
           discovered.length === 0
-            ? 'لا توجد ملفات امتحانات Word (.docx) في مجلدات الامتحانات على Drive.'
-            : `كل الامتحانات على Drive (${discovered.length}) متزامنة بالفعل ولا توجد امتحانات جديدة.`,
+            ? 'لا توجد ملفات امتحانات (.docx أو .pdf) في مجلدات الامتحانات على Drive.'
+            : backfilledCount > 0
+              ? `لا توجد امتحانات جديدة — وتم تحديث نسب ${backfilledCount} امتحان سابق.`
+              : `كل الامتحانات على Drive (${discovered.length}) متزامنة بالفعل ولا توجد امتحانات جديدة.`,
           'info',
         );
         return;
       }
 
-      // Add any missing subjects discovered on Drive silently? Keep admin in control via review form.
       setDriveSyncQueue(fresh);
       setDriveSyncApproved(0);
       setDriveSyncSkipped(0);
@@ -674,9 +799,8 @@ export const AdminExamsTab: React.FC<Props> = ({
     });
   };
 
-  const handleSaveExam = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isFullAdmin) return;
+  const executeSaveExam = async (skipDriveUpload = false) => {
+    if (!canManage) return;
     const cleanQuestions = questions
       .filter((q) => q.prompt.trim().length > 0)
       .slice(0, 50)
@@ -729,57 +853,87 @@ export const AdminExamsTab: React.FC<Props> = ({
     const finalSubject = (subject.trim() || activeSubjectNames[0] || 'عربي').slice(0, 80);
     let finalSourceUrl = sourceFileUrl.trim().slice(0, 1000);
     try {
-      // Strictly upload pending Word exam file ONLY now (on Save/Publish!) into exact:
-      // static data / {subject} / {teacherName?} / {B_4..A_3} / الامتحانات / {اختبارات_الدروس_01..نماذج_امتحانات_04}
-      if (pendingDocxFile && archiveToDrive) {
-        let token: string | null = null;
-        if (!driveConnected) {
-          token = await connectGoogleDrive();
-        }
-        if (driveConnected || token) {
-          setDriveArchiving(true);
-          try {
+      // Upload pending Word exam file strictly on Save via server-side Drive proxy (zero teacher Drive login)
+      if (pendingDocxFile && archiveToDrive && !skipDriveUpload) {
+        setDriveArchiving(true);
+        try {
+          const idToken = user ? await user.getIdToken().catch(() => null) : null;
+          let uploaded: {
+            fileId: string;
+            viewUrl: string;
+            drivePathLabel?: string;
+            shareWarning?: string;
+          } | null = null;
+
+          if (idToken) {
+            uploaded = await uploadContentFileToDriveViaServer({
+              file: pendingDocxFile,
+              kind: 'exam',
+              subject: finalSubject,
+              gradeId,
+              examType,
+              ...(isFullAdmin && effectiveTeacher.driveFolderName
+                ? {teacherFolderName: effectiveTeacher.driveFolderName}
+                : {}),
+              ...(isFullAdmin && effectiveTeacher.driveFolderId
+                ? {teacherFolderId: effectiveTeacher.driveFolderId}
+                : {}),
+              idToken,
+            });
+          }
+
+          if (!uploaded) {
+            if (!isFullAdmin) {
+              throw new Error('خدمة حفظ ملفات الامتحان غير متاحة حاليًا، يمكنك المحاولة لاحقًا أو المتابعة بدون إرفاق الملف.');
+            }
+            let token: string | null = null;
+            if (!driveConnected) {
+              token = await connectGoogleDrive();
+              if (!token) {
+                throw new Error('تم إلغاء ربط Google Drive — لم يُرفع ملف Word.');
+              }
+            }
             const folderSegments = getExamDrivePath(
               finalSubject,
               gradeId,
               examType,
-              effectiveTeacher.name || undefined,
+              effectiveTeacher.driveFolderName || effectiveTeacher.name || undefined,
             );
-            const uploaded = await uploadFileToDrive({
+            uploaded = await uploadFileToDrive({
               file: pendingDocxFile,
               folderSegments,
               accessToken: token,
             });
-            finalSourceUrl = uploaded.viewUrl;
-            setLastDrivePath(`static data / ${uploaded.drivePathLabel}`);
-            await onAudit(
-              'archive_exam_docx_drive',
-              'exam_file',
-              uploaded.fileId,
-              `رفع ملف امتحان Word "${pendingDocxFile.name}" عند الحفظ إلى ${uploaded.drivePathLabel}`,
-            );
-            showToast(
-              isFullAdmin ? `تم رفع نسخة Word في: ${uploaded.drivePathLabel}` : 'تم رفع نسخة Word بنجاح.',
-              'success',
-            );
-            if (uploaded.shareWarning) {
-              showToast(uploaded.shareWarning, 'info');
-            }
-          } catch (driveErr) {
-            if (driveErr instanceof DriveAuthExpiredError) {
-              disconnectGoogleDrive();
-              showToast(driveErr.message, 'error');
-            } else {
-              showToast(
-                driveErr instanceof Error
-                  ? `سيُحفظ الامتحان، لكن تعذر رفع نسخة Word إلى Drive: ${driveErr.message}`
-                  : 'سيُحفظ الامتحان، لكن تعذر رفع نسخة Word إلى Google Drive.',
-                'info',
-              );
-            }
-          } finally {
-            setDriveArchiving(false);
           }
+
+          finalSourceUrl = uploaded.viewUrl;
+          if (isFullAdmin && uploaded.drivePathLabel) {
+            setLastDrivePath(uploaded.drivePathLabel.startsWith('static data') ? uploaded.drivePathLabel : `static data / ${uploaded.drivePathLabel}`);
+          }
+          await onAudit(
+            'archive_exam_docx_drive',
+            'exam_file',
+            uploaded.fileId,
+            isFullAdmin && uploaded.drivePathLabel
+              ? `رفع ملف امتحان "${pendingDocxFile.name}" إلى ${uploaded.drivePathLabel}`
+              : `رفع ملف امتحان "${pendingDocxFile.name}"`,
+          );
+          if (isFullAdmin && uploaded.shareWarning) {
+            showToast(uploaded.shareWarning, 'info');
+          }
+          setDriveUploadFailedConfirm(null);
+        } catch (driveErr) {
+          if (driveErr instanceof DriveAuthExpiredError) {
+            disconnectGoogleDrive();
+          }
+          const msg = driveErr instanceof Error ? driveErr.message : 'تعذر رفع ملف Word.';
+          setDriveUploadFailedConfirm(msg);
+          showToast(msg, 'error');
+          setSaving(false);
+          setDriveArchiving(false);
+          return;
+        } finally {
+          setDriveArchiving(false);
         }
       }
 
@@ -909,8 +1063,13 @@ export const AdminExamsTab: React.FC<Props> = ({
     }
   };
 
+  const handleSaveExam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeSaveExam(false);
+  };
+
   const handleTogglePublish = async (ex: Exam) => {
-    if (!isFullAdmin || needsApproval) return;
+    if (!canManage || needsApproval) return;
     setTogglingId(ex.id);
     const nextState = !ex.isPublished;
     try {
@@ -934,7 +1093,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleDelete = async (ex: Exam) => {
-    if (!isFullAdmin) return;
+    if (!canManage) return;
     try {
       await deleteDoc(doc(db, 'exams', makeSafeId(ex.id)));
       setConfirmDeleteId(null);
@@ -1003,7 +1162,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleRegradeExamObjective = async (ex: Exam) => {
-    if (!isFullAdmin || regradingExamId) return;
+    if (!canManage || regradingExamId) return;
     const exAttempts = attempts.filter((a) => a.examId === ex.id);
     if (exAttempts.length === 0) {
       showToast('لا توجد محاولات مسجلة لهذا الامتحان لإعادة احتسابها.', 'info');
@@ -1203,7 +1362,7 @@ export const AdminExamsTab: React.FC<Props> = ({
             {showAnalytics ? 'عرض القائمة' : 'تحليل الامتحانات'}
           </button>
 
-          {isFullAdmin && (
+          {canManage && (
             <>
               <label
                 className={`inline-flex items-center gap-1.5 rounded-lg border border-[#0B57D0] px-3.5 py-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 ${
@@ -1236,14 +1395,19 @@ export const AdminExamsTab: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Google Drive Word Archive Bar */}
-      {isFullAdmin && (
+      {/* Google Drive Word Archive & Sync Bar — Full Admin ONLY (hidden from teachers!) */}
+      {canSync && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <FolderOpen className="w-4 h-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
-              <span className="font-bold text-slate-900 dark:text-white">أرشفة ملفات الامتحان في Google Drive</span>
-              {driveConnected ? (
+              <span className="font-bold text-slate-900 dark:text-white">أرشفة ومزامنة ملفات الامتحان في Google Drive</span>
+              {serverDriveConfigured ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  متصل تلقائيًا عبر الخادم
+                </span>
+              ) : driveConnected ? (
                 <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   متصل
@@ -1287,19 +1451,17 @@ export const AdminExamsTab: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {canSync && (
-              <button
-                type="button"
-                disabled={driveScanning || driveSyncQueue.length > 0}
-                onClick={() => void handleSyncExamsFromDrive()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-60 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${driveScanning ? 'animate-spin' : ''}`} />
-                {driveScanning ? 'جاري الفحص...' : 'مزامنة من Drive'}
-              </button>
-            )}
-            {driveConnected ? (
+            {(serverDriveConfigured || driveConnected) && (
               <>
+                <button
+                  type="button"
+                  disabled={driveScanning || driveSyncQueue.length > 0}
+                  onClick={() => void handleSyncExamsFromDrive()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-60 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${driveScanning ? 'animate-spin' : ''}`} />
+                  {driveScanning ? 'جاري الفحص...' : 'مزامنة من Drive'}
+                </button>
                 <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1309,6 +1471,10 @@ export const AdminExamsTab: React.FC<Props> = ({
                   />
                   حفظ نسخة Word في Google Drive
                 </label>
+              </>
+            )}
+            {!serverDriveConfigured && (
+              driveConnected ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1319,22 +1485,22 @@ export const AdminExamsTab: React.FC<Props> = ({
                 >
                   فصل الجلسة
                 </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={driveConnecting}
-                onClick={() => void handleConnectDrive()}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
-              >
-                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                </svg>
-                {driveConnecting ? 'جاري الربط...' : 'ربط Google Drive'}
-              </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={driveConnecting}
+                  onClick={() => void handleConnectDrive()}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                >
+                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                  </svg>
+                  {driveConnecting ? 'جاري الربط...' : 'ربط Google Drive'}
+                </button>
+              )
             )}
           </div>
         </div>
@@ -1409,7 +1575,7 @@ export const AdminExamsTab: React.FC<Props> = ({
       </div>
 
       {/* Exam Creator / Editor / Docx Preview */}
-      {showCreator && isFullAdmin && (
+      {showCreator && canManage && (
         <form
           ref={formRef}
           onSubmit={(e) => void handleSaveExam(e)}
@@ -1442,6 +1608,11 @@ export const AdminExamsTab: React.FC<Props> = ({
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-300">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   جاري تحميل وتحليل ملف الامتحان الحالي من Google Drive...
+                </div>
+              )}
+              {syncTeacherUnmatched && !selectedTeacherUid && (
+                <div className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                  مجلد المعلم «{syncTeacherName || syncTeacherFolderId}» لم يطابق أي حساب تلقائيًا — يرجى اختيار المعلم الصحيح من القائمة أدناه قبل الموافقة.
                 </div>
               )}
               {driveSyncError && (
@@ -1495,8 +1666,40 @@ export const AdminExamsTab: React.FC<Props> = ({
               <div className="font-bold text-[#0B57D0] dark:text-blue-400">
                 ملف Word مرفق جاهز للرفع عند الحفظ فقط: {pendingDocxFile.name}
               </div>
-              <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300" dir="ltr">
-                {targetDrivePathLabel}
+              {canSync && (
+                <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300" dir="ltr">
+                  {targetDrivePathLabel}
+                </div>
+              )}
+            </div>
+          )}
+
+          {driveUploadFailedConfirm && pendingDocxFile && (
+            <div className="rounded-lg border border-red-200 bg-red-50 dark:bg-red-950/40 dark:border-red-800 px-3.5 py-3 text-xs text-red-800 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
+              <span>تعذر رفع ملف Word المرفق: {driveUploadFailedConfirm}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    setDriveUploadFailedConfirm(null);
+                    void executeSaveExam(false);
+                  }}
+                  className="rounded-md bg-[#0B57D0] px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                >
+                  إعادة المحاولة
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    setDriveUploadFailedConfirm(null);
+                    void executeSaveExam(true);
+                  }}
+                  className="rounded-md border border-red-300 dark:border-red-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold cursor-pointer"
+                >
+                  حفظ الامتحان بدون الملف
+                </button>
               </div>
             </div>
           )}
@@ -2083,7 +2286,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                       <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">{ex.durationMinutes} د</td>
                       <td className="py-3 px-4 font-mono tabular-nums">{cnt}</td>
                       <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
-                        {isFullAdmin && !needsApproval ? (
+                        {canManage && !needsApproval ? (
                           <button
                             type="button"
                             disabled={togglingId === ex.id}
@@ -2131,7 +2334,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                           >
                             <BarChart3 className="w-3.5 h-3.5" />
                           </button>
-                          {isFullAdmin && (!isTeacher || ex.createdBy === adminUid) && (
+                          {canManage && (!isTeacher || ex.createdBy === adminUid) && (
                             <>
                               <button
                                 type="button"

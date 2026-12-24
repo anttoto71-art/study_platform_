@@ -84,6 +84,8 @@ export interface AdminMember {
   canBroadcast?: boolean;
   canLive?: boolean;
   canDeleteOwn?: boolean;
+  driveFolderName?: string;
+  driveFolderId?: string;
   createdBy?: string;
   createdAt?: TimestampLike | null;
 }

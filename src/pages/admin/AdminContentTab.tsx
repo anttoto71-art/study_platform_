@@ -33,13 +33,43 @@ import {
   validateLibraryFile,
 } from '../../utils/fileStorage';
 import {
+  checkContentDriveServerStatus,
   DRIVE_ROOT_FOLDER_ID,
   DriveAuthExpiredError,
   getLibraryDrivePath,
+  scanDriveContentViaServer,
   scanLibraryFilesInDrive,
+  trashDriveContentFileViaServer,
   trashDriveFile,
+  uploadContentFileToDriveViaServer,
   uploadFileToDrive,
+  type DriveListedFile,
 } from '../../utils/googleDrive';
+import {matchTeacherFromFolder} from '../../utils/teacherMatch';
+
+interface TeacherOption {
+  uid: string;
+  displayName: string;
+  driveFolderName?: string;
+  driveFolderId?: string;
+}
+
+interface PendingSyncPlan {
+  newFiles: DriveListedFile[];
+  backfillCandidates: Array<{
+    item: LibraryItem;
+    file: DriveListedFile;
+    matchedUid: string;
+    matchedName: string;
+  }>;
+  unmatchedFolders: Array<{
+    key: string;
+    folderName: string;
+    folderId?: string;
+    filesCount: number;
+  }>;
+  totalScanned: number;
+}
 
 interface Props {
   items: LibraryItem[];
@@ -48,7 +78,7 @@ interface Props {
   teacherName?: string;
   allowedSubjects?: string[];
   allowedGrades?: number[];
-  teachers?: Array<{uid: string; displayName: string}>;
+  teachers?: TeacherOption[];
   adminUid: string;
   onRefresh: () => Promise<void>;
   onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
@@ -78,15 +108,28 @@ export const AdminContentTab: React.FC<Props> = ({
   showToast,
 }) => {
   const {
+    user,
     driveConnected,
     connectGoogleDrive,
     disconnectGoogleDrive,
     activeSubjectNames,
     addSubjectQuick,
   } = useApp();
+  const canManage = isFullAdmin || isTeacher;
   const canSync = isFullAdmin && !isTeacher;
+  const [serverDriveConfigured, setServerDriveConfigured] = useState<boolean | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    void checkContentDriveServerStatus().then((ok) => {
+      if (active) setServerDriveConfigured(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const availableSubjects = useMemo(() => {
     if (isTeacher && allowedSubjects && allowedSubjects.length > 0) {
@@ -115,9 +158,13 @@ export const AdminContentTab: React.FC<Props> = ({
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [healthFilter, setHealthFilter] = useState<'all' | 'healthy' | 'review'>('all');
 
-  // Drive sync state
+  // Drive sync state (Admin only)
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
+  const [syncPlan, setSyncPlan] = useState<PendingSyncPlan | null>(null);
+  const [syncFolderChoices, setSyncFolderChoices] = useState<Record<string, string>>({});
+  const [syncApplyBackfill, setSyncApplyBackfill] = useState(true);
+  const [committingSync, setCommittingSync] = useState(false);
 
   // Form state (supports Add + Edit + Google Drive Upload + External URL + Multi-grade)
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -152,13 +199,20 @@ export const AdminContentTab: React.FC<Props> = ({
 
   const effectiveTeacher = useMemo(() => {
     if (isTeacher) {
-      return {uid: adminUid, name: teacherName.trim() || 'معلم'};
+      return {uid: adminUid, name: teacherName.trim() || 'معلم', driveFolderName: '', driveFolderId: ''};
     }
     if (selectedTeacherUid) {
       const found = teachers.find((t) => t.uid === selectedTeacherUid);
-      if (found) return {uid: found.uid, name: found.displayName.trim()};
+      if (found) {
+        return {
+          uid: found.uid,
+          name: found.displayName.trim(),
+          driveFolderName: found.driveFolderName || found.displayName.trim(),
+          driveFolderId: found.driveFolderId || '',
+        };
+      }
     }
-    return {uid: '', name: ''};
+    return {uid: '', name: '', driveFolderName: '', driveFolderId: ''};
   }, [isTeacher, adminUid, teacherName, selectedTeacherUid, teachers]);
 
   const targetDrivePath = useMemo(() => {
@@ -212,7 +266,7 @@ export const AdminContentTab: React.FC<Props> = ({
   const selectMatrixCell = (gId: number, cat: LibraryCategory) => {
     setGradeFilter(gId);
     setCategoryFilter(cat);
-    if (isFullAdmin && !editingId) {
+    if (canManage && !editingId) {
       setGradeId(gId);
       setTargetGrades([gId]);
       setCategory(cat);
@@ -252,73 +306,123 @@ export const AdminContentTab: React.FC<Props> = ({
     }
   };
 
+  const getFolderKey = (f: Pick<DriveListedFile, 'teacherName' | 'teacherFolderId'>) =>
+    f.teacherFolderId || (f.teacherName || '').trim();
+
   const handleSyncFromDrive = async () => {
     if (!canSync) return;
     setSyncingDrive(true);
-    setSyncStatus('جاري تجهيز الاتصال بـ Google Drive...');
+    setSyncStatus('جاري فحص ملفات Google Drive...');
     try {
-      let token: string | null = null;
-      if (!driveConnected) {
-        token = await connectGoogleDrive();
-        if (!token) return;
+      let driveFiles: DriveListedFile[] | null = null;
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      if (idToken) {
+        driveFiles = await scanDriveContentViaServer<DriveListedFile>({
+          idToken,
+          kind: 'library',
+        });
       }
-      const existingDriveIds = new Set(
-        items
-          .map((it) => extractGoogleDriveFileId(it.fileUrl))
-          .filter((id): id is string => Boolean(id)),
-      );
 
-      const driveFiles = await scanLibraryFilesInDrive({
-        accessToken: token,
-        onStatus: (msg) => setSyncStatus(msg),
-      });
+      if (driveFiles === null) {
+        // Fallback to Admin browser OAuth when server returns 503
+        let token: string | null = null;
+        if (!driveConnected) {
+          token = await connectGoogleDrive();
+          if (!token) return;
+        }
+        driveFiles = await scanLibraryFilesInDrive({
+          accessToken: token,
+          onStatus: (msg) => setSyncStatus(msg),
+        });
+      }
 
-      const newFiles = driveFiles.filter((f) => !existingDriveIds.has(f.id));
-      if (newFiles.length === 0) {
+      const itemsByDriveId = new Map<string, LibraryItem[]>();
+      for (const it of items) {
+        const fid = extractGoogleDriveFileId(it.fileUrl);
+        if (!fid) continue;
+        const list = itemsByDriveId.get(fid) || [];
+        list.push(it);
+        itemsByDriveId.set(fid, list);
+      }
+
+      const newFiles: DriveListedFile[] = [];
+      const backfillCandidates: PendingSyncPlan['backfillCandidates'] = [];
+      const unmatchedMap = new Map<
+        string,
+        {key: string; folderName: string; folderId?: string; filesCount: number}
+      >();
+
+      for (const f of driveFiles) {
+        const existingList = itemsByDriveId.get(f.id);
+        const match = f.teacherName || f.teacherFolderId
+          ? matchTeacherFromFolder(teachers, f.teacherName, f.teacherFolderId)
+          : {teacher: null, method: 'none' as const};
+
+        if ((f.teacherName || f.teacherFolderId) && !match.teacher) {
+          const key = getFolderKey(f);
+          const prev = unmatchedMap.get(key);
+          if (prev) {
+            prev.filesCount += 1;
+          } else {
+            unmatchedMap.set(key, {
+              key,
+              folderName: f.teacherName || 'مجلد غير مسمى',
+              folderId: f.teacherFolderId,
+              filesCount: 1,
+            });
+          }
+        }
+
+        if (!existingList || existingList.length === 0) {
+          newFiles.push(f);
+        } else if (f.teacherName || f.teacherFolderId) {
+          for (const existingItem of existingList) {
+            const matchedUid = match.teacher?.uid || '';
+            const matchedName = match.teacher?.displayName || f.teacherName || '';
+            const needsUidBackfill = matchedUid
+              ? existingItem.teacherUid !== matchedUid
+              : !existingItem.teacherUid;
+            const needsNameBackfill = matchedName && existingItem.teacherName !== matchedName;
+            if (needsUidBackfill || needsNameBackfill) {
+              if (matchedUid || (!existingItem.teacherName && f.teacherName)) {
+                backfillCandidates.push({
+                  item: existingItem,
+                  file: f,
+                  matchedUid,
+                  matchedName,
+                });
+              } else if (!matchedUid && !existingItem.teacherUid) {
+                backfillCandidates.push({
+                  item: existingItem,
+                  file: f,
+                  matchedUid: '',
+                  matchedName: f.teacherName || '',
+                });
+              }
+            }
+          }
+        }
+      }
+
+      const unmatchedFolders = Array.from(unmatchedMap.values());
+      if (newFiles.length === 0 && backfillCandidates.length === 0) {
         showToast(
           driveFiles.length === 0
             ? 'لا توجد ملفات داخل مجلدات المكتبة في Google Drive بعد.'
-            : 'جميع ملفات Google Drive مسجّلة بالفعل في المنصة.',
+            : 'جميع ملفات Google Drive مسجّلة ومربوطة بالمدرسين بالفعل.',
           'info',
         );
         return;
       }
 
-      setSyncStatus(`جاري تسجيل ${newFiles.length} ملف جديد بدون تحميل محتواها...`);
-      for (let i = 0; i < newFiles.length; i++) {
-        const f = newFiles[i];
-        const ref = doc(collection(db, 'libraryItems'));
-        const cleanTitle = (stripFileExtension(f.name) || f.name).slice(0, 180);
-        const matchedTeacher = f.teacherName
-          ? teachers.find((t) => t.displayName.trim() === f.teacherName?.trim())
-          : undefined;
-        await setDoc(ref, {
-          title: cleanTitle,
-          category: f.category,
-          gradeId: f.gradeId,
-          folder: f.teacherName ? `ملفات ${f.teacherName}`.slice(0, 120) : 'ملفات Google Drive',
-          subject: (f.subject || activeSubjectNames[0] || 'عربي').slice(0, 80),
-          description: '',
-          fileUrl: f.viewUrl,
-          fileSizeMb: f.sizeMb,
-          pagesCount: 0,
-          orderIndex: items.length + i + 1,
-          isHealthy: true,
-          ...(f.teacherName ? {teacherName: f.teacherName.slice(0, 120)} : {}),
-          ...(matchedTeacher?.uid ? {teacherUid: matchedTeacher.uid} : {}),
-          createdBy: adminUid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await onAudit(
-        'sync_drive_library',
-        'library',
-        DRIVE_ROOT_FOLDER_ID,
-        `مزامنة ${newFiles.length} ملف من Google Drive`,
-      );
-      showToast(`تمت مزامنة ${newFiles.length} ملف من Google Drive بنجاح`, 'success');
-      await onRefresh();
+      setSyncFolderChoices({});
+      setSyncApplyBackfill(backfillCandidates.length > 0);
+      setSyncPlan({
+        newFiles,
+        backfillCandidates,
+        unmatchedFolders,
+        totalScanned: driveFiles.length,
+      });
     } catch (err) {
       if (err instanceof DriveAuthExpiredError) {
         disconnectGoogleDrive();
@@ -327,6 +431,98 @@ export const AdminContentTab: React.FC<Props> = ({
     } finally {
       setSyncingDrive(false);
       setSyncStatus('');
+    }
+  };
+
+  const handleConfirmSyncPlan = async () => {
+    if (!canSync || !syncPlan) return;
+    setCommittingSync(true);
+    let importedCount = 0;
+    let updatedCount = 0;
+    let failedCount = 0;
+
+    const resolveTeacherForFile = (f: DriveListedFile): {uid: string; name: string} => {
+      if (!f.teacherName && !f.teacherFolderId) return {uid: '', name: ''};
+      const direct = matchTeacherFromFolder(teachers, f.teacherName, f.teacherFolderId);
+      if (direct.teacher) {
+        return {uid: direct.teacher.uid, name: direct.teacher.displayName.trim()};
+      }
+      const chosenUid = syncFolderChoices[getFolderKey(f)] || '';
+      if (chosenUid) {
+        const chosen = teachers.find((t) => t.uid === chosenUid);
+        if (chosen) return {uid: chosen.uid, name: chosen.displayName.trim()};
+      }
+      return {uid: '', name: (f.teacherName || '').trim()};
+    };
+
+    try {
+      for (let i = 0; i < syncPlan.newFiles.length; i++) {
+        const f = syncPlan.newFiles[i];
+        try {
+          const ref = doc(collection(db, 'libraryItems'));
+          const cleanTitle = (stripFileExtension(f.name) || f.name).slice(0, 180);
+          const resolved = resolveTeacherForFile(f);
+          await setDoc(ref, {
+            title: cleanTitle,
+            category: f.category,
+            gradeId: f.gradeId,
+            folder: resolved.name ? `ملفات ${resolved.name}`.slice(0, 120) : 'ملفات Google Drive',
+            subject: (f.subject || activeSubjectNames[0] || 'عربي').slice(0, 80),
+            description: '',
+            fileUrl: f.viewUrl,
+            fileSizeMb: f.sizeMb,
+            pagesCount: 0,
+            orderIndex: items.length + importedCount + 1,
+            isHealthy: true,
+            ...(resolved.name ? {teacherName: resolved.name.slice(0, 120)} : {}),
+            ...(resolved.uid ? {teacherUid: resolved.uid} : {}),
+            createdBy: adminUid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          importedCount += 1;
+        } catch (fileErr) {
+          failedCount += 1;
+          console.error('Failed to import Drive library file:', f.name, fileErr);
+        }
+      }
+
+      if (syncApplyBackfill && syncPlan.backfillCandidates.length > 0) {
+        for (const cand of syncPlan.backfillCandidates) {
+          try {
+            const resolved = resolveTeacherForFile(cand.file);
+            if (!resolved.uid && !resolved.name) continue;
+            if (cand.item.teacherUid === resolved.uid && cand.item.teacherName === resolved.name) {
+              continue;
+            }
+            const patch: Record<string, unknown> = {updatedAt: serverTimestamp()};
+            if (resolved.uid) patch.teacherUid = resolved.uid;
+            if (resolved.name) patch.teacherName = resolved.name.slice(0, 120);
+            await updateDoc(doc(db, 'libraryItems', cand.item.id), patch);
+            updatedCount += 1;
+          } catch (updErr) {
+            failedCount += 1;
+            console.error('Failed to backfill teacher on item:', cand.item.id, updErr);
+          }
+        }
+      }
+
+      await onAudit(
+        'sync_drive_library',
+        'library',
+        DRIVE_ROOT_FOLDER_ID,
+        `مزامنة Drive: استيراد ${importedCount} · تحديث نسب مدرس ${updatedCount}${failedCount ? ` · فشل ${failedCount}` : ''}`,
+      );
+      const parts: string[] = [];
+      if (importedCount > 0) parts.push(`تم استيراد ${importedCount} ملف`);
+      if (updatedCount > 0) parts.push(`تحديث نسب ${updatedCount} ملف`);
+      if (failedCount > 0) parts.push(`فشل ${failedCount}`);
+      showToast(parts.join(' · ') || 'لم تتغير أي ملفات.', failedCount > 0 ? 'error' : 'success');
+      setSyncPlan(null);
+      setSyncFolderChoices({});
+      await onRefresh();
+    } finally {
+      setCommittingSync(false);
     }
   };
 
@@ -372,14 +568,52 @@ export const AdminContentTab: React.FC<Props> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isFullAdmin) return;
+    if (!canManage) return;
     setUploadError('');
 
     const cleanFolder = (folder.trim() || 'ملفات عامة').slice(0, 120);
-    const cleanSubject = (subject.trim() || activeSubjectNames[0] || 'عربي').slice(0, 80);
+    const cleanSubject = (subject.trim() || availableSubjects[0] || activeSubjectNames[0] || 'عربي').slice(0, 80);
     const cleanDesc = description.trim().slice(0, 500);
     const safePages = Math.round(Math.max(0, Math.min(5000, Number(pagesCount) || 0)));
     const safeOrder = Math.round(Math.max(0, Math.min(10000, Number(orderIndex) || 1)));
+
+    const uploadViaServerOrFallback = async (file: File, targetGrade: number) => {
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      if (idToken) {
+        const srvRes = await uploadContentFileToDriveViaServer({
+          file,
+          kind: 'library',
+          subject: cleanSubject,
+          gradeId: targetGrade,
+          category,
+          ...(isFullAdmin && effectiveTeacher.driveFolderName
+            ? {teacherFolderName: effectiveTeacher.driveFolderName}
+            : {}),
+          ...(isFullAdmin && effectiveTeacher.driveFolderId
+            ? {teacherFolderId: effectiveTeacher.driveFolderId}
+            : {}),
+          idToken,
+          onProgress: (p) => setUploadProgress(p),
+        });
+        if (srvRes) return srvRes;
+      }
+
+      if (!isFullAdmin) {
+        throw new Error('خدمة رفع الملفات غير متاحة حاليًا، يرجى المحاولة لاحقًا أو التواصل مع الإدارة.');
+      }
+
+      let token: string | null = null;
+      if (!driveConnected) {
+        token = await connectGoogleDrive();
+        if (!token) throw new Error('تم إلغاء الاتصال.');
+      }
+      return uploadFileToDrive({
+        file,
+        folderSegments: getLibraryDrivePath(cleanSubject, targetGrade, category, effectiveTeacher.driveFolderName || effectiveTeacher.name || undefined),
+        accessToken: token,
+        onProgress: (p) => setUploadProgress(p),
+      });
+    };
 
     // EDIT existing record
     if (editingId) {
@@ -392,24 +626,11 @@ export const AdminContentTab: React.FC<Props> = ({
         let nextUrl = fileUrl.trim().slice(0, 1000);
         let nextSizeMb: number | undefined;
         if (uploadMode === 'upload' && selectedFiles.length > 0) {
-          let token: string | null = null;
-          if (!driveConnected) {
-            token = await connectGoogleDrive();
-            if (!token) {
-              setSaving(false);
-              return;
-            }
-          }
-          setUploadingLabel(`جاري رفع ${selectedFiles[0].name} إلى Google Drive...`);
-          const res = await uploadFileToDrive({
-            file: selectedFiles[0],
-            folderSegments: getLibraryDrivePath(cleanSubject, gradeId, category, effectiveTeacher.name || undefined),
-            accessToken: token,
-            onProgress: (p) => setUploadProgress(p),
-          });
+          setUploadingLabel(`جاري رفع ${selectedFiles[0].name}...`);
+          const res = await uploadViaServerOrFallback(selectedFiles[0], gradeId);
           nextUrl = res.viewUrl;
           nextSizeMb = res.sizeMb;
-          if (res.shareWarning) showToast(res.shareWarning, 'info');
+          if (isFullAdmin && res.shareWarning) showToast(res.shareWarning, 'info');
         }
         if (!/^(https?:\/\/|\/)/i.test(nextUrl)) {
           showToast('يجب أن يبدأ رابط الملف بـ https:// أو http:// أو /', 'error');
@@ -452,40 +673,27 @@ export const AdminContentTab: React.FC<Props> = ({
     // CREATE new record(s)
     const gradesToPublish = targetGrades.length > 0 ? targetGrades : [gradeId];
 
-    // Mode 1: Upload directly to Google Drive exact grade/section folder
+    // Mode 1: Direct upload via server (no teacher Drive login required)
     if (uploadMode === 'upload') {
       if (selectedFiles.length === 0) {
-        setUploadError('اختر ملفًا واحدًا على الأقل من جهازك أو بدّل إلى «رابط / Google Drive».');
+        setUploadError('اختر ملفًا واحدًا على الأقل من جهازك أو بدّل إلى «رابط».');
         return;
       }
       setSaving(true);
       try {
-        let token: string | null = null;
-        if (!driveConnected) {
-          token = await connectGoogleDrive();
-          if (!token) {
-            setSaving(false);
-            return;
-          }
-        }
-
         let createdCount = 0;
         let lastWarning: string | undefined;
-        const primaryFolderSegments = getLibraryDrivePath(cleanSubject, gradesToPublish[0], category, effectiveTeacher.name || undefined);
 
         for (let i = 0; i < selectedFiles.length; i++) {
           const file = selectedFiles[i];
           setUploadingLabel(
-            `جاري الرفع إلى Google Drive (${i + 1}/${selectedFiles.length}): ${file.name}`,
+            isFullAdmin
+              ? `جاري الرفع (${i + 1}/${selectedFiles.length}): ${file.name}`
+              : `جاري رفع الملف (${i + 1}/${selectedFiles.length}): ${file.name}`,
           );
           setUploadProgress(0);
-          const uploaded = await uploadFileToDrive({
-            file,
-            folderSegments: primaryFolderSegments,
-            accessToken: token,
-            onProgress: (p) => setUploadProgress(p),
-          });
-          if (uploaded.shareWarning) lastWarning = uploaded.shareWarning;
+          const uploaded = await uploadViaServerOrFallback(file, gradesToPublish[0]);
+          if (isFullAdmin && uploaded.shareWarning) lastWarning = uploaded.shareWarning;
 
           const itemTitle =
             selectedFiles.length === 1 && title.trim().length >= 2
@@ -517,17 +725,24 @@ export const AdminContentTab: React.FC<Props> = ({
               'add_library_item',
               'libraryItem',
               ref.id,
-              `رفع إلى Drive "${itemTitle}" (${uploaded.drivePathLabel})`,
+              isFullAdmin && uploaded.drivePathLabel
+                ? `رفع "${itemTitle}" (${uploaded.drivePathLabel})`
+                : `رفع ملف "${itemTitle}" (${getGradeName(gId)} - ${getCategoryLabel(category)})`,
             );
           }
         }
-        showToast(`تم رفع ونشر ${createdCount} ملف داخل Google Drive بنجاح`, 'success');
-        if (lastWarning) showToast(lastWarning, 'info');
+        showToast(
+          isFullAdmin
+            ? `تم رفع ونشر ${createdCount} ملف بنجاح`
+            : `تم رفع ونشر ${createdCount} ملف في ${getCategoryLabel(category)} بنجاح`,
+          'success',
+        );
+        if (isFullAdmin && lastWarning) showToast(lastWarning, 'info');
         resetForm();
         await onRefresh();
       } catch (err) {
         if (err instanceof DriveAuthExpiredError) disconnectGoogleDrive();
-        const msg = err instanceof Error ? err.message : 'تعذر رفع الملفات إلى Google Drive.';
+        const msg = err instanceof Error ? err.message : 'تعذر رفع الملفات حاليًا.';
         setUploadError(msg);
         showToast(msg, 'error');
       } finally {
@@ -594,7 +809,7 @@ export const AdminContentTab: React.FC<Props> = ({
   };
 
   const handleCopyToGrade = async () => {
-    if (!isFullAdmin || !copyingItem) return;
+    if (!canManage || !copyingItem) return;
     try {
       const ref = doc(collection(db, 'libraryItems'));
       await setDoc(ref, {
@@ -630,20 +845,28 @@ export const AdminContentTab: React.FC<Props> = ({
   };
 
   const handleConfirmDelete = async () => {
-    if (!isFullAdmin || !deleteCandidate) return;
+    if (!canManage || !deleteCandidate) return;
     const driveId = extractGoogleDriveFileId(deleteCandidate.fileUrl);
+    const shouldTrashDrive = isFullAdmin && deleteAlsoFromDrive && Boolean(driveId);
     setDeleting(true);
     try {
-      if (deleteAlsoFromDrive && driveId) {
-        let token: string | null = null;
-        if (!driveConnected) {
-          token = await connectGoogleDrive();
-          if (!token) {
-            setDeleting(false);
-            return;
-          }
+      if (shouldTrashDrive && driveId) {
+        const idToken = user ? await user.getIdToken().catch(() => null) : null;
+        let trashedViaServer = false;
+        if (idToken) {
+          trashedViaServer = await trashDriveContentFileViaServer({idToken, fileId: driveId});
         }
-        await trashDriveFile(driveId, token);
+        if (!trashedViaServer) {
+          let token: string | null = null;
+          if (!driveConnected) {
+            token = await connectGoogleDrive();
+            if (!token) {
+              setDeleting(false);
+              return;
+            }
+          }
+          await trashDriveFile(driveId, token);
+        }
       }
 
       await deleteDoc(doc(db, 'libraryItems', deleteCandidate.id));
@@ -652,12 +875,12 @@ export const AdminContentTab: React.FC<Props> = ({
         'delete_library_item',
         'libraryItem',
         deleteCandidate.id,
-        deleteAlsoFromDrive && driveId
+        shouldTrashDrive
           ? `حذف ملف "${deleteCandidate.title}" ونقله لسلة مهملات Google Drive`
           : `حذف ملف "${deleteCandidate.title}" من المنصة فقط`,
       );
       showToast(
-        deleteAlsoFromDrive && driveId
+        shouldTrashDrive
           ? 'تم حذف الملف من المنصة ونقله إلى سلة مهملات Google Drive'
           : 'تم حذف الملف من قائمة المنصة',
         'info',
@@ -675,24 +898,30 @@ export const AdminContentTab: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      {/* Google Drive Connection & Sync Panel */}
-      <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/25 p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-            <span>التخزين المرتبط: Google Drive</span>
-            <span
-              className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                driveConnected
-                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-              }`}
-            >
-              {driveConnected ? 'متصل في هذه الجلسة' : 'غير متصل'}
-            </span>
-          </div>
-          <p className="text-xs text-slate-600 dark:text-slate-300">
-            تُحفَظ الملفات بأمان وتُعرَض للطلاب عند فتحها فقط لتوفير الإنترنت.{' '}
-            {isFullAdmin && (
+      {/* Google Drive Connection & Sync Panel — Admin ONLY (never shown to teachers) */}
+      {canSync && (
+        <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/25 p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+              <span>التخزين المرتبط: Google Drive</span>
+              {serverDriveConfigured ? (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                  متصل تلقائيًا عبر الخادم
+                </span>
+              ) : (
+                <span
+                  className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                    driveConnected
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                  }`}
+                >
+                  {driveConnected ? 'متصل في هذه الجلسة' : 'غير متصل'}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              تُحفَظ الملفات بأمان وتُعرَض للطلاب عند فتحها فقط لتوفير الإنترنت.{' '}
               <a
                 href={`https://drive.google.com/drive/folders/${DRIVE_ROOT_FOLDER_ID}`}
                 target="_blank"
@@ -702,26 +931,24 @@ export const AdminContentTab: React.FC<Props> = ({
                 فتح مجلد Drive
                 <ExternalLink className="w-3 h-3" />
               </a>
-            )}
-          </p>
-          {syncStatus && <p className="text-xs font-semibold text-[#0B57D0] dark:text-blue-300">{syncStatus}</p>}
-        </div>
+            </p>
+            {syncStatus && <p className="text-xs font-semibold text-[#0B57D0] dark:text-blue-300">{syncStatus}</p>}
+          </div>
 
-        {isFullAdmin && (
           <div className="flex flex-wrap items-center gap-2">
-            {driveConnected ? (
-              <>
-                {canSync && (
-                  <button
-                    type="button"
-                    disabled={syncingDrive}
-                    onClick={() => void handleSyncFromDrive()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
-                  >
-                    <FolderSync className="w-4 h-4" />
-                    {syncingDrive ? 'جاري المزامنة...' : 'مزامنة ملفات Drive'}
-                  </button>
-                )}
+            {(serverDriveConfigured || driveConnected) && (
+              <button
+                type="button"
+                disabled={syncingDrive}
+                onClick={() => void handleSyncFromDrive()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+              >
+                <FolderSync className="w-4 h-4" />
+                {syncingDrive ? 'جاري الفحص...' : 'مزامنة ملفات Drive'}
+              </button>
+            )}
+            {!serverDriveConfigured && (
+              driveConnected ? (
                 <button
                   type="button"
                   onClick={disconnectGoogleDrive}
@@ -729,20 +956,20 @@ export const AdminContentTab: React.FC<Props> = ({
                 >
                   فصل الجلسة
                 </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void connectGoogleDrive()}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <GoogleIcon />
-                {canSync ? 'ربط Google Drive للرفع والمزامنة' : 'ربط Google Drive لرفع الملفات'}
-              </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void connectGoogleDrive()}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <GoogleIcon />
+                  ربط Google Drive للرفع والمزامنة
+                </button>
+              )
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Content Health Summary */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-4">
@@ -781,7 +1008,7 @@ export const AdminContentTab: React.FC<Props> = ({
             خريطة تغطية الملفات (كل مرحلة × كل قسم)
           </h3>
           <span className="text-[11px] text-slate-500">
-            اضغط على أي خلية لتحديد مجلد الرفع في Google Drive وتصفية القائمة
+            اضغط على أي خلية لتحديد السنة والقسم وتصفية القائمة
           </span>
         </div>
         <table className="w-full text-xs text-right">
@@ -838,7 +1065,7 @@ export const AdminContentTab: React.FC<Props> = ({
       </div>
 
       {/* Add / Edit Library Resource Form */}
-      {isFullAdmin && (
+      {canManage && (
         <form
           ref={formRef}
           onSubmit={(e) => void handleSubmit(e)}
@@ -847,11 +1074,16 @@ export const AdminContentTab: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {editingId ? `تعديل الملف: ${title}` : 'رفع ملف جديد مباشرة إلى Google Drive'}
+                {editingId ? `تعديل الملف: ${title}` : isFullAdmin ? 'رفع ملف جديد مباشرة إلى Google Drive' : 'رفع ملف جديد'}
               </h3>
-              {isFullAdmin && (
+              {isFullAdmin && !isTeacher && (
                 <p className="text-[11px] text-slate-500 mt-0.5 font-mono" dir="ltr">
                   static data / {targetDrivePath}
+                </p>
+              )}
+              {isTeacher && !editingId && (
+                <p className="text-xs text-slate-500 mt-0.5">
+                  اختر السنة الدراسية والقسم داخل السنة ثم ارفع الملف مباشرة.
                 </p>
               )}
             </div>
@@ -870,7 +1102,7 @@ export const AdminContentTab: React.FC<Props> = ({
                   }`}
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  رفع إلى Drive
+                  {isFullAdmin ? 'رفع إلى Drive' : 'رفع ملف'}
                 </button>
                 <button
                   type="button"
@@ -937,12 +1169,12 @@ export const AdminContentTab: React.FC<Props> = ({
               <Upload className="w-7 h-7 text-[#0B57D0] dark:text-blue-400 mx-auto mb-2" />
               <div className="text-sm font-bold text-slate-900 dark:text-white">
                 {selectedFiles.length > 0
-                  ? `تم اختيار ${selectedFiles.length} ملف للرفع إلى Google Drive`
+                  ? `تم اختيار ${selectedFiles.length} ملف للرفع`
                   : 'اسحب الملفات هنا أو اضغط للاختيار من جهازك'}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 PDF، Word، PowerPoint، Excel، صور (PNG/JPG/WEBP)، أو صوت (MP3/WAV) — حتى {MAX_UPLOAD_SIZE_MB} MB لكل ملف
-                {!editingId ? ' · يُحفَظ مباشرة داخل مجلد الصف والقسم في Drive' : ''}
+                {isFullAdmin && !editingId ? ' · يُحفَظ مباشرة داخل مجلد الصف والقسم في Drive' : ''}
               </p>
               {selectedFiles.length > 0 && (
                 <div className="mt-3 flex flex-wrap justify-center gap-2">
@@ -1183,7 +1415,9 @@ export const AdminContentTab: React.FC<Props> = ({
                 : editingId
                   ? 'حفظ التعديلات'
                   : uploadMode === 'upload'
-                    ? `رفع إلى Drive ونشر (${targetGrades.length} صف)`
+                    ? isFullAdmin
+                      ? `رفع إلى Drive ونشر (${targetGrades.length} صف)`
+                      : `رفع ونشر (${targetGrades.length} صف)`
                     : `إضافة للمكتبة (${targetGrades.length} صف)`}
             </button>
             {editingId && (
@@ -1312,7 +1546,7 @@ export const AdminContentTab: React.FC<Props> = ({
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
                         )}
-                        {isFullAdmin && (
+                        {canManage && (!isTeacher || it.teacherUid === adminUid || it.createdBy === adminUid) && (
                           <>
                             <button
                               type="button"
@@ -1380,7 +1614,7 @@ export const AdminContentTab: React.FC<Props> = ({
               </button>
             </div>
 
-            {extractGoogleDriveFileId(deleteCandidate.fileUrl) && (
+            {isFullAdmin && extractGoogleDriveFileId(deleteCandidate.fileUrl) && (
               <label className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1462,6 +1696,100 @@ export const AdminContentTab: React.FC<Props> = ({
                 className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer"
               >
                 نسخ الآن
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin-only Sync Review Modal (with Teacher Folder Matching + Backfill) */}
+      {canSync && syncPlan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-base font-bold text-slate-900 dark:text-white">مراجعة نتائج مزامنة Google Drive</h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  تم فحص {syncPlan.totalScanned} ملف · جديد: {syncPlan.newFiles.length} · تحديث نسب مدرس: {syncPlan.backfillCandidates.length}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={committingSync}
+                onClick={() => setSyncPlan(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {syncPlan.unmatchedFolders.length > 0 && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-4 space-y-3">
+                <div className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                  تم العثور على مجلدات مدرسين غير مطابقة تلقائيًا — اختر المدرس الصحيح قبل الحفظ:
+                </div>
+                <div className="space-y-2.5">
+                  {syncPlan.unmatchedFolders.map((uf) => (
+                    <div key={uf.key} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-200/70 dark:border-amber-900/50 p-2.5">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">{uf.folderName}</div>
+                        <div className="text-[11px] text-slate-500">{uf.filesCount} ملف{uf.folderId ? ` · ID: ${uf.folderId.slice(0, 12)}...` : ''}</div>
+                      </div>
+                      <select
+                        value={syncFolderChoices[uf.key] || ''}
+                        onChange={(e) =>
+                          setSyncFolderChoices((prev) => ({...prev, [uf.key]: e.target.value}))
+                        }
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-semibold min-w-[200px]"
+                      >
+                        <option value="">ترك بدون ربط حساب معلم</option>
+                        {teachers.map((t) => (
+                          <option key={t.uid} value={t.uid}>
+                            {t.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {syncPlan.backfillCandidates.length > 0 && (
+              <label className="flex items-start gap-2.5 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-3.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncApplyBackfill}
+                  onChange={(e) => setSyncApplyBackfill(e.target.checked)}
+                  className="mt-0.5 accent-[#0B57D0]"
+                />
+                <div className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
+                  <span className="font-bold">تحديث نسب المدرس للملفات المستوردة سابقًا ({syncPlan.backfillCandidates.length} ملف)</span>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                    يحدّث حقلي `teacherUid` و `teacherName` فقط دون تغيير العنوان أو التعديلات اليدوية.
+                  </div>
+                </div>
+              </label>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={committingSync}
+                onClick={() => setSyncPlan(null)}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={committingSync}
+                onClick={() => void handleConfirmSyncPlan()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
+              >
+                <FolderSync className="w-4 h-4" />
+                {committingSync ? 'جاري التنفيذ...' : 'اعتماد المزامنة الآن'}
               </button>
             </div>
           </div>

@@ -190,12 +190,50 @@ async function listChildFolders(
   accessToken: string,
   parentId: string,
 ): Promise<Array<{id: string; name: string}>> {
+  const out: Array<{id: string; name: string}> = [];
+  let pageToken = '';
   const q = `'${escapeDriveQueryValue(parentId)}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
-  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-    q,
-  )}&fields=files(id,name)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
-  const data = await driveFetchJson<{files?: Array<{id: string; name: string}>}>(url, accessToken);
-  return data.files || [];
+  for (let page = 0; page < 25; page++) {
+    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+      q,
+    )}&fields=nextPageToken,files(id,name)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true${
+      pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+    }`;
+    const data = await driveFetchJson<{
+      files?: Array<{id: string; name: string}>;
+      nextPageToken?: string;
+    }>(url, accessToken);
+    if (Array.isArray(data.files)) out.push(...data.files);
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+  return out;
+}
+
+async function listFilesInFolder(
+  accessToken: string,
+  parentId: string,
+): Promise<Array<{id: string; name: string; mimeType?: string; size?: string}>> {
+  const out: Array<{id: string; name: string; mimeType?: string; size?: string}> = [];
+  let pageToken = '';
+  const q = `'${escapeDriveQueryValue(
+    parentId,
+  )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
+  for (let page = 0; page < 30; page++) {
+    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+      q,
+    )}&fields=nextPageToken,files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true${
+      pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+    }`;
+    const data = await driveFetchJson<{
+      files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
+      nextPageToken?: string;
+    }>(url, accessToken);
+    if (Array.isArray(data.files)) out.push(...data.files);
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+  return out;
 }
 
 async function findChildFolder(
@@ -512,6 +550,7 @@ export interface DriveListedFile {
   viewUrl: string;
   subject: string;
   teacherName?: string;
+  teacherFolderId?: string;
   gradeId: number;
   category: LibraryCategory;
 }
@@ -543,6 +582,7 @@ export async function scanLibraryFilesInDrive(params: {
     gradeFolderName: string,
     gradeId: number,
     teacherName?: string,
+    teacherFolderId?: string,
   ) => {
     const labelPrefix = teacherName ? `${subjectName} / ${teacherName} / ${gradeFolderName}` : `${subjectName} / ${gradeFolderName}`;
     for (const [category, catFolderName] of cats) {
@@ -550,17 +590,8 @@ export async function scanLibraryFilesInDrive(params: {
       const catFolderId = await findChildFolder(accessToken, gradeFolderId, catFolderName);
       if (!catFolderId) continue;
 
-      const q = `'${escapeDriveQueryValue(
-        catFolderId,
-      )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
-      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-        q,
-      )}&fields=files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
-      const data = await driveFetchJson<{
-        files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
-      }>(url, accessToken);
-
-      for (const f of data.files || []) {
+      const files = await listFilesInFolder(accessToken, catFolderId);
+      for (const f of files) {
         const bytes = Number(f.size) || 0;
         discovered.push({
           id: f.id,
@@ -570,6 +601,7 @@ export async function scanLibraryFilesInDrive(params: {
           viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
           subject: subjectName,
           ...(teacherName ? {teacherName} : {}),
+          ...(teacherFolderId ? {teacherFolderId} : {}),
           gradeId,
           category,
         });
@@ -592,16 +624,22 @@ export async function scanLibraryFilesInDrive(params: {
       const childNorm = normalizeFolderMatch(child.name);
       const directGradeId = gradeFolderToId.get(childNorm);
       if (directGradeId !== undefined) {
-        // Legacy layout: subject / grade / category
         await scanGradeFolder(subjectName, child.id, child.name.trim(), directGradeId);
       } else {
-        // New teacher-aware layout: subject / teacherName / grade / category
         const teacherName = child.name.trim();
+        const teacherFolderId = child.id;
         const teacherChildren = await listChildFolders(accessToken, child.id);
         for (const tChild of teacherChildren) {
           const nestedGradeId = gradeFolderToId.get(normalizeFolderMatch(tChild.name));
           if (nestedGradeId === undefined) continue;
-          await scanGradeFolder(subjectName, tChild.id, tChild.name.trim(), nestedGradeId, teacherName);
+          await scanGradeFolder(
+            subjectName,
+            tChild.id,
+            tChild.name.trim(),
+            nestedGradeId,
+            teacherName,
+            teacherFolderId,
+          );
         }
       }
     }
@@ -629,6 +667,7 @@ export interface DriveListedExamFile {
   viewUrl: string;
   subject: string;
   teacherName?: string;
+  teacherFolderId?: string;
   gradeId: number;
   examType: ExamType;
 }
@@ -644,11 +683,13 @@ const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 export async function scanExamFilesInDrive(params: {
   accessToken?: string | null;
   rootFolderId?: string;
+  includePdf?: boolean;
   onStatus?: (msg: string) => void;
 }): Promise<DriveListedExamFile[]> {
   const accessToken = params.accessToken ?? getDriveAccessToken();
   if (!accessToken) throw new DriveAuthExpiredError();
   const rootFolderId = params.rootFolderId ?? DRIVE_ROOT_FOLDER_ID;
+  const includePdf = params.includePdf !== false;
 
   const discovered: DriveListedExamFile[] = [];
   const gradeFolderToId = new Map<string, number>(
@@ -662,6 +703,7 @@ export async function scanExamFilesInDrive(params: {
     gradeFolderName: string,
     gradeId: number,
     teacherName?: string,
+    teacherFolderId?: string,
   ) => {
     const examsRootId = await findChildFolder(accessToken, gradeFolderId, DRIVE_EXAMS_ROOT_FOLDER);
     if (!examsRootId) return;
@@ -672,31 +714,25 @@ export async function scanExamFilesInDrive(params: {
       const typeFolderId = await findChildFolder(accessToken, examsRootId, typeFolderName);
       if (!typeFolderId) continue;
 
-      const q = `'${escapeDriveQueryValue(
-        typeFolderId,
-      )}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
-      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-        q,
-      )}&fields=files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true`;
-      const data = await driveFetchJson<{
-        files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
-      }>(url, accessToken);
-
-      for (const f of data.files || []) {
+      const files = await listFilesInFolder(accessToken, typeFolderId);
+      for (const f of files) {
+        const lower = f.name.toLowerCase();
         const isDocx =
-          f.name.toLowerCase().endsWith('.docx') ||
+          lower.endsWith('.docx') ||
           f.mimeType === DOCX_MIME ||
           f.mimeType === 'application/vnd.google-apps.document';
-        if (!isDocx) continue;
+        const isPdf = lower.endsWith('.pdf') || f.mimeType === 'application/pdf';
+        if (!isDocx && !(includePdf && isPdf)) continue;
         const bytes = Number(f.size) || 0;
         discovered.push({
           id: f.id,
           name: f.name,
-          mimeType: f.mimeType || DOCX_MIME,
+          mimeType: f.mimeType || (isPdf ? 'application/pdf' : DOCX_MIME),
           sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
           viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
           subject: subjectName,
           ...(teacherName ? {teacherName} : {}),
+          ...(teacherFolderId ? {teacherFolderId} : {}),
           gradeId,
           examType,
         });
@@ -719,16 +755,22 @@ export async function scanExamFilesInDrive(params: {
       const childNorm = normalizeFolderMatch(child.name);
       const directGradeId = gradeFolderToId.get(childNorm);
       if (directGradeId !== undefined) {
-        // Legacy layout: subject / grade / الامتحانات / type
         await scanGradeExamsFolder(subjectName, child.id, child.name.trim(), directGradeId);
       } else {
-        // New teacher-aware layout: subject / teacherName / grade / الامتحانات / type
         const teacherName = child.name.trim();
+        const teacherFolderId = child.id;
         const teacherChildren = await listChildFolders(accessToken, child.id);
         for (const tChild of teacherChildren) {
           const nestedGradeId = gradeFolderToId.get(normalizeFolderMatch(tChild.name));
           if (nestedGradeId === undefined) continue;
-          await scanGradeExamsFolder(subjectName, tChild.id, tChild.name.trim(), nestedGradeId, teacherName);
+          await scanGradeExamsFolder(
+            subjectName,
+            tChild.id,
+            tChild.name.trim(),
+            nestedGradeId,
+            teacherName,
+            teacherFolderId,
+          );
         }
       }
     }
@@ -896,7 +938,7 @@ export async function uploadPrintFileViaServerResumable(params: {
     previewUrl: finJson.previewUrl || getDrivePreviewUrl(uploaded.id),
     sizeMb: Math.max(0.01, Math.round((byteSize / (1024 * 1024)) * 100) / 100),
     mimeType: uploaded.mimeType || mimeType,
-    drivePathLabel: initJson.drivePathLabel || `static data / ${DRIVE_LIBRARIES_ROOT_FOLDER} / ${libraryName}`,
+    drivePathLabel: initJson.drivePathLabel || '',
   };
 }
 
@@ -925,4 +967,241 @@ export async function deletePrintDriveFileViaServer(params: {
   return true;
 }
 
+export interface ServerContentUploadResult {
+  fileId: string;
+  fileName: string;
+  viewUrl: string;
+  previewUrl: string;
+  sizeMb: number;
+  mimeType: string;
+  drivePathLabel?: string;
+  shareWarning?: string;
+}
 
+/**
+ * Checks whether the server-side Google Drive Service Account is configured.
+ */
+export async function checkContentDriveServerStatus(): Promise<boolean> {
+  try {
+    const resp = await fetch('/api/content/drive/status');
+    if (!resp.ok) return false;
+    const json = (await resp.json().catch(() => ({}))) as {configured?: boolean};
+    return Boolean(json.configured);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Uploads a library or exam file directly to Google Drive via server-side resumable upload session.
+ * Returns null if the server returns 503 (service account not configured).
+ * NEVER exposes folder paths to non-admin callers.
+ */
+export async function uploadContentFileToDriveViaServer(params: {
+  file: File;
+  kind: 'library' | 'exam';
+  subject: string;
+  gradeId: number;
+  category?: LibraryCategory;
+  examType?: ExamType;
+  teacherFolderName?: string;
+  teacherFolderId?: string;
+  idToken: string;
+  onProgress?: (percent: number) => void;
+}): Promise<ServerContentUploadResult | null> {
+  const {
+    file,
+    kind,
+    subject,
+    gradeId,
+    category,
+    examType,
+    teacherFolderName,
+    teacherFolderId,
+    idToken,
+    onProgress,
+  } = params;
+
+  const initResp = await fetch('/api/content/drive/init-upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      kind,
+      subject,
+      gradeId,
+      ...(category ? {category} : {}),
+      ...(examType ? {examType} : {}),
+      ...(teacherFolderName ? {teacherFolderName} : {}),
+      ...(teacherFolderId ? {teacherFolderId} : {}),
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      fileSize: file.size,
+    }),
+  });
+
+  if (initResp.status === 503) {
+    return null;
+  }
+
+  const initJson = (await initResp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    uploadUrl?: string;
+    drivePathLabel?: string;
+    error?: string;
+  };
+  if (!initResp.ok || !initJson.ok || !initJson.uploadUrl) {
+    throw new Error(initJson.error || 'تعذر بدء رفع الملف إلى الخادم السحابي.');
+  }
+
+  const mimeType = file.type || 'application/octet-stream';
+  const uploaded = await new Promise<{id: string; name?: string; mimeType?: string; size?: string}>(
+    (resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', initJson.uploadUrl!);
+      xhr.setRequestHeader('Content-Type', mimeType);
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(96, Math.round((ev.loaded / ev.total) * 96)));
+        }
+      };
+
+      xhr.onload = () => {
+        if (xhr.status < 200 || xhr.status >= 300) {
+          reject(new Error(`تعذر رفع الملف (${xhr.status}).`));
+          return;
+        }
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new Error('تعذر قراءة استجابة الرفع بعد اكتماله.'));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('انقطع الاتصال أثناء رفع الملف.'));
+      xhr.send(file);
+    },
+  );
+
+  if (!uploaded.id) {
+    throw new Error('لم يتم استلام معرّف الملف بعد الرفع.');
+  }
+
+  const finResp = await fetch('/api/content/drive/finalize-upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({fileId: uploaded.id}),
+  });
+  const finJson = (await finResp.json().catch(() => ({}))) as {
+    viewUrl?: string;
+    previewUrl?: string;
+    shareWarning?: string;
+  };
+
+  onProgress?.(100);
+  const byteSize = Number(uploaded.size) || file.size;
+  return {
+    fileId: uploaded.id,
+    fileName: uploaded.name || file.name,
+    viewUrl: finJson.viewUrl || `https://drive.google.com/file/d/${uploaded.id}/view`,
+    previewUrl: finJson.previewUrl || getDrivePreviewUrl(uploaded.id),
+    sizeMb: Math.max(0.01, Math.round((byteSize / (1024 * 1024)) * 100) / 100),
+    mimeType: uploaded.mimeType || mimeType,
+    ...(initJson.drivePathLabel ? {drivePathLabel: initJson.drivePathLabel} : {}),
+    ...(finJson.shareWarning ? {shareWarning: finJson.shareWarning} : {}),
+  };
+}
+
+/**
+ * Admin-only server scan for Drive library or exam files (supports pagination & teacherFolderId).
+ * Returns null if server Drive credentials are not configured (503).
+ */
+export async function scanDriveContentViaServer<T = DriveListedFile | DriveListedExamFile>(params: {
+  idToken: string;
+  kind: 'library' | 'exams';
+  includePdfExams?: boolean;
+}): Promise<T[] | null> {
+  const resp = await fetch('/api/content/drive/scan', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.idToken}`,
+    },
+    body: JSON.stringify({
+      kind: params.kind,
+      includePdfExams: params.includePdfExams !== false,
+    }),
+  });
+  if (resp.status === 503) return null;
+  const json = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    files?: T[];
+    error?: string;
+  };
+  if (!resp.ok || !json.ok || !Array.isArray(json.files)) {
+    throw new Error(json.error || 'تعذر فحص مجلدات Google Drive.');
+  }
+  return json.files;
+}
+
+/**
+ * Admin-only server download for an exam file during Drive sync queue review.
+ * Returns null if server returns 503.
+ */
+export async function downloadDriveFileViaServer(params: {
+  idToken: string;
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+}): Promise<File | null> {
+  const isGoogleDoc = params.mimeType === 'application/vnd.google-apps.document';
+  const url = `/api/content/drive/download/${encodeURIComponent(params.fileId)}${
+    isGoogleDoc ? '?exportDocx=1' : ''
+  }`;
+  const resp = await fetch(url, {
+    headers: {Authorization: `Bearer ${params.idToken}`},
+  });
+  if (resp.status === 503) return null;
+  if (!resp.ok) {
+    const err = (await resp.json().catch(() => ({}))) as {error?: string};
+    throw new Error(err.error || `تعذر تحميل الملف «${params.fileName}» من Google Drive.`);
+  }
+  const blob = await resp.blob();
+  const isPdf = params.fileName.toLowerCase().endsWith('.pdf') || params.mimeType === 'application/pdf';
+  const safeName = isGoogleDoc && !params.fileName.toLowerCase().endsWith('.docx')
+    ? `${params.fileName}.docx`
+    : params.fileName;
+  return new File([blob], safeName, {
+    type: isGoogleDoc ? DOCX_MIME : isPdf ? 'application/pdf' : params.mimeType || DOCX_MIME,
+  });
+}
+
+/**
+ * Admin-only server trash helper for content files in Drive.
+ * Returns false if server Drive credentials are not configured (503).
+ */
+export async function trashDriveContentFileViaServer(params: {
+  idToken: string;
+  fileId: string;
+}): Promise<boolean> {
+  const resp = await fetch('/api/content/drive/trash', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.idToken}`,
+    },
+    body: JSON.stringify({fileId: params.fileId}),
+  });
+  if (resp.status === 503) return false;
+  if (!resp.ok) {
+    const err = (await resp.json().catch(() => ({}))) as {error?: string};
+    throw new Error(err.error || 'تعذر نقل الملف إلى سلة مهملات Google Drive.');
+  }
+  return true;
+}

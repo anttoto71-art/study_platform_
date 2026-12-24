@@ -828,7 +828,9 @@ export const PrintCenterPage: React.FC = () => {
       };
       if (!usingPrefilledLink && uploadedItems.length > 0) {
         orderPayload.files = uploadedItems;
-        orderPayload.drivePath = (drivePathForOrder || targetDrivePathLabel).slice(0, 300);
+        if (isFullAdmin && (drivePathForOrder || targetDrivePathLabel)) {
+          orderPayload.drivePath = (drivePathForOrder || targetDrivePathLabel).slice(0, 300);
+        }
       }
       if (usingPrefilledLink && prefilledFileUrl) {
         orderPayload.fileUrl = prefilledFileUrl.slice(0, 1000);

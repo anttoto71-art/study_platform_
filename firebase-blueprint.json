@@ -18,6 +18,8 @@
         "canBroadcast": { "type": "boolean" },
         "canLive": { "type": "boolean" },
         "canDeleteOwn": { "type": "boolean" },
+        "driveFolderName": { "type": "string", "maxLength": 120 },
+        "driveFolderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },

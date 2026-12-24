@@ -3,6 +3,7 @@ import {
   browserLocalPersistence,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   setPersistence,
   signInWithPopup,
   signOut,
@@ -1285,17 +1286,26 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   }, []);
 
   const connectGoogleDrive = useCallback(async (): Promise<string | null> => {
+    if (adminRole !== 'admin') {
+      showToast('ربط حساب Google Drive متاح لمدير المنصة فقط.', 'error');
+      return null;
+    }
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      showToast('يرجى تسجيل الدخول أولًا.', 'error');
+      return null;
+    }
     try {
       await setPersistence(auth, browserLocalPersistence);
-      if (auth.currentUser?.email) {
-        driveProvider.setCustomParameters({
-          login_hint: auth.currentUser.email,
-          prompt: 'consent',
-        });
-      } else {
-        driveProvider.setCustomParameters({prompt: 'select_account consent'});
+      driveProvider.setCustomParameters({
+        ...(currentUser.email ? {login_hint: currentUser.email} : {}),
+        prompt: 'consent',
+      });
+      const result = await reauthenticateWithPopup(currentUser, driveProvider);
+      if (result.user.uid !== currentUser.uid) {
+        showToast('يجب اختيار نفس حساب المدير المسجل به حاليًا.', 'error');
+        return null;
       }
-      const result = await signInWithPopup(auth, driveProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       const accessToken = credential?.accessToken || null;
       if (!accessToken) {
@@ -1308,12 +1318,14 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return accessToken;
     } catch (error) {
       const msg = error instanceof Error ? error.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('user-mismatch')) {
+        showToast('اختر نفس حساب Google الخاص بالمدير المسجل به في المنصة.', 'error');
+      } else if (!msg.includes('popup-closed-by-user')) {
         showToast('تعذر ربط Google Drive. تأكد من السماح بالنوافذ المنبثقة.', 'error');
       }
       return null;
     }
-  }, [showToast]);
+  }, [adminRole, showToast]);
 
   const isAdmin = adminRole === 'admin' || adminRole === 'viewer';
   const isFullAdmin = adminRole === 'admin';

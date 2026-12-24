@@ -367,6 +367,8 @@ export const AdminPage: React.FC = () => {
   const [newAdminCanBroadcast, setNewAdminCanBroadcast] = useState(true);
   const [newAdminCanLive, setNewAdminCanLive] = useState(true);
   const [newAdminCanDeleteOwn, setNewAdminCanDeleteOwn] = useState(true);
+  const [newAdminDriveFolderName, setNewAdminDriveFolderName] = useState('');
+  const [newAdminDriveFolderId, setNewAdminDriveFolderId] = useState('');
   const [editingStaff, setEditingStaff] = useState<AdminMember | null>(null);
   const [editStaffRole, setEditStaffRole] = useState<AdminRole>('teacher');
   const [editStaffName, setEditStaffName] = useState('');
@@ -378,6 +380,8 @@ export const AdminPage: React.FC = () => {
   const [editStaffCanBroadcast, setEditStaffCanBroadcast] = useState(true);
   const [editStaffCanLive, setEditStaffCanLive] = useState(true);
   const [editStaffCanDeleteOwn, setEditStaffCanDeleteOwn] = useState(true);
+  const [editStaffDriveFolderName, setEditStaffDriveFolderName] = useState('');
+  const [editStaffDriveFolderId, setEditStaffDriveFolderId] = useState('');
   const [savingStaff, setSavingStaff] = useState(false);
   const [confirmDeleteAdminId, setConfirmDeleteAdminId] = useState<string | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
@@ -409,7 +413,12 @@ export const AdminPage: React.FC = () => {
     () =>
       adminMembers
         .filter((m) => m.role === 'teacher' && m.isActive !== false)
-        .map((m) => ({uid: m.uid, displayName: m.displayName})),
+        .map((m) => ({
+          uid: m.uid,
+          displayName: m.displayName,
+          ...(m.driveFolderName ? {driveFolderName: m.driveFolderName} : {}),
+          ...(m.driveFolderId ? {driveFolderId: m.driveFolderId} : {}),
+        })),
     [adminMembers],
   );
 
@@ -1281,6 +1290,12 @@ export const AdminPage: React.FC = () => {
       if (cleanSpecialty) docPayload.specialty = cleanSpecialty;
       if (newAdminRole === 'teacher' && newAdminSubjects.length > 0) docPayload.allowedSubjects = newAdminSubjects;
       if (newAdminRole === 'teacher' && newAdminGrades.length > 0) docPayload.allowedGrades = newAdminGrades;
+      if (newAdminRole === 'teacher' && newAdminDriveFolderName.trim()) {
+        docPayload.driveFolderName = newAdminDriveFolderName.trim().slice(0, 120);
+      }
+      if (newAdminRole === 'teacher' && /^[a-zA-Z0-9_-]{1,128}$/.test(newAdminDriveFolderId.trim())) {
+        docPayload.driveFolderId = newAdminDriveFolderId.trim();
+      }
 
       await setDoc(doc(db, 'admins', safeUid), docPayload);
       await syncPublicStaffDoc({
@@ -1311,6 +1326,8 @@ export const AdminPage: React.FC = () => {
       setNewAdminCanBroadcast(true);
       setNewAdminCanLive(true);
       setNewAdminCanDeleteOwn(true);
+      setNewAdminDriveFolderName('');
+      setNewAdminDriveFolderId('');
       showToast(`تمت إضافة حساب ${ADMIN_ROLE_LABELS[newAdminRole]} بنجاح`, 'success');
       await loadAll();
     } catch {
@@ -1330,6 +1347,8 @@ export const AdminPage: React.FC = () => {
     setEditStaffCanBroadcast(m.canBroadcast !== false);
     setEditStaffCanLive(m.canLive !== false);
     setEditStaffCanDeleteOwn(m.canDeleteOwn !== false);
+    setEditStaffDriveFolderName(m.driveFolderName || '');
+    setEditStaffDriveFolderId(m.driveFolderId || '');
   };
 
   const handleSaveStaffEdit = async (e: React.FormEvent) => {
@@ -1357,6 +1376,11 @@ export const AdminPage: React.FC = () => {
         canBroadcast: editStaffCanBroadcast,
         canLive: editStaffCanLive,
         canDeleteOwn: editStaffCanDeleteOwn,
+        driveFolderName: editStaffRole === 'teacher' ? editStaffDriveFolderName.trim().slice(0, 120) : '',
+        driveFolderId:
+          editStaffRole === 'teacher' && /^[a-zA-Z0-9_-]{1,128}$/.test(editStaffDriveFolderId.trim())
+            ? editStaffDriveFolderId.trim()
+            : '',
       });
       await syncPublicStaffDoc({
         uid: editingStaff.uid,
@@ -2680,7 +2704,7 @@ export const AdminPage: React.FC = () => {
             <AdminExamsTab
               exams={exams}
               attempts={attempts}
-              isFullAdmin={isFullAdmin || isTeacher}
+              isFullAdmin={isFullAdmin}
               isTeacher={isTeacher}
               teacherName={adminDisplayName || user.displayName || ''}
               allowedSubjects={adminMember?.allowedSubjects}
@@ -2757,7 +2781,7 @@ export const AdminPage: React.FC = () => {
           <Suspense fallback={<AdminTabFallback />}>
             <AdminContentTab
               items={libraryItems}
-              isFullAdmin={isFullAdmin || isTeacher}
+              isFullAdmin={isFullAdmin}
               isTeacher={isTeacher}
               teacherName={adminDisplayName || user.displayName || ''}
               allowedSubjects={adminMember?.allowedSubjects}
@@ -4025,6 +4049,37 @@ export const AdminPage: React.FC = () => {
                             })}
                           </div>
                         </div>
+                        {isFullAdmin && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                اسم مجلد المعلم في Drive (للإدارة فقط — اختياري)
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={120}
+                                value={newAdminDriveFolderName}
+                                onChange={(e) => setNewAdminDriveFolderName(e.target.value)}
+                                placeholder="يُستخدم للمطابقة الدقيقة عند المزامنة"
+                                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                معرّف مجلد المعلم في Drive (اختياري)
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={128}
+                                dir="ltr"
+                                value={newAdminDriveFolderId}
+                                onChange={(e) => setNewAdminDriveFolderId(e.target.value)}
+                                placeholder="مثال: 1AbCdEf..."
+                                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                          </div>
+                        )}
                       </>
                     )}
 
@@ -4515,6 +4570,37 @@ export const AdminPage: React.FC = () => {
                       })}
                     </div>
                   </div>
+                  {isFullAdmin && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-xs font-semibold mb-1">
+                          اسم مجلد المعلم في Drive (للإدارة فقط)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={120}
+                          value={editStaffDriveFolderName}
+                          onChange={(e) => setEditStaffDriveFolderName(e.target.value)}
+                          placeholder="اختياري — لربط المزامنة بالمدرس"
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold mb-1">
+                          معرّف مجلد المعلم في Drive (اختياري)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={128}
+                          dir="ltr"
+                          value={editStaffDriveFolderId}
+                          onChange={(e) => setEditStaffDriveFolderId(e.target.value)}
+                          placeholder="مثال: 1AbCdEf..."
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
 

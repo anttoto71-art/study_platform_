@@ -376,11 +376,18 @@ interface StaffRoleInfo {
   role: 'admin' | 'viewer' | 'teacher' | 'librarian';
   isActive: boolean;
   canBroadcast: boolean;
+  displayName?: string;
+  allowedSubjects?: string[];
+  allowedGrades?: number[];
+  driveFolderName?: string;
+  driveFolderId?: string;
 }
 
 async function getCallerStaffRole(decoded: DecodedIdToken, idToken: string): Promise<StaffRoleInfo | null> {
   if (decoded.email_verified && decoded.email === BOOTSTRAP_ADMIN_EMAIL) {
-    return {role: 'admin', isActive: true, canBroadcast: true};
+    const rawName = (decoded as DecodedIdToken & {name?: unknown}).name;
+    const displayName = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : 'مدير المنصة';
+    return {role: 'admin', isActive: true, canBroadcast: true, displayName};
   }
   try {
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -397,6 +404,11 @@ async function getCallerStaffRole(decoded: DecodedIdToken, idToken: string): Pro
         role?: {stringValue?: string};
         isActive?: {booleanValue?: boolean};
         canBroadcast?: {booleanValue?: boolean};
+        displayName?: {stringValue?: string};
+        driveFolderName?: {stringValue?: string};
+        driveFolderId?: {stringValue?: string};
+        allowedSubjects?: {arrayValue?: {values?: Array<{stringValue?: string}>}};
+        allowedGrades?: {arrayValue?: {values?: Array<{integerValue?: string; doubleValue?: number}>}};
       };
     };
     const role = json.fields?.role?.stringValue;
@@ -405,7 +417,28 @@ async function getCallerStaffRole(decoded: DecodedIdToken, idToken: string): Pro
     }
     const isActive = json.fields?.isActive?.booleanValue !== false;
     const canBroadcast = json.fields?.canBroadcast?.booleanValue !== false;
-    return {role, isActive, canBroadcast};
+    const displayName = (json.fields?.displayName?.stringValue || '').trim();
+    const driveFolderName = (json.fields?.driveFolderName?.stringValue || '').trim();
+    const driveFolderId = (json.fields?.driveFolderId?.stringValue || '').trim();
+    const allowedSubjects = (json.fields?.allowedSubjects?.arrayValue?.values || [])
+      .map((v) => (v.stringValue || '').trim())
+      .filter(Boolean);
+    const allowedGrades = (json.fields?.allowedGrades?.arrayValue?.values || [])
+      .map((v) => {
+        const num = v.integerValue !== undefined ? Number(v.integerValue) : Number(v.doubleValue);
+        return Number.isInteger(num) ? num : NaN;
+      })
+      .filter((n) => Number.isInteger(n) && n >= 4 && n <= 9);
+    return {
+      role,
+      isActive,
+      canBroadcast,
+      displayName,
+      driveFolderName,
+      driveFolderId,
+      allowedSubjects,
+      allowedGrades,
+    };
   } catch {
     return null;
   }
@@ -2192,10 +2225,14 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const callerStaff = await getCallerStaffRole(req.decodedToken!, req.rawIdToken!);
+      const callerIsFullAdmin = Boolean(callerStaff && callerStaff.isActive && callerStaff.role === 'admin');
       res.json({
         ok: true,
         uploadUrl,
-        drivePathLabel: `static data / ${DRIVE_LIBRARIES_ROOT_FOLDER} / ${libraryName}`,
+        ...(callerIsFullAdmin
+          ? {drivePathLabel: `static data / ${DRIVE_LIBRARIES_ROOT_FOLDER} / ${libraryName}`}
+          : {}),
       });
     } catch (err) {
       console.error('Drive init-upload error:', err instanceof Error ? err.message : err);
@@ -2417,6 +2454,646 @@ export function createApiApp(): express.Express {
       res.status(502).json({ok: false, error: 'تعذر حذف الملف من Google Drive.'});
     } catch (err) {
       console.error('Drive delete error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ok: false, error: 'تعذر الاتصال بخدمة Google Drive للحذف.'});
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Content & Exams Google Drive Proxy (Service Account — zero teacher login!)
+  // -------------------------------------------------------------------------
+  const DRIVE_EXAMS_ROOT_FOLDER_SERVER = 'الامتحانات';
+  const DRIVE_GRADE_FOLDER_MAP_SERVER: Record<number, string> = {
+    4: 'B_4',
+    5: 'B_5',
+    6: 'B_6',
+    7: 'A_1',
+    8: 'A_2',
+    9: 'A_3',
+  };
+  const DRIVE_LIBRARY_FOLDER_MAP_SERVER: Record<string, string> = {
+    textbooks: 'الكتاب المدرسي',
+    external: 'الكتب الخارجية',
+    notes: 'الملازم',
+    summaries: 'الملخصات',
+  };
+  const DRIVE_EXAM_TYPE_FOLDER_MAP_SERVER: Record<string, string> = {
+    lesson: 'اختبارات_الدروس_01',
+    unit: 'اختبارات_الوحدة_02',
+    comprehensive: 'اختبارات_شاملة_03',
+    models: 'نماذج_امتحانات_04',
+    timed: 'امتحانات_مؤقتة_05',
+  };
+  const DOCX_MIME_SERVER = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const PDF_MIME_SERVER = 'application/pdf';
+
+  function normalizeArabicCompareServer(raw: string): string {
+    return raw
+      .normalize('NFC')
+      .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  async function listChildFoldersServer(
+    accessToken: string,
+    parentId: string,
+  ): Promise<Array<{id: string; name: string}>> {
+    const out: Array<{id: string; name: string}> = [];
+    let pageToken = '';
+    const q = `'${escapeDriveQuery(parentId)}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    for (let page = 0; page < 25; page++) {
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+        q,
+      )}&fields=nextPageToken,files(id,name)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true${
+        pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+      }`;
+      const resp = await fetch(url, {
+        headers: {Authorization: `Bearer ${accessToken}`},
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(`Drive list folders failed (${resp.status}): ${errText.slice(0, 200)}`);
+      }
+      const json = (await resp.json()) as {
+        files?: Array<{id: string; name: string}>;
+        nextPageToken?: string;
+      };
+      if (Array.isArray(json.files)) out.push(...json.files);
+      if (!json.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    }
+    return out;
+  }
+
+  async function listFilesInFolderServer(
+    accessToken: string,
+    parentId: string,
+  ): Promise<Array<{id: string; name: string; mimeType?: string; size?: string}>> {
+    const out: Array<{id: string; name: string; mimeType?: string; size?: string}> = [];
+    let pageToken = '';
+    const q = `'${escapeDriveQuery(parentId)}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
+    for (let page = 0; page < 30; page++) {
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+        q,
+      )}&fields=nextPageToken,files(id,name,mimeType,size)&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true${
+        pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+      }`;
+      const resp = await fetch(url, {
+        headers: {Authorization: `Bearer ${accessToken}`},
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(`Drive list files failed (${resp.status}): ${errText.slice(0, 200)}`);
+      }
+      const json = (await resp.json()) as {
+        files?: Array<{id: string; name: string; mimeType?: string; size?: string}>;
+        nextPageToken?: string;
+      };
+      if (Array.isArray(json.files)) out.push(...json.files);
+      if (!json.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    }
+    return out;
+  }
+
+  async function findChildFolderServer(
+    accessToken: string,
+    parentId: string,
+    folderName: string,
+  ): Promise<string | null> {
+    const cleanName = normalizeServerFolderName(folderName);
+    const cacheKey = `${parentId}::${cleanName}`;
+    const cached = serverDriveFolderCache.get(cacheKey);
+    if (cached) return cached;
+
+    const q = `'${escapeDriveQuery(parentId)}' in parents and name = '${escapeDriveQuery(
+      cleanName,
+    )}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const listResp = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+        q,
+      )}&fields=files(id,name)&pageSize=10&includeItemsFromAllDrives=true&supportsAllDrives=true`,
+      {
+        headers: {Authorization: `Bearer ${accessToken}`},
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!listResp.ok) {
+      const errText = await listResp.text().catch(() => '');
+      throw new Error(`Drive find folder failed (${listResp.status}): ${errText.slice(0, 200)}`);
+    }
+    const listJson = (await listResp.json()) as {files?: Array<{id: string; name: string}>};
+    let found = listJson.files?.[0]?.id || null;
+    if (!found) {
+      const targetNorm = normalizeArabicCompareServer(cleanName);
+      const children = await listChildFoldersServer(accessToken, parentId);
+      const matched = children.find((c) => normalizeArabicCompareServer(c.name) === targetNorm);
+      if (matched) found = matched.id;
+    }
+    if (found) {
+      serverDriveFolderCache.set(cacheKey, found);
+    }
+    return found;
+  }
+
+  app.get('/api/content/drive/status', (_req, res) => {
+    res.json({ok: true, configured: Boolean(getDriveServiceAccountRaw())});
+  });
+
+  app.post('/api/content/drive/init-upload', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    const idToken = req.rawIdToken!;
+    if (!consumeRateLimit(`content_drive_init_${uid}`, 60, 15 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم إرسال طلبات رفع كثيرة، انتظر قليلًا ثم حاول مجددًا.'});
+      return;
+    }
+
+    const staff = await getCallerStaffRole(req.decodedToken!, idToken);
+    const isAdmin = Boolean(staff && staff.isActive && staff.role === 'admin');
+    const isTeacher = Boolean(staff && staff.isActive && staff.role === 'teacher');
+    if (!isAdmin && !isTeacher) {
+      res.status(403).json({ok: false, error: 'الرفع متاح للمعلمين والإدارة فقط.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'خدمة رفع الملفات غير مفعّلة على الخادم حاليًا.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      kind?: unknown;
+      subject?: unknown;
+      gradeId?: unknown;
+      category?: unknown;
+      examType?: unknown;
+      teacherFolderName?: unknown;
+      teacherFolderId?: unknown;
+      fileName?: unknown;
+      mimeType?: unknown;
+      fileSize?: unknown;
+    };
+
+    const kind = body.kind === 'exam' ? 'exam' : 'library';
+    const subject = normalizeServerFolderName(String(body.subject || '')).slice(0, 80);
+    const gradeId = Number(body.gradeId);
+    const gradeFolder = DRIVE_GRADE_FOLDER_MAP_SERVER[gradeId];
+    const rawFileName = String(body.fileName || '').replace(/[\\/]+/g, '_').trim().slice(0, 180);
+    const mimeType = String(body.mimeType || 'application/octet-stream').trim().slice(0, 140) || 'application/octet-stream';
+    const fileSize = Number(body.fileSize);
+    const maxBytes = kind === 'exam' ? 25 * 1024 * 1024 : 500 * 1024 * 1024;
+
+    if (!subject || !gradeFolder || !rawFileName) {
+      res.status(400).json({ok: false, error: 'تأكد من اختيار المادة والصف الدراسي والملف بشكل صحيح.'});
+      return;
+    }
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > maxBytes) {
+      res.status(400).json({
+        ok: false,
+        error: kind === 'exam' ? 'حجم ملف الامتحان غير صالح.' : 'حجم الملف يتجاوز الحد المسموح به.',
+      });
+      return;
+    }
+
+    // Strict scoping for teachers: enforce allowed subjects & allowed grades on the server!
+    if (isTeacher && !isAdmin && staff) {
+      if (staff.allowedSubjects && staff.allowedSubjects.length > 0) {
+        const subNorm = normalizeArabicCompareServer(subject);
+        const allowed = staff.allowedSubjects.some((s) => normalizeArabicCompareServer(s) === subNorm);
+        if (!allowed) {
+          res.status(403).json({ok: false, error: 'هذه المادة غير مخصصة لحسابك.'});
+          return;
+        }
+      }
+      if (staff.allowedGrades && staff.allowedGrades.length > 0 && !staff.allowedGrades.includes(gradeId)) {
+        res.status(403).json({ok: false, error: 'هذا الصف الدراسي غير مخصص لحسابك.'});
+        return;
+      }
+    }
+
+    const segments: string[] = [subject];
+    let teacherSegment = '';
+    let teacherFolderIdOverride = '';
+
+    if (isTeacher && !isAdmin && staff) {
+      // Force teacher's OWN folder (never trust client-supplied teacher name/id)
+      teacherSegment = normalizeServerFolderName(staff.driveFolderName || staff.displayName || '').slice(0, 120) || 'معلم';
+      if (staff.driveFolderId && /^[a-zA-Z0-9_-]{10,128}$/.test(staff.driveFolderId)) {
+        teacherFolderIdOverride = staff.driveFolderId;
+      }
+    } else if (isAdmin) {
+      const requestedName = normalizeServerFolderName(String(body.teacherFolderName || '')).slice(0, 120);
+      const requestedId = String(body.teacherFolderId || '').trim();
+      if (requestedName) teacherSegment = requestedName;
+      if (/^[a-zA-Z0-9_-]{10,128}$/.test(requestedId)) {
+        teacherFolderIdOverride = requestedId;
+      }
+    }
+
+    if (teacherSegment) segments.push(teacherSegment);
+    segments.push(gradeFolder);
+
+    if (kind === 'exam') {
+      const examType = String(body.examType || '');
+      const examTypeFolder = DRIVE_EXAM_TYPE_FOLDER_MAP_SERVER[examType];
+      if (!examTypeFolder) {
+        res.status(400).json({ok: false, error: 'قسم الامتحان غير صالح.'});
+        return;
+      }
+      segments.push(DRIVE_EXAMS_ROOT_FOLDER_SERVER, examTypeFolder);
+    } else {
+      const category = String(body.category || '');
+      const categoryFolder = DRIVE_LIBRARY_FOLDER_MAP_SERVER[category];
+      if (!categoryFolder) {
+        res.status(400).json({ok: false, error: 'قسم المكتبة غير صالح.'});
+        return;
+      }
+      segments.push(categoryFolder);
+    }
+
+    try {
+      let currentParentId = DRIVE_ROOT_FOLDER_ID;
+      let startIdx = 0;
+
+      if (teacherSegment && teacherFolderIdOverride) {
+        // Verify override folder exists & isn't trashed; otherwise fall back to name resolution
+        const metaResp = await fetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+            teacherFolderIdOverride,
+          )}?fields=id,trashed,mimeType&supportsAllDrives=true`,
+          {headers: {Authorization: `Bearer ${creds.token}`}, signal: AbortSignal.timeout(8_000)},
+        );
+        if (metaResp.ok) {
+          const meta = (await metaResp.json()) as {id?: string; trashed?: boolean; mimeType?: string};
+          if (meta.id && !meta.trashed && meta.mimeType === 'application/vnd.google-apps.folder') {
+            currentParentId = meta.id;
+            startIdx = 2; // skip subject & teacher segments
+          }
+        }
+      }
+
+      for (let i = startIdx; i < segments.length; i++) {
+        currentParentId = await findOrCreateDriveFolderServer(creds.token, currentParentId, segments[i]);
+      }
+
+      const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      const initHeaders: Record<string, string> = {
+        Authorization: `Bearer ${creds.token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': mimeType,
+        'X-Upload-Content-Length': String(Math.floor(fileSize)),
+      };
+      if (reqOrigin) initHeaders.Origin = reqOrigin;
+
+      const initResp = await fetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size&supportsAllDrives=true',
+        {
+          method: 'POST',
+          headers: initHeaders,
+          body: JSON.stringify({
+            name: rawFileName,
+            parents: [currentParentId],
+            mimeType,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+
+      if (!initResp.ok) {
+        const errText = await initResp.text().catch(() => '');
+        console.error('Content drive init failed:', initResp.status, errText.slice(0, 300));
+        res.status(502).json({
+          ok: false,
+          error:
+            initResp.status === 403 && isAdmin
+              ? 'تأكد من تفعيل Google Drive API ومنح حساب الخدمة صلاحية محرر على مجلد static data.'
+              : 'تعذر تجهيز جلسة رفع الملف حاليًا. حاول مرة أخرى أو تواصل مع الإدارة.',
+        });
+        return;
+      }
+
+      const uploadUrl = initResp.headers.get('location') || '';
+      if (!uploadUrl) {
+        res.status(502).json({ok: false, error: 'لم يتم تجهيز رابط الرفع بنجاح.'});
+        return;
+      }
+
+      res.json({
+        ok: true,
+        uploadUrl,
+        ...(isAdmin ? {drivePathLabel: `static data / ${segments.join(' / ')}`} : {}),
+      });
+    } catch (err) {
+      console.error('Content drive init-upload error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        ok: false,
+        error: isAdmin
+          ? 'تعذر الاتصال بخدمة Google Drive حاليًا.'
+          : 'تعذر رفع الملف حاليًا، يرجى المحاولة مرة أخرى.',
+      });
+    }
+  });
+
+  app.post('/api/content/drive/finalize-upload', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const idToken = req.rawIdToken!;
+    const staff = await getCallerStaffRole(req.decodedToken!, idToken);
+    const isAdmin = Boolean(staff && staff.isActive && staff.role === 'admin');
+    const isTeacher = Boolean(staff && staff.isActive && staff.role === 'teacher');
+    if (!isAdmin && !isTeacher) {
+      res.status(403).json({ok: false, error: 'غير مصرح بإتمام رفع الملف.'});
+      return;
+    }
+
+    const fileId = String((req.body as {fileId?: unknown})?.fileId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{10,128}$/.test(fileId)) {
+      res.status(400).json({ok: false, error: 'معرّف الملف غير صالح.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({ok: false, configured: false, error: 'خدمة رفع الملفات غير مفعّلة على الخادم.'});
+      return;
+    }
+
+    try {
+      const permResp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?supportsAllDrives=true`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({role: 'reader', type: 'anyone'}),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+
+      res.json({
+        ok: true,
+        fileId,
+        viewUrl: `https://drive.google.com/file/d/${fileId}/view`,
+        previewUrl: `https://drive.google.com/file/d/${fileId}/preview`,
+        downloadUrl: `https://drive.google.com/uc?export=download&id=${fileId}`,
+        ...(!permResp.ok && isAdmin
+          ? {shareWarning: 'تم الرفع لكن تعذر ضبط المشاركة العامة للملف تلقائيًا.'}
+          : {}),
+      });
+    } catch (err) {
+      console.error('Content drive finalize-upload error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ok: false, error: 'تعذر إتمام صلاحية قراءة الملف.'});
+    }
+  });
+
+  app.post('/api/content/drive/scan', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const idToken = req.rawIdToken!;
+    if (!(await isCallerAdmin(req.decodedToken!, idToken))) {
+      res.status(403).json({ok: false, error: 'المزامنة متاحة لمدير المنصة فقط.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'خدمة المزامنة السيرفرية غير مفعّلة على الخادم.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {kind?: unknown; includePdfExams?: unknown};
+    const kind = body.kind === 'exams' ? 'exams' : 'library';
+    const includePdfExams = body.includePdfExams !== false;
+
+    const gradeFolderToId = new Map<string, number>(
+      Object.entries(DRIVE_GRADE_FOLDER_MAP_SERVER).map(([gId, name]) => [
+        normalizeArabicCompareServer(name),
+        Number(gId),
+      ]),
+    );
+    const libsNorm = normalizeArabicCompareServer(DRIVE_LIBRARIES_ROOT_FOLDER);
+
+    try {
+      const rootChildren = await listChildFoldersServer(creds.token, DRIVE_ROOT_FOLDER_ID);
+      const subjectFolders = rootChildren.filter((f) => {
+        const norm = normalizeArabicCompareServer(f.name);
+        return !gradeFolderToId.has(norm) && norm !== libsNorm;
+      });
+
+      const discovered: Array<Record<string, unknown>> = [];
+
+      const scanLibraryGrade = async (
+        subjectName: string,
+        gradeFolderId: string,
+        gradeId: number,
+        teacherName?: string,
+        teacherFolderId?: string,
+      ) => {
+        for (const [category, catFolderName] of Object.entries(DRIVE_LIBRARY_FOLDER_MAP_SERVER)) {
+          const catFolderId = await findChildFolderServer(creds.token, gradeFolderId, catFolderName);
+          if (!catFolderId) continue;
+          const files = await listFilesInFolderServer(creds.token, catFolderId);
+          for (const f of files) {
+            const bytes = Number(f.size) || 0;
+            discovered.push({
+              id: f.id,
+              name: f.name,
+              mimeType: f.mimeType || 'application/octet-stream',
+              sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
+              viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
+              subject: subjectName,
+              ...(teacherName ? {teacherName} : {}),
+              ...(teacherFolderId ? {teacherFolderId} : {}),
+              gradeId,
+              category,
+            });
+          }
+        }
+      };
+
+      const scanExamGrade = async (
+        subjectName: string,
+        gradeFolderId: string,
+        gradeId: number,
+        teacherName?: string,
+        teacherFolderId?: string,
+      ) => {
+        const examsRootId = await findChildFolderServer(creds.token, gradeFolderId, DRIVE_EXAMS_ROOT_FOLDER_SERVER);
+        if (!examsRootId) return;
+        for (const [examType, typeFolderName] of Object.entries(DRIVE_EXAM_TYPE_FOLDER_MAP_SERVER)) {
+          const typeFolderId = await findChildFolderServer(creds.token, examsRootId, typeFolderName);
+          if (!typeFolderId) continue;
+          const files = await listFilesInFolderServer(creds.token, typeFolderId);
+          for (const f of files) {
+            const lower = f.name.toLowerCase();
+            const isDocx =
+              lower.endsWith('.docx') ||
+              f.mimeType === DOCX_MIME_SERVER ||
+              f.mimeType === 'application/vnd.google-apps.document';
+            const isPdf = lower.endsWith('.pdf') || f.mimeType === PDF_MIME_SERVER;
+            if (!isDocx && !(includePdfExams && isPdf)) continue;
+            const bytes = Number(f.size) || 0;
+            discovered.push({
+              id: f.id,
+              name: f.name,
+              mimeType: f.mimeType || (isPdf ? PDF_MIME_SERVER : DOCX_MIME_SERVER),
+              sizeMb: bytes > 0 ? Math.max(0.01, Math.round((bytes / (1024 * 1024)) * 100) / 100) : 0,
+              viewUrl: `https://drive.google.com/file/d/${f.id}/view`,
+              subject: subjectName,
+              ...(teacherName ? {teacherName} : {}),
+              ...(teacherFolderId ? {teacherFolderId} : {}),
+              gradeId,
+              examType,
+            });
+          }
+        }
+      };
+
+      for (const subjectFolder of subjectFolders) {
+        const subjectName = subjectFolder.name.trim();
+        const subjectChildren = await listChildFoldersServer(creds.token, subjectFolder.id);
+        for (const child of subjectChildren) {
+          const directGradeId = gradeFolderToId.get(normalizeArabicCompareServer(child.name));
+          if (directGradeId !== undefined) {
+            if (kind === 'exams') {
+              await scanExamGrade(subjectName, child.id, directGradeId);
+            } else {
+              await scanLibraryGrade(subjectName, child.id, directGradeId);
+            }
+          } else {
+            const teacherName = child.name.trim();
+            const teacherFolderId = child.id;
+            const teacherChildren = await listChildFoldersServer(creds.token, child.id);
+            for (const tChild of teacherChildren) {
+              const nestedGradeId = gradeFolderToId.get(normalizeArabicCompareServer(tChild.name));
+              if (nestedGradeId === undefined) continue;
+              if (kind === 'exams') {
+                await scanExamGrade(subjectName, tChild.id, nestedGradeId, teacherName, teacherFolderId);
+              } else {
+                await scanLibraryGrade(subjectName, tChild.id, nestedGradeId, teacherName, teacherFolderId);
+              }
+            }
+          }
+        }
+      }
+
+      res.json({ok: true, files: discovered});
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Content drive scan error:', msg);
+      res.status(502).json({
+        ok: false,
+        error: msg.includes('(403)')
+          ? 'تأكد من تفعيل Google Drive API ومنح حساب الخدمة صلاحية محرر على مجلد static data.'
+          : 'تعذر فحص مجلدات Google Drive حاليًا.',
+      });
+    }
+  });
+
+  app.get('/api/content/drive/download/:fileId', requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const idToken = req.rawIdToken!;
+    if (!(await isCallerAdmin(req.decodedToken!, idToken))) {
+      res.status(403).json({ok: false, error: 'التحميل للمزامنة متاح لمدير المنصة فقط.'});
+      return;
+    }
+
+    const fileId = String(req.params.fileId || '').trim();
+    const exportDocx = req.query.exportDocx === '1';
+    if (!/^[a-zA-Z0-9_-]{10,128}$/.test(fileId)) {
+      res.status(400).json({ok: false, error: 'معرّف الملف غير صالح.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({ok: false, configured: false, error: 'خدمة Google Drive غير مفعّلة على الخادم.'});
+      return;
+    }
+
+    try {
+      const url = exportDocx
+        ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+            fileId,
+          )}/export?mimeType=${encodeURIComponent(DOCX_MIME_SERVER)}`
+        : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+            fileId,
+          )}?alt=media&supportsAllDrives=true`;
+      const driveResp = await fetch(url, {
+        headers: {Authorization: `Bearer ${creds.token}`},
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!driveResp.ok) {
+        res.status(driveResp.status === 404 ? 404 : 502).json({
+          ok: false,
+          error: 'تعذر تحميل الملف من Google Drive.',
+        });
+        return;
+      }
+      const contentType = driveResp.headers.get('content-type') || (exportDocx ? DOCX_MIME_SERVER : 'application/octet-stream');
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'private, no-store');
+      const buf = Buffer.from(await driveResp.arrayBuffer());
+      res.send(buf);
+    } catch (err) {
+      console.error('Content drive download error:', err instanceof Error ? err.message : err);
+      if (!res.headersSent) {
+        res.status(502).json({ok: false, error: 'تعذر الاتصال بخدمة Google Drive.'});
+      }
+    }
+  });
+
+  app.post('/api/content/drive/trash', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const idToken = req.rawIdToken!;
+    if (!(await isCallerAdmin(req.decodedToken!, idToken))) {
+      res.status(403).json({ok: false, error: 'حذف ملفات Drive متاح لمدير المنصة فقط.'});
+      return;
+    }
+
+    const fileId = String((req.body as {fileId?: unknown})?.fileId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{10,128}$/.test(fileId)) {
+      res.status(400).json({ok: false, error: 'معرّف الملف غير صالح.'});
+      return;
+    }
+
+    const creds = await getDriveServiceAccountToken();
+    if (!creds) {
+      res.status(503).json({ok: false, configured: false, error: 'خدمة Google Drive غير مفعّلة على الخادم.'});
+      return;
+    }
+
+    try {
+      const trashResp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({trashed: true}),
+          signal: AbortSignal.timeout(12_000),
+        },
+      );
+      if (!trashResp.ok && trashResp.status !== 404) {
+        res.status(502).json({ok: false, error: 'تعذر نقل الملف إلى سلة مهملات Google Drive.'});
+        return;
+      }
+      res.json({ok: true, trashed: true});
+    } catch (err) {
+      console.error('Content drive trash error:', err instanceof Error ? err.message : err);
       res.status(502).json({ok: false, error: 'تعذر الاتصال بخدمة Google Drive للحذف.'});
     }
   });
