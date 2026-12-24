@@ -1,10 +1,10 @@
 import React, {useEffect, useState} from 'react';
 import {Link, useParams} from 'react-router-dom';
-import {ArrowRight, CheckCircle2, Clock, Loader2, Lock, Printer, Share2, XCircle} from 'lucide-react';
-import {collection, doc, getDocs, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
+import {ArrowRight, Award, CheckCircle2, Clock, Lightbulb, Loader2, Lock, Printer, Share2, TrendingUp, XCircle} from 'lucide-react';
+import {collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
 import {db, handleFirestoreError, OperationType} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import {getExamTypeLabel, getGradeName, type ExamAttempt, type MistakeLog} from '../types';
+import {getExamTypeLabel, getGradeName, type Exam, type ExamAttempt, type MistakeLog} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {StudentInsightsPanel} from '../components/StudentInsightsPanel';
@@ -31,6 +31,13 @@ export const ResultsPage: React.FC = () => {
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [mistakes, setMistakes] = useState<MistakeLog[]>([]);
   const [detail, setDetail] = useState<ExamAttempt | null>(null);
+  const [explanations, setExplanations] = useState<Record<string, string>>({});
+  const [compareStats, setCompareStats] = useState<{
+    examBestPct: number;
+    examAttemptsCount: number;
+    subjectAvgPct: number;
+    subjectAttemptsCount: number;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useSEO({
@@ -65,8 +72,61 @@ export const ResultsPage: React.FC = () => {
     return unsub;
   }, [authReady, user, attemptId]);
 
-  // Attempts list live listener
+  // One-time load of exam explanations + student's comparison stats on detail view
+  const detailExamId = detail?.examId ?? null;
+  const detailSubject = detail?.subject ?? null;
   const userUid = user?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !userUid || !attemptId || !detailExamId) {
+      setExplanations({});
+      setCompareStats(null);
+      return;
+    }
+    let cancelled = false;
+    void getDoc(doc(db, 'exams', detailExamId))
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const data = snap.data() as Partial<Exam>;
+        const map: Record<string, string> = {};
+        if (Array.isArray(data.questions)) {
+          for (const q of data.questions) {
+            if (q?.id && typeof q.explanation === 'string' && q.explanation.trim()) {
+              map[q.id] = q.explanation.trim();
+            }
+          }
+        }
+        setExplanations(map);
+      })
+      .catch(() => {
+        if (!cancelled) setExplanations({});
+      });
+
+    void getDocs(query(collection(db, 'attempts'), where('uid', '==', userUid), limit(100)))
+      .then((snap) => {
+        if (cancelled) return;
+        const all = snap.docs.map((d) => d.data() as Omit<ExamAttempt, 'id'>);
+        const sameExam = all.filter((a) => a.examId === detailExamId);
+        const sameSubject = all.filter((a) => a.subject === detailSubject);
+        const examBestPct = sameExam.length > 0 ? Math.round(Math.max(...sameExam.map((a) => Number(a.percentage) || 0))) : 0;
+        const subjectAvgPct =
+          sameSubject.length > 0
+            ? Math.round(sameSubject.reduce((s, a) => s + (Number(a.percentage) || 0), 0) / sameSubject.length)
+            : 0;
+        setCompareStats({
+          examBestPct,
+          examAttemptsCount: sameExam.length,
+          subjectAvgPct,
+          subjectAttemptsCount: sameSubject.length,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setCompareStats(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, userUid, attemptId, detailExamId, detailSubject]);
   useEffect(() => {
     if (!authReady || !userUid || attemptId) return;
     setLoading(true);
@@ -257,6 +317,29 @@ export const ResultsPage: React.FC = () => {
               الموضوعي: {detail.objectiveScore} · المقالي: {detail.essayScore}
             </span>
           </div>
+
+          {compareStats && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+              <div className="rounded-lg border border-blue-100 bg-blue-50/60 dark:border-blue-900/50 dark:bg-blue-950/20 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                  <Award className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
+                  أفضل محاولة لك في هذا الامتحان ({compareStats.examAttemptsCount})
+                </span>
+                <span className="font-mono font-bold tabular-nums text-[#0B57D0] dark:text-blue-400">
+                  {compareStats.examBestPct}%
+                </span>
+              </div>
+              <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 dark:border-emerald-900/50 dark:bg-emerald-950/20 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                  <TrendingUp className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  متوسطك في مادة {detail.subject} ({compareStats.subjectAttemptsCount})
+                </span>
+                <span className="font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {compareStats.subjectAvgPct}%
+                </span>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Per-question Breakdown */}
@@ -317,6 +400,16 @@ export const ResultsPage: React.FC = () => {
                 <div className="text-xs text-slate-600 dark:text-slate-300 pt-1">
                   <strong className="text-slate-800 dark:text-slate-100">ملاحظة: </strong>
                   {it.feedback}
+                </div>
+              )}
+
+              {settings.showModelAnswers && explanations[it.questionId] && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 dark:border-amber-800/60 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2 leading-relaxed">
+                  <Lightbulb className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="font-bold">تفسير الإجابة: </strong>
+                    {explanations[it.questionId]}
+                  </div>
                 </div>
               )}
             </div>

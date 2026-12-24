@@ -1,5 +1,6 @@
 import type {
   LibraryInfoSettings,
+  LibraryPricing,
   LibraryProfileDoc,
   PublicStaffMember,
 } from '../types';
@@ -14,6 +15,8 @@ export interface ResolvedLibrary {
   printEnabled: boolean;
   notes: string;
   photoURL: string;
+  pricing?: LibraryPricing;
+  quickReplies?: string[];
   isMain: boolean;
   hasProfileDoc: boolean;
 }
@@ -69,6 +72,8 @@ export function buildResolvedLibraries(params: {
       printEnabled: prof ? prof.printEnabled : (isSingle ? fallbackInfo.printEnabled : true),
       notes: (prof?.notes ?? (isSingle ? fallbackInfo.notes : '') ?? '').trim(),
       photoURL: image,
+      pricing: prof?.pricing ?? (isSingle ? fallbackInfo.pricing : undefined),
+      quickReplies: prof?.quickReplies ?? (isSingle ? fallbackInfo.quickReplies : undefined),
       isMain: lib.uid === 'main',
       hasProfileDoc: Boolean(prof),
     });
@@ -88,6 +93,8 @@ export function buildResolvedLibraries(params: {
       printEnabled: prof.printEnabled,
       notes: (prof.notes || '').trim(),
       photoURL: libraryImages[prof.libraryUid] || (prof.libraryUid === 'main' ? fallbackLogoUrl : '') || '',
+      pricing: prof.pricing,
+      quickReplies: prof.quickReplies,
       isMain: prof.libraryUid === 'main',
       hasProfileDoc: true,
     });
@@ -105,6 +112,8 @@ export function buildResolvedLibraries(params: {
       printEnabled: fallbackInfo.printEnabled,
       notes: (fallbackInfo.notes || '').trim(),
       photoURL: fallbackLogoUrl || '',
+      pricing: fallbackInfo.pricing,
+      quickReplies: fallbackInfo.quickReplies,
       isMain: true,
       hasProfileDoc: false,
     });

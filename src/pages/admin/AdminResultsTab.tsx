@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import {Download, Search, Sparkles, Trash2, X} from 'lucide-react';
+import {ChevronLeft, ChevronRight, Download, Search, Sparkles, Trash2, X, Zap} from 'lucide-react';
 import {
   collection,
   deleteDoc,
@@ -99,9 +99,18 @@ export const AdminResultsTab: React.FC<Props> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'manual' | 'late'>('all');
   const [selected, setSelected] = useState<ExamAttempt | null>(null);
   const [editedItems, setEditedItems] = useState<AttemptItem[]>([]);
+  const [gradeAuditNote, setGradeAuditNote] = useState('');
+  const [sequentialMode, setSequentialMode] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmModalDelete, setConfirmModalDelete] = useState(false);
+
+  const QUICK_FEEDBACKS = [
+    'إجابة ممتازة ومكتملة',
+    'ناقصة بعض العناصر الأساسية',
+    'راجع صياغة التعليل',
+    'إجابة غير صحيحة',
+  ];
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -144,10 +153,27 @@ export const AdminResultsTab: React.FC<Props> = ({
     showToast('تم تصدير النتائج بصيغة CSV', 'success');
   };
 
-  const openDetail = (a: ExamAttempt) => {
+  const openDetail = (a: ExamAttempt, seq = false) => {
     setSelected(a);
+    setSequentialMode(seq);
+    setGradeAuditNote('');
     setConfirmModalDelete(false);
     setEditedItems(a.items.map((it) => ({...it})));
+  };
+
+  const pendingQueue = useMemo(
+    () => filtered.filter((a) => a.hasPendingEssay || a.gradingStatus === 'pending'),
+    [filtered],
+  );
+  const activeQueue = sequentialMode ? pendingQueue : filtered;
+  const activeQueueIdx = selected ? activeQueue.findIndex((a) => a.id === selected.id) : -1;
+
+  const navigateQueue = (dir: -1 | 1) => {
+    if (activeQueue.length === 0) return;
+    const nextIdx = activeQueueIdx < 0 ? 0 : activeQueueIdx + dir;
+    if (nextIdx >= 0 && nextIdx < activeQueue.length) {
+      openDetail(activeQueue[nextIdx], sequentialMode);
+    }
   };
 
   const saveManualGrades = async () => {
@@ -210,10 +236,29 @@ export const AdminResultsTab: React.FC<Props> = ({
         tag: `grade-${selected.id}-${Date.now()}`,
       });
 
-      await onAudit('manual_grade', 'attempt', selected.id, `تعديل درجة ${selected.studentName} إلى ${total}/${selected.maxScore}`);
+      const oldTotal = selected.totalScore;
+      const reasonSuffix = gradeAuditNote.trim() ? ` · السبب: ${gradeAuditNote.trim().slice(0, 140)}` : '';
+      await onAudit(
+        'manual_grade',
+        'attempt',
+        selected.id,
+        `تعديل درجة ${selected.studentName}: ${oldTotal} → ${total} من ${selected.maxScore}${reasonSuffix}`,
+      );
       showToast('تم حفظ الدرجات وتحديث لوحة الشرف وإشعار الطالب', 'success');
-      setSelected(null);
-      await onRefresh();
+      if (sequentialMode) {
+        const nextPending = pendingQueue.find((a) => a.id !== selected.id);
+        await onRefresh();
+        if (nextPending) {
+          openDetail(nextPending, true);
+        } else {
+          setSelected(null);
+          setSequentialMode(false);
+          showToast('تم الانتهاء من جميع المحاولات المعلّقة!', 'success');
+        }
+      } else {
+        setSelected(null);
+        await onRefresh();
+      }
     } catch {
       showToast('تعذر حفظ التعديلات.', 'error');
     } finally {
@@ -385,13 +430,25 @@ export const AdminResultsTab: React.FC<Props> = ({
           </select>
         </div>
 
-        <button
-          onClick={exportCsv}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-        >
-          <Download className="w-4 h-4" />
-          تصدير CSV
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isFullAdmin && pendingQueue.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openDetail(pendingQueue[0], true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer"
+            >
+              <Zap className="w-4 h-4" />
+              تصحيح سريع متتابع ({pendingQueue.length})
+            </button>
+          )}
+          <button
+            onClick={exportCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            تصدير CSV
+          </button>
+        </div>
       </div>
 
       {/* Summary Strip */}
@@ -540,9 +597,45 @@ export const AdminResultsTab: React.FC<Props> = ({
                   )}
                 </p>
               </div>
-              <button onClick={() => setSelected(null)} className="p-1.5 text-slate-500 cursor-pointer" aria-label="إغلاق">
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {activeQueue.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={activeQueueIdx <= 0}
+                      onClick={() => navigateQueue(-1)}
+                      className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold disabled:opacity-35 cursor-pointer"
+                      title="المحاولة السابقة"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                      السابق
+                    </button>
+                    <span className="text-[11px] font-mono text-slate-500 px-1 tabular-nums">
+                      {activeQueueIdx >= 0 ? activeQueueIdx + 1 : 1}/{activeQueue.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={activeQueueIdx < 0 || activeQueueIdx >= activeQueue.length - 1}
+                      onClick={() => navigateQueue(1)}
+                      className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold disabled:opacity-35 cursor-pointer"
+                      title="المحاولة التالية"
+                    >
+                      التالي
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+                <button
+                  onClick={() => {
+                    setSelected(null);
+                    setSequentialMode(false);
+                  }}
+                  className="p-1.5 text-slate-500 cursor-pointer"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="space-y-4">
@@ -587,8 +680,58 @@ export const AdminResultsTab: React.FC<Props> = ({
                     placeholder="ملاحظة للطالب..."
                     className="w-full rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs"
                   />
+                  {isFullAdmin && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[10px] text-slate-400">درجة سريعة:</span>
+                      {[
+                        {label: '0', val: 0},
+                        {label: 'نصف', val: Math.round((it.maxMarks / 2) * 2) / 2},
+                        {label: 'كاملة', val: it.maxMarks},
+                        {label: '+0.5', val: Math.min(it.maxMarks, (Number(it.earnedMarks) || 0) + 0.5)},
+                        {label: '+1', val: Math.min(it.maxMarks, (Number(it.earnedMarks) || 0) + 1)},
+                      ].map((chip) => (
+                        <button
+                          key={chip.label}
+                          type="button"
+                          onClick={() =>
+                            setEditedItems((prev) =>
+                              prev.map((row, i) => (i === idx ? {...row, earnedMarks: chip.val, source: 'manual'} : row)),
+                            )
+                          }
+                          className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-mono font-semibold hover:border-[#0B57D0] cursor-pointer"
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                      <span className="mx-1 text-slate-300 dark:text-slate-700">|</span>
+                      {QUICK_FEEDBACKS.map((fb) => (
+                        <button
+                          key={fb}
+                          type="button"
+                          onClick={() =>
+                            setEditedItems((prev) =>
+                              prev.map((row, i) => (i === idx ? {...row, feedback: fb} : row)),
+                            )
+                          }
+                          className="rounded border border-blue-200 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/30 px-2 py-0.5 text-[10px] text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
+                        >
+                          {fb}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
+              {isFullAdmin && (
+                <input
+                  type="text"
+                  value={gradeAuditNote}
+                  onChange={(e) => setGradeAuditNote(e.target.value)}
+                  maxLength={140}
+                  placeholder="سبب تعديل الدرجة لسجل التدقيق (اختياري)..."
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+                />
+              )}
             </div>
 
             {isFullAdmin && (

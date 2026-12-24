@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {
+  BarChart3,
+  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -10,6 +12,8 @@ import {
   FileText,
   FolderOpen,
   ImagePlus,
+  LayoutGrid,
+  List,
   Loader2,
   MessageCircle,
   Pencil,
@@ -17,6 +21,7 @@ import {
   Plus,
   Printer,
   Save,
+  Search,
   ShoppingBag,
   Trash2,
   X,
@@ -26,6 +31,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -39,10 +45,14 @@ import {db, getDriveAccessToken} from '../../lib/firebase';
 import {useApp} from '../../contexts/AppContext';
 import {
   ADMIN_ROLE_LABELS,
+  DEFAULT_LIBRARY_PRICING,
   PRINT_STATUS_LABELS,
+  PRODUCT_STOCK_LABELS,
   getGradeName,
   type AdminRole,
   type LibraryChatThread,
+  type LibraryItem,
+  type LibraryPricing,
   type LibraryProduct,
   type LibraryProductImage,
   type LibraryProfileDoc,
@@ -51,8 +61,9 @@ import {
   type PrintOrderFile,
   type PrintOrderFileItem,
   type PrintOrderStatus,
+  type ProductStockStatus,
 } from '../../types';
-import {formatArabicDate} from '../../utils/arabic';
+import {formatArabicDate, normalizeArabicSearch} from '../../utils/arabic';
 import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
 import {compressImageToDataUrl} from '../../utils/imageCompress';
 import {buildResolvedLibraries, doesProductBelongToLibrary} from '../../utils/libraries';
@@ -100,6 +111,42 @@ function getStatusBadgeClass(status: PrintOrderStatus): string {
 }
 
 const VALID_INNER_TABS: InnerTab[] = ['orders', 'products', 'messages', 'info'];
+
+type UrgencyFilter = 'all' | 'today' | 'soon2h' | 'overdue';
+
+const DEFAULT_QUICK_REPLIES = [
+  'تم الاستلام وجاري التنفيذ',
+  'الطلب جاهز للاستلام الآن',
+  'يرجى التواصل لتأكيد المواصفات',
+  'تم تأجيل الموعد قليلًا',
+];
+
+function sanitizePricing(p?: Partial<LibraryPricing> | null): LibraryPricing {
+  const num = (v: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.round(Math.min(max, Math.max(min, n)) * 100) / 100;
+  };
+  return {
+    bwSingle: num(p?.bwSingle, DEFAULT_LIBRARY_PRICING.bwSingle, 0, 1000),
+    bwDouble: num(p?.bwDouble, DEFAULT_LIBRARY_PRICING.bwDouble, 0, 1000),
+    colorSingle: num(p?.colorSingle, DEFAULT_LIBRARY_PRICING.colorSingle, 0, 1000),
+    colorDouble: num(p?.colorDouble, DEFAULT_LIBRARY_PRICING.colorDouble, 0, 1000),
+    a3Multiplier: num(p?.a3Multiplier, DEFAULT_LIBRARY_PRICING.a3Multiplier, 0.1, 10),
+    a5Multiplier: num(p?.a5Multiplier, DEFAULT_LIBRARY_PRICING.a5Multiplier, 0.1, 10),
+  };
+}
+
+function getStockBadgeClass(status: ProductStockStatus): string {
+  switch (status) {
+    case 'in_stock':
+      return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300';
+    case 'low_stock':
+      return 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300';
+    default:
+      return 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300';
+  }
+}
 
 export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, onAudit, showToast}) => {
   const {
@@ -203,6 +250,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       printEnabled: isFullAdmin ? libraryInfo.printEnabled : true,
       notes: isFullAdmin ? libraryInfo.notes || '' : '',
       photoURL: isFullAdmin ? libraryLogoUrl : '',
+      pricing: isFullAdmin ? libraryInfo.pricing : undefined,
+      quickReplies: isFullAdmin ? libraryInfo.quickReplies : undefined,
       isMain: isFullAdmin,
       hasProfileDoc: false,
     };
@@ -215,6 +264,10 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [libHours, setLibHours] = useState(activeLibrary.workingHours);
   const [libPrintEnabled, setLibPrintEnabled] = useState(activeLibrary.printEnabled);
   const [libNotes, setLibNotes] = useState(activeLibrary.notes);
+  const [libPricing, setLibPricing] = useState<LibraryPricing>(() => sanitizePricing(activeLibrary.pricing));
+  const [libQuickRepliesText, setLibQuickRepliesText] = useState<string>(() =>
+    (activeLibrary.quickReplies?.length ? activeLibrary.quickReplies : DEFAULT_QUICK_REPLIES).join('\n'),
+  );
   const [libLogoDraft, setLibLogoDraft] = useState<string>(activeLibrary.photoURL);
   const [libLogoDirty, setLibLogoDirty] = useState(false);
   const [compressingLogo, setCompressingLogo] = useState(false);
@@ -227,9 +280,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     setLibHours(activeLibrary.workingHours);
     setLibPrintEnabled(activeLibrary.printEnabled);
     setLibNotes(activeLibrary.notes);
+    setLibPricing(sanitizePricing(activeLibrary.pricing));
+    setLibQuickRepliesText(
+      (activeLibrary.quickReplies?.length ? activeLibrary.quickReplies : DEFAULT_QUICK_REPLIES).join('\n'),
+    );
     setLibLogoDirty(false);
     setLibLogoDraft(activeLibrary.photoURL);
-  }, [activeLibrary.uid, activeLibrary.name, activeLibrary.phone, activeLibrary.address, activeLibrary.workingHours, activeLibrary.printEnabled, activeLibrary.notes, activeLibrary.photoURL]);
+  }, [activeLibrary.uid, activeLibrary.name, activeLibrary.phone, activeLibrary.address, activeLibrary.workingHours, activeLibrary.printEnabled, activeLibrary.notes, activeLibrary.photoURL, activeLibrary.pricing, activeLibrary.quickReplies]);
 
   const handleSelectLibraryLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -262,9 +319,14 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   const [compressingProdImg, setCompressingProdImg] = useState(false);
   const [productImageMap, setProductImageMap] = useState<Record<string, string>>({});
   const [prodAvailable, setProdAvailable] = useState(true);
+  const [prodStockStatus, setProdStockStatus] = useState<ProductStockStatus>('in_stock');
   const [prodLibraryUid, setProdLibraryUid] = useState<string>(isFullAdmin ? 'main' : actorUid);
   const [savingProduct, setSavingProduct] = useState(false);
   const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
+  const [platformPickerOpen, setPlatformPickerOpen] = useState(false);
+  const [platformItems, setPlatformItems] = useState<LibraryItem[]>([]);
+  const [loadingPlatformItems, setLoadingPlatformItems] = useState(false);
+  const [platformSearch, setPlatformSearch] = useState('');
 
   useEffect(() => {
     if (!isFullAdmin) {
@@ -281,6 +343,10 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   // Print orders state
   const [orders, setOrders] = useState<PrintOrder[]>([]);
   const [orderFilter, setOrderFilter] = useState<'all' | PrintOrderStatus>('all');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [urgencyFilter, setUrgencyFilter] = useState<UrgencyFilter>('all');
+  const [orderViewMode, setOrderViewMode] = useState<'list' | 'kanban'>('list');
+  const [showAnalytics, setShowAnalytics] = useState(false);
   const [selectedFileIdxByOrder, setSelectedFileIdxByOrder] = useState<Record<string, number>>({});
   const [busyFileActionKey, setBusyFileActionKey] = useState<string | null>(null);
   const [archivingDriveId, setArchivingDriveId] = useState<string | null>(null);
@@ -400,10 +466,108 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     );
   }, [products, isFullAdmin, actorUid, allLibraries.length]);
 
-  const filteredOrders = useMemo(
-    () => (orderFilter === 'all' ? orders : orders.filter((o) => o.status === orderFilter)),
-    [orders, orderFilter],
+  const activeQuickReplies = useMemo(
+    () =>
+      activeLibrary.quickReplies && activeLibrary.quickReplies.length > 0
+        ? activeLibrary.quickReplies
+        : DEFAULT_QUICK_REPLIES,
+    [activeLibrary.quickReplies],
   );
+
+  const filteredOrders = useMemo(() => {
+    const q = normalizeArabicSearch(orderSearch);
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const endOfToday = new Date();
+    endOfToday.setHours(23, 59, 59, 999);
+    const todayStartMs = startOfToday.getTime();
+    const todayEndMs = endOfToday.getTime();
+
+    return orders.filter((o) => {
+      if (orderViewMode === 'list' && orderFilter !== 'all' && o.status !== orderFilter) {
+        return false;
+      }
+      if (urgencyFilter !== 'all') {
+        const isActive = o.status === 'pending' || o.status === 'received' || o.status === 'ready';
+        if (!isActive) return false;
+        if (urgencyFilter === 'today' && !(o.pickupAtMs >= todayStartMs && o.pickupAtMs <= todayEndMs)) {
+          return false;
+        }
+        if (urgencyFilter === 'soon2h' && !(o.pickupAtMs >= now && o.pickupAtMs <= now + 2 * 60 * 60 * 1000)) {
+          return false;
+        }
+        if (urgencyFilter === 'overdue' && !(o.pickupAtMs < now)) {
+          return false;
+        }
+      }
+      if (q) {
+        const hay = normalizeArabicSearch(
+          `${o.pickupCode || ''} ${o.fileName} ${o.requesterName} ${o.requesterPhone || ''}`,
+        );
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [orders, orderFilter, orderSearch, urgencyFilter, orderViewMode]);
+
+  const libraryAnalytics = useMemo(() => {
+    const now = new Date();
+    const startTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startMonthMs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+    let completedToday = 0;
+    let completedMonth = 0;
+    let estimatedRevenueMonth = 0;
+    const hourCounts = new Map<number, number>();
+    const fileCounts = new Map<string, number>();
+
+    for (const o of orders) {
+      if (o.pickupAtMs) {
+        const h = new Date(o.pickupAtMs).getHours();
+        hourCounts.set(h, (hourCounts.get(h) || 0) + 1);
+      }
+      const key = (o.fileName || '').trim();
+      if (key) fileCounts.set(key, (fileCounts.get(key) || 0) + 1);
+
+      const tsMs =
+        o.deliveredAt?.toMillis?.() ??
+        (o.deliveredAt?.seconds ? o.deliveredAt.seconds * 1000 : undefined) ??
+        o.updatedAt?.toMillis?.() ??
+        (o.updatedAt?.seconds ? o.updatedAt.seconds * 1000 : 0);
+      if (o.status === 'delivered') {
+        if (tsMs >= startTodayMs) completedToday++;
+        if (tsMs >= startMonthMs) {
+          completedMonth++;
+          if (typeof o.estimatedPrice === 'number' && o.estimatedPrice > 0) {
+            estimatedRevenueMonth += o.estimatedPrice;
+          }
+        }
+      }
+    }
+
+    let peakHour: number | null = null;
+    let peakCount = 0;
+    hourCounts.forEach((c, h) => {
+      if (c > peakCount) {
+        peakCount = c;
+        peakHour = h;
+      }
+    });
+
+    const topFiles = Array.from(fileCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5);
+
+    return {
+      completedToday,
+      completedMonth,
+      estimatedRevenueMonth: Math.round(estimatedRevenueMonth * 100) / 100,
+      peakHour,
+      peakCount,
+      topFiles,
+    };
+  }, [orders]);
 
   const pendingCount = useMemo(() => orders.filter((o) => o.status === 'pending').length, [orders]);
   const unreadChatCount = useMemo(
@@ -529,6 +693,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         }
       }
 
+      const cleanPricing = sanitizePricing(libPricing);
+      const cleanQuickReplies = libQuickRepliesText
+        .split('\n')
+        .map((s) => s.trim().slice(0, 140))
+        .filter(Boolean)
+        .slice(0, 20);
+
       const profilePayload = {
         libraryUid: targetUid,
         libraryName: libName.trim().slice(0, 120),
@@ -539,6 +710,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         printEnabled: libPrintEnabled,
         notes: libNotes.trim().slice(0, 400),
         hasImage: nextHasImage,
+        pricing: cleanPricing,
+        quickReplies: cleanQuickReplies,
         updatedBy: actorUid,
         updatedAt: serverTimestamp(),
       };
@@ -568,6 +741,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           printEnabled: profilePayload.printEnabled,
           notes: profilePayload.notes,
           hasImage: profilePayload.hasImage,
+          pricing: cleanPricing,
+          quickReplies: cleanQuickReplies,
           updatedBy: actorUid,
           updatedAt: serverTimestamp(),
         });
@@ -599,6 +774,24 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     }
   };
 
+  const handleOpenPlatformPicker = async () => {
+    setPlatformPickerOpen(true);
+    setPlatformSearch('');
+    if (platformItems.length > 0) return;
+    setLoadingPlatformItems(true);
+    try {
+      const snap = await getDocs(query(collection(db, 'libraryItems'), limit(60)));
+      const list = snap.docs
+        .map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)}))
+        .sort((a, b) => a.gradeId - b.gradeId || a.title.localeCompare(b.title, 'ar'));
+      setPlatformItems(list);
+    } catch {
+      showToast('تعذر تحميل ملازم المنصة حاليًا.', 'error');
+    } finally {
+      setLoadingPlatformItems(false);
+    }
+  };
+
   const resetProductForm = () => {
     setEditingProductId(null);
     setProdTitle('');
@@ -610,6 +803,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     setProdUploadedImg('');
     setProdUploadedDirty(false);
     setProdAvailable(true);
+    setProdStockStatus('in_stock');
   };
 
   const handleEditProduct = (p: LibraryProduct) => {
@@ -622,7 +816,10 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
     setProdImg(p.imageUrl || '');
     setProdUploadedImg(productImageMap[p.id] || '');
     setProdUploadedDirty(false);
-    setProdAvailable(p.isAvailable);
+    const derivedStock: ProductStockStatus =
+      p.stockStatus || (p.isAvailable ? 'in_stock' : 'out_of_stock');
+    setProdStockStatus(derivedStock);
+    setProdAvailable(derivedStock !== 'out_of_stock');
     setProdLibraryUid(isFullAdmin ? p.libraryUid || activeLibrary.uid : actorUid);
   };
 
@@ -672,6 +869,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           }
         }
 
+        const effectiveAvailable = prodStockStatus !== 'out_of_stock';
         const patch: Record<string, unknown> = {
           title: prodTitle.trim().slice(0, 140),
           category: (prodCategory.trim() || 'منتجات').slice(0, 80),
@@ -680,7 +878,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           description: prodDesc.trim().slice(0, 500),
           imageUrl: cleanImg.slice(0, 1000),
           hasImage: nextHasImage,
-          isAvailable: prodAvailable,
+          isAvailable: effectiveAvailable,
+          stockStatus: prodStockStatus,
           libraryUid: targetLibUid,
           libraryName: targetLibName.slice(0, 120),
           updatedAt: serverTimestamp(),
@@ -710,7 +909,8 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
           ...(prodDesc.trim() ? {description: prodDesc.trim().slice(0, 500)} : {}),
           ...(cleanImg ? {imageUrl: cleanImg.slice(0, 1000)} : {}),
           hasImage: hasUploaded,
-          isAvailable: prodAvailable,
+          isAvailable: prodStockStatus !== 'out_of_stock',
+          stockStatus: prodStockStatus,
           orderIndex: Math.min(10000, products.length + 1),
           libraryUid: targetLibUid,
           libraryName: targetLibName.slice(0, 120),
@@ -1307,33 +1507,284 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       {/* INNER TAB 1: PRINT ORDERS */}
       {innerTab === 'orders' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ['all', 'الكل'],
-                ['pending', 'جديدة'],
-                ['received', 'تم الاستلام'],
-                ['ready', 'جاهز للاستلام'],
-                ['delivered', 'تم التسليم'],
-                ['cancelled', 'ملغي'],
-              ] as const
-            ).map(([id, label]) => (
+          {/* Toolbar: Search + View Mode + Analytics Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[220px] max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={orderSearch}
+                onChange={(e) => setOrderSearch(e.target.value)}
+                placeholder="بحث بكود الاستلام (P-XXXX)، اسم الملف أو الطالب..."
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 ps-9 pe-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
               <button
-                key={id}
                 type="button"
-                onClick={() => setOrderFilter(id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                  orderFilter === id
-                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                    : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                onClick={() => setShowAnalytics((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                  showAnalytics
+                    ? 'bg-emerald-600 text-white'
+                    : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
                 }`}
               >
-                {label}
+                <BarChart3 className="w-3.5 h-3.5" />
+                إحصاءات المكتبة
               </button>
-            ))}
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setOrderViewMode('list')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold cursor-pointer ${
+                    orderViewMode === 'list'
+                      ? 'bg-[#0B57D0] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  قائمة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrderViewMode('kanban')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold cursor-pointer ${
+                    orderViewMode === 'kanban'
+                      ? 'bg-[#0B57D0] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  كانبان
+                </button>
+              </div>
+            </div>
           </div>
 
-          {filteredOrders.length === 0 ? (
+          {showAnalytics && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800 p-3">
+                  <div className="text-[11px] font-semibold text-slate-500">مكتملة اليوم</div>
+                  <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-white">
+                    {libraryAnalytics.completedToday}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800 p-3">
+                  <div className="text-[11px] font-semibold text-slate-500">مكتملة هذا الشهر</div>
+                  <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-white">
+                    {libraryAnalytics.completedMonth}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-900/50 p-3">
+                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    إيراد تقديري (الشهر)
+                  </div>
+                  <div className="text-xl font-extrabold font-mono text-emerald-800 dark:text-emerald-200">
+                    {libraryAnalytics.estimatedRevenueMonth} ج.م
+                  </div>
+                </div>
+                <div className="rounded-lg bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/60 dark:border-blue-900/50 p-3">
+                  <div className="text-[11px] font-semibold text-[#0B57D0] dark:text-blue-300">
+                    ساعة الذروة للاستلام
+                  </div>
+                  <div className="text-xl font-extrabold font-mono text-slate-900 dark:text-white">
+                    {libraryAnalytics.peakHour !== null
+                      ? `${String(libraryAnalytics.peakHour).padStart(2, '0')}:00`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+              {libraryAnalytics.topFiles.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    أكثر الملفات طباعة
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {libraryAnalytics.topFiles.map(([name, count]) => (
+                      <span
+                        key={name}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        <span className="truncate max-w-[200px]">{name}</span>
+                        <span className="font-mono font-bold text-[#0B57D0] dark:text-blue-300">
+                          ×{count}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Status & Urgency Filters */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {orderViewMode === 'list' && (
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['all', 'الكل'],
+                    ['pending', 'جديدة'],
+                    ['received', 'تم الاستلام'],
+                    ['ready', 'جاهز للاستلام'],
+                    ['delivered', 'تم التسليم'],
+                    ['cancelled', 'ملغي'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setOrderFilter(id)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                      orderFilter === id
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                        : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-slate-500">الأولوية:</span>
+              {(
+                [
+                  ['all', 'الكل'],
+                  ['today', 'اليوم'],
+                  ['soon2h', 'خلال ساعتين'],
+                  ['overdue', 'متأخر'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setUrgencyFilter(id)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                    urgencyFilter === id
+                      ? id === 'overdue'
+                        ? 'bg-red-600 text-white'
+                        : id === 'soon2h'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-[#0B57D0] text-white'
+                      : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {orderViewMode === 'kanban' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              {(
+                [
+                  {id: 'pending', title: 'جديدة', tone: 'border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/15'},
+                  {id: 'received', title: 'تم الاستلام', tone: 'border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/15'},
+                  {id: 'ready', title: 'جاهز للاستلام', tone: 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/15'},
+                  {id: 'delivered', title: 'تم التسليم', tone: 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/60'},
+                ] as const
+              ).map((col) => {
+                const colOrders = filteredOrders.filter((o) => o.status === col.id);
+                return (
+                  <div key={col.id} className={`rounded-xl border p-3 space-y-2.5 ${col.tone}`}>
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                        {col.title}
+                      </h4>
+                      <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        {colOrders.length}
+                      </span>
+                    </div>
+                    {colOrders.length === 0 ? (
+                      <div className="text-[11px] text-slate-400 text-center py-6">لا توجد طلبات</div>
+                    ) : (
+                      <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+                        {colOrders.map((order) => {
+                          const busy = updatingOrderId === order.id;
+                          return (
+                            <div
+                              key={order.id}
+                              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2 text-xs"
+                            >
+                              <div className="flex items-start justify-between gap-1.5">
+                                <span className="font-bold text-slate-900 dark:text-white line-clamp-2">
+                                  {order.fileName}
+                                </span>
+                                {order.pickupCode && (
+                                  <span className="shrink-0 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 px-1.5 py-0.5 text-[10px] font-mono font-bold">
+                                    {order.pickupCode}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                                <div className="font-semibold text-slate-700 dark:text-slate-200">
+                                  {order.requesterName}
+                                </div>
+                                <div>
+                                  {order.copies} نسخة{order.pagesCount ? ` · ${order.pagesCount} ص` : ''} · {order.paperSize}
+                                </div>
+                                <div className="text-[#0B57D0] dark:text-blue-400 font-semibold">
+                                  {order.pickupLabel}
+                                </div>
+                              </div>
+                              {canEdit && (
+                                <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                                  {order.status === 'pending' && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleUpdateOrderStatus(order, 'received')}
+                                      className="rounded bg-[#0B57D0] px-2 py-1 text-[10px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                    >
+                                      استلام
+                                    </button>
+                                  )}
+                                  {(order.status === 'pending' || order.status === 'received') && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleUpdateOrderStatus(order, 'ready')}
+                                      className="rounded bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                    >
+                                      جاهز
+                                    </button>
+                                  )}
+                                  {order.status === 'ready' && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleUpdateOrderStatus(order, 'delivered')}
+                                      className="rounded bg-slate-900 dark:bg-slate-100 px-2 py-1 text-[10px] font-bold text-white dark:text-slate-900 cursor-pointer disabled:opacity-50"
+                                    >
+                                      تسليم
+                                    </button>
+                                  )}
+                                  {order.status !== 'delivered' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleOpenPreview(order, 0)}
+                                      className="rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[10px] font-semibold cursor-pointer"
+                                    >
+                                      معاينة
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : filteredOrders.length === 0 ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-500">
               لا توجد طلبات طباعة في هذا التصنيف.
             </div>
@@ -1373,6 +1824,11 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                           <span className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white break-words">
                             {order.fileName}
                           </span>
+                          {order.pickupCode && (
+                            <span className="inline-flex items-center rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 px-2 py-0.5 text-[11px] font-bold font-mono tracking-wide">
+                              {order.pickupCode}
+                            </span>
+                          )}
                           {hasMultipleFiles && (
                             <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 px-2 py-0.5 text-[11px] font-bold text-[#0B57D0] dark:text-blue-300">
                               <FileText className="w-3 h-3" />
@@ -1522,6 +1978,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                           {/* Print specifications */}
                           <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300 pt-0.5">
                             <span className="font-semibold">عدد النسخ: {order.copies}</span>
+                            {order.pagesCount ? <span>· الصفحات: {order.pagesCount}</span> : null}
                             <span>· الألوان: {order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'}</span>
                             <span>· الوجه: {order.sides === 'double' ? 'وش وظهر' : 'وش واحد'}</span>
                             <span>· المقاس: {order.paperSize}</span>
@@ -1621,24 +2078,40 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                     </div>
 
                     {canEdit && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                        <input
-                          type="number"
-                          min={0}
-                          step="0.5"
-                          placeholder={order.estimatedPrice ? `التكلفة (${order.estimatedPrice} ج.م)` : 'التكلفة التقديرية (ج.م)'}
-                          value={priceDrafts[order.id] ?? (order.estimatedPrice !== undefined ? String(order.estimatedPrice) : '')}
-                          onChange={(e) => setPriceDrafts((prev) => ({...prev, [order.id]: e.target.value}))}
-                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-mono"
-                        />
-                        <input
-                          type="text"
-                          maxLength={400}
-                          placeholder="ملاحظة للمرسل (تصل مع الإشعار)..."
-                          value={noteDrafts[order.id] ?? order.libraryNote ?? ''}
-                          onChange={(e) => setNoteDrafts((prev) => ({...prev, [order.id]: e.target.value}))}
-                          className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
-                        />
+                      <div className="space-y-2 pt-1">
+                        <div className="flex flex-wrap gap-1.5">
+                          {activeQuickReplies.map((reply) => (
+                            <button
+                              key={reply}
+                              type="button"
+                              onClick={() =>
+                                setNoteDrafts((prev) => ({...prev, [order.id]: reply}))
+                              }
+                              className="rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-blue-50 hover:text-[#0B57D0] dark:hover:bg-blue-950/40 cursor-pointer"
+                            >
+                              {reply}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.5"
+                            placeholder={order.estimatedPrice ? `التكلفة (${order.estimatedPrice} ج.م)` : 'التكلفة التقديرية (ج.م)'}
+                            value={priceDrafts[order.id] ?? (order.estimatedPrice !== undefined ? String(order.estimatedPrice) : '')}
+                            onChange={(e) => setPriceDrafts((prev) => ({...prev, [order.id]: e.target.value}))}
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-mono"
+                          />
+                          <input
+                            type="text"
+                            maxLength={400}
+                            placeholder="ملاحظة للمرسل (تصل مع الإشعار)..."
+                            value={noteDrafts[order.id] ?? order.libraryNote ?? ''}
+                            onChange={(e) => setNoteDrafts((prev) => ({...prev, [order.id]: e.target.value}))}
+                            className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
+                          />
+                        </div>
                       </div>
                     )}
 
@@ -1732,22 +2205,94 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
               onSubmit={(e) => void handleSaveProduct(e)}
               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Plus className="w-4 h-4 text-[#0B57D0]" />
                   {editingProductId ? 'تعديل منتج' : 'إضافة منتج جديد (عرض وسعر فقط)'}
                 </h3>
-                {editingProductId && (
-                  <button
-                    type="button"
-                    onClick={resetProductForm}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    إلغاء التعديل
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {!editingProductId && (
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenPlatformPicker()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-1.5 text-xs font-bold text-[#0B57D0] dark:text-blue-300 cursor-pointer"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      أضف ملزمة من المنصة
+                    </button>
+                  )}
+                  {editingProductId && (
+                    <button
+                      type="button"
+                      onClick={resetProductForm}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      إلغاء التعديل
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {platformPickerOpen && (
+                <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      اختر ملزمة أو كتابًا من المنصة لتعبئة بيانات المنتج
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPlatformPickerOpen(false)}
+                      className="p-1 rounded hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <input
+                    type="search"
+                    value={platformSearch}
+                    onChange={(e) => setPlatformSearch(e.target.value)}
+                    placeholder="ابحث باسم الملزمة أو المادة..."
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                  />
+                  {loadingPlatformItems ? (
+                    <div className="text-xs text-slate-500 py-3 text-center">جاري تحميل الملازم...</div>
+                  ) : (
+                    <div className="max-h-48 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                      {platformItems
+                        .filter((it) => {
+                          const q = normalizeArabicSearch(platformSearch);
+                          if (!q) return true;
+                          return normalizeArabicSearch(`${it.title} ${it.subject}`).includes(q);
+                        })
+                        .slice(0, 30)
+                        .map((it) => (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => {
+                              setProdTitle(it.title.slice(0, 140));
+                              setProdCategory('ملازم ومذكرات');
+                              setProdDesc(
+                                `${getGradeName(it.gradeId)} · ${it.subject}${it.pagesCount ? ` · ${it.pagesCount} صفحة` : ''}`.slice(0, 500),
+                              );
+                              setPlatformPickerOpen(false);
+                              showToast('تمت تعبئة بيانات المنتج — أدخل السعر واضغط حفظ.', 'info');
+                            }}
+                            className="w-full text-right px-3 py-2 text-xs hover:bg-blue-50/70 dark:hover:bg-blue-950/30 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                              {it.title}
+                            </span>
+                            <span className="text-[11px] text-slate-500 shrink-0">
+                              {getGradeName(it.gradeId)} · {it.subject}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {isFullAdmin && allLibraries.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50/70 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800 px-3 py-2">
@@ -1865,15 +2410,24 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                 />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={prodAvailable}
-                    onChange={(e) => setProdAvailable(e.target.checked)}
-                    className="w-4 h-4 accent-[#0B57D0]"
-                  />
-                  متوفر حاليًا بالمكتبة
-                </label>
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    حالة المخزون:
+                  </label>
+                  <select
+                    value={prodStockStatus}
+                    onChange={(e) => {
+                      const next = e.target.value as ProductStockStatus;
+                      setProdStockStatus(next);
+                      setProdAvailable(next !== 'out_of_stock');
+                    }}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="in_stock">{PRODUCT_STOCK_LABELS.in_stock}</option>
+                    <option value="low_stock">{PRODUCT_STOCK_LABELS.low_stock}</option>
+                    <option value="out_of_stock">{PRODUCT_STOCK_LABELS.out_of_stock}</option>
+                  </select>
+                </div>
                 <button
                   type="submit"
                   disabled={savingProduct}
@@ -1915,15 +2469,15 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
                           {p.libraryName}
                         </span>
                       )}
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                          p.isAvailable
-                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                            : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-                        }`}
-                      >
-                        {p.isAvailable ? 'متوفر' : 'غير متوفر'}
-                      </span>
+                      {(() => {
+                        const stockKey: ProductStockStatus =
+                          p.stockStatus || (p.isAvailable ? 'in_stock' : 'out_of_stock');
+                        return (
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${getStockBadgeClass(stockKey)}`}>
+                            {PRODUCT_STOCK_LABELS[stockKey]}
+                          </span>
+                        );
+                      })()}
                     </div>
                     {p.description && <div className="text-xs text-slate-500">{p.description}</div>}
                     </div>
@@ -2134,6 +2688,113 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm disabled:opacity-70"
             />
           </div>
+          {/* Pricing Matrix Editor */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-4 space-y-3">
+            <div>
+              <h4 className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                أسعار الطباعة (تُستخدم لحساب التكلفة التقديرية تلقائيًا للطلاب)
+              </h4>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                السعر للورقة الواحدة بالجنيه المصري (A4 كأساس).
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">أبيض وأسود (وش)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  step="0.25"
+                  disabled={!canEdit}
+                  value={libPricing.bwSingle}
+                  onChange={(e) => setLibPricing((p) => ({...p, bwSingle: Number(e.target.value) || 0}))}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">أبيض وأسود (وش وظهر)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  step="0.25"
+                  disabled={!canEdit}
+                  value={libPricing.bwDouble}
+                  onChange={(e) => setLibPricing((p) => ({...p, bwDouble: Number(e.target.value) || 0}))}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">ألوان (وش)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  step="0.25"
+                  disabled={!canEdit}
+                  value={libPricing.colorSingle}
+                  onChange={(e) => setLibPricing((p) => ({...p, colorSingle: Number(e.target.value) || 0}))}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">ألوان (وش وظهر)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  step="0.25"
+                  disabled={!canEdit}
+                  value={libPricing.colorDouble}
+                  onChange={(e) => setLibPricing((p) => ({...p, colorDouble: Number(e.target.value) || 0}))}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">معامل مقاس A3</label>
+                <input
+                  type="number"
+                  min={0.1}
+                  max={10}
+                  step="0.05"
+                  disabled={!canEdit}
+                  value={libPricing.a3Multiplier}
+                  onChange={(e) => setLibPricing((p) => ({...p, a3Multiplier: Number(e.target.value) || 1}))}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">معامل مقاس A5</label>
+                <input
+                  type="number"
+                  min={0.1}
+                  max={10}
+                  step="0.05"
+                  disabled={!canEdit}
+                  value={libPricing.a5Multiplier}
+                  onChange={(e) => setLibPricing((p) => ({...p, a5Multiplier: Number(e.target.value) || 1}))}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Quick Replies Editor */}
+          <div>
+            <label className="block text-xs font-semibold mb-1">
+              ردود سريعة للطلبات (سطر لكل رد — حتى 20 ردًا)
+            </label>
+            <textarea
+              rows={3}
+              disabled={!canEdit}
+              value={libQuickRepliesText}
+              onChange={(e) => setLibQuickRepliesText(e.target.value)}
+              placeholder={DEFAULT_QUICK_REPLIES.join('\n')}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs leading-relaxed disabled:opacity-70"
+            />
+          </div>
+
           <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
             <input
               type="checkbox"

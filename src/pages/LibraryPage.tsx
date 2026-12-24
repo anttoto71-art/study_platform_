@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
-import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Search, WifiOff} from 'lucide-react';
+import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Printer, Search, WifiOff} from 'lucide-react';
 import {collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
@@ -378,15 +378,37 @@ export const LibraryPage: React.FC = () => {
       </div>
 
       {/* Arabic Smart Search */}
-      <div className="relative max-w-xl">
-        <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <input
-          type="search"
-          value={searchText}
-          onChange={(e) => setSearchText(e.target.value)}
-          placeholder="ابحث باسم الملف أو المادة أو المجلد (مثل: نحو، فيزياء، درس 2)..."
-          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
-        />
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="relative flex-1 min-w-[240px] max-w-xl">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="ابحث باسم الملف أو المادة أو المجلد (مثل: نحو، فيزياء، درس 2)..."
+            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
+          />
+        </div>
+        {user && filtered.length > 0 && (() => {
+          const doneCount = filtered.filter((it) => viewedIds.has(it.id)).length;
+          const pct = Math.round((doneCount / filtered.length) * 100);
+          return (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 min-w-[220px] space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <span>نسبة الإنجاز{activeSubject !== 'all' ? ` (${activeSubject})` : ''}</span>
+                <span className="font-mono text-[#0B57D0] dark:text-blue-400 tabular-nums">
+                  {doneCount}/{filtered.length} ({pct}%)
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all"
+                  style={{width: `${pct}%`}}
+                />
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Listing */}
@@ -480,12 +502,25 @@ export const LibraryPage: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                        <button
-                          onClick={() => void openFile(item)}
-                          className="rounded-lg bg-[#0B57D0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer"
-                        >
-                          فتح الملف
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => void openFile(item)}
+                            className="rounded-lg bg-[#0B57D0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer"
+                          >
+                            فتح الملف
+                          </button>
+                          <Link
+                            to={`/print?${new URLSearchParams({
+                              fileUrl: item.fileUrl,
+                              fileName: item.title,
+                              ...(item.pagesCount > 0 ? {pages: String(item.pagesCount)} : {}),
+                            }).toString()}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:border-[#0B57D0] transition-colors"
+                            title="اطبع هذه الملزمة مباشرةً"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </Link>
+                        </div>
                         <div className="flex items-center gap-1">
                           {canAttemptOfflineCache(item.fileUrl) && (
                             <button

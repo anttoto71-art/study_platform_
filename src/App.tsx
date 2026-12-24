@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {Suspense, lazy} from 'react';
 import {BrowserRouter, Navigate, Route, Routes} from 'react-router-dom';
 import {AppProvider, useApp} from './contexts/AppContext';
 import {ErrorBoundary} from './components/ErrorBoundary';
@@ -11,21 +11,31 @@ import {FloatingLibraryChat} from './components/FloatingLibraryChat';
 import {TimedExamBanner} from './components/TimedExamBanner';
 import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
 import {HomePage} from './pages/HomePage';
-import {LibraryPage} from './pages/LibraryPage';
 import {ExamsPage} from './pages/ExamsPage';
-import {ExamRunnerPage} from './pages/ExamRunnerPage';
-import {PracticePage} from './pages/PracticePage';
-import {ResultsPage} from './pages/ResultsPage';
-import {LeaderboardPage} from './pages/LeaderboardPage';
 import {NotificationsPage} from './pages/NotificationsPage';
 import {ProfilePage} from './pages/ProfilePage';
-import {AdminPage} from './pages/AdminPage';
-import {LiveClassesPage} from './pages/LiveClassesPage';
-import {PrintCenterPage} from './pages/PrintCenterPage';
 import {ServicesPage} from './pages/ServicesPage';
-import {TeachersPage} from './pages/TeachersPage';
 import {PrivacyPage} from './pages/PrivacyPage';
 import {NotFoundPage} from './pages/NotFoundPage';
+
+const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({default: m.LibraryPage})));
+const ExamRunnerPage = lazy(() => import('./pages/ExamRunnerPage').then((m) => ({default: m.ExamRunnerPage})));
+const PracticePage = lazy(() => import('./pages/PracticePage').then((m) => ({default: m.PracticePage})));
+const ResultsPage = lazy(() => import('./pages/ResultsPage').then((m) => ({default: m.ResultsPage})));
+const LeaderboardPage = lazy(() => import('./pages/LeaderboardPage').then((m) => ({default: m.LeaderboardPage})));
+const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({default: m.AdminPage})));
+const LiveClassesPage = lazy(() => import('./pages/LiveClassesPage').then((m) => ({default: m.LiveClassesPage})));
+const PrintCenterPage = lazy(() => import('./pages/PrintCenterPage').then((m) => ({default: m.PrintCenterPage})));
+const TeachersPage = lazy(() => import('./pages/TeachersPage').then((m) => ({default: m.TeachersPage})));
+
+const RouteFallback: React.FC = () => (
+  <div className="flex min-h-[50vh] items-center justify-center px-4 py-12">
+    <div className="flex flex-col items-center gap-3 text-slate-500 dark:text-slate-400">
+      <div className="h-8 w-8 animate-spin rounded-full border-3 border-[#0B57D0] border-t-transparent" />
+      <span className="text-sm font-semibold">جاري تحميل الصفحة...</span>
+    </div>
+  </div>
+);
 
 const AppShell: React.FC = () => {
   const {user, isStaff, isLibrarian, staffRequest} = useApp();
@@ -47,28 +57,30 @@ const AppShell: React.FC = () => {
         {showPendingStaff && staffRequest ? (
           <PendingStaffApprovalScreen request={staffRequest} />
         ) : (
-          <Routes>
-            <Route path="/" element={isLibrarian ? libRedirect : <HomePage />} />
-            <Route path="/library" element={isLibrarian ? libRedirect : <LibraryPage />} />
-            <Route path="/library/:category" element={isLibrarian ? libRedirect : <LibraryPage />} />
-            <Route path="/exams" element={isLibrarian ? libRedirect : <ExamsPage />} />
-            <Route path="/exams/:examId" element={isLibrarian ? libRedirect : <ExamRunnerPage />} />
-            <Route path="/practice" element={isLibrarian ? libRedirect : <PracticePage />} />
-            <Route path="/results" element={isLibrarian ? libRedirect : <ResultsPage />} />
-            <Route path="/results/:attemptId" element={isLibrarian ? libRedirect : <ResultsPage />} />
-            <Route path="/leaderboard" element={isLibrarian ? libRedirect : <LeaderboardPage />} />
-            <Route path="/notifications" element={<NotificationsPage />} />
-            <Route path="/profile" element={<ProfilePage />} />
-            <Route path="/admin" element={<AdminPage />} />
-            <Route path="/live" element={isLibrarian ? libRedirect : <LiveClassesPage />} />
-            <Route path="/print" element={<PrintCenterPage />} />
-            <Route path="/print/:libraryUid" element={<PrintCenterPage />} />
-            <Route path="/teachers" element={isLibrarian ? libRedirect : <TeachersPage />} />
-            <Route path="/teachers/:teacherUid" element={isLibrarian ? libRedirect : <TeachersPage />} />
-            <Route path="/services" element={<ServicesPage />} />
-            <Route path="/privacy" element={<PrivacyPage />} />
-            <Route path="*" element={isLibrarian ? libRedirect : <NotFoundPage />} />
-          </Routes>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={isLibrarian ? libRedirect : <HomePage />} />
+              <Route path="/library" element={isLibrarian ? libRedirect : <LibraryPage />} />
+              <Route path="/library/:category" element={isLibrarian ? libRedirect : <LibraryPage />} />
+              <Route path="/exams" element={isLibrarian ? libRedirect : <ExamsPage />} />
+              <Route path="/exams/:examId" element={isLibrarian ? libRedirect : <ExamRunnerPage />} />
+              <Route path="/practice" element={isLibrarian ? libRedirect : <PracticePage />} />
+              <Route path="/results" element={isLibrarian ? libRedirect : <ResultsPage />} />
+              <Route path="/results/:attemptId" element={isLibrarian ? libRedirect : <ResultsPage />} />
+              <Route path="/leaderboard" element={isLibrarian ? libRedirect : <LeaderboardPage />} />
+              <Route path="/notifications" element={<NotificationsPage />} />
+              <Route path="/profile" element={<ProfilePage />} />
+              <Route path="/admin" element={<AdminPage />} />
+              <Route path="/live" element={isLibrarian ? libRedirect : <LiveClassesPage />} />
+              <Route path="/print" element={<PrintCenterPage />} />
+              <Route path="/print/:libraryUid" element={<PrintCenterPage />} />
+              <Route path="/teachers" element={isLibrarian ? libRedirect : <TeachersPage />} />
+              <Route path="/teachers/:teacherUid" element={isLibrarian ? libRedirect : <TeachersPage />} />
+              <Route path="/services" element={<ServicesPage />} />
+              <Route path="/privacy" element={<PrivacyPage />} />
+              <Route path="*" element={isLibrarian ? libRedirect : <NotFoundPage />} />
+            </Routes>
+          </Suspense>
         )}
       </div>
       <Footer />

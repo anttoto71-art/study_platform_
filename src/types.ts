@@ -100,6 +100,24 @@ export interface PublicStaffMember {
   updatedAt?: TimestampLike | null;
 }
 
+export interface LibraryPricing {
+  bwSingle: number;
+  bwDouble: number;
+  colorSingle: number;
+  colorDouble: number;
+  a3Multiplier: number;
+  a5Multiplier: number;
+}
+
+export const DEFAULT_LIBRARY_PRICING: LibraryPricing = {
+  bwSingle: 1,
+  bwDouble: 1.5,
+  colorSingle: 3,
+  colorDouble: 5,
+  a3Multiplier: 2,
+  a5Multiplier: 0.75,
+};
+
 export interface LibraryInfoSettings {
   libraryName: string;
   phone: string;
@@ -109,6 +127,8 @@ export interface LibraryInfoSettings {
   printEnabled: boolean;
   hasImage?: boolean;
   notes?: string;
+  pricing?: LibraryPricing;
+  quickReplies?: string[];
   updatedBy?: string;
   updatedAt?: TimestampLike | null;
 }
@@ -131,6 +151,8 @@ export interface LibraryProfileDoc {
   printEnabled: boolean;
   hasImage?: boolean;
   notes?: string;
+  pricing?: LibraryPricing;
+  quickReplies?: string[];
   updatedBy?: string;
   updatedAt?: TimestampLike | null;
 }
@@ -188,6 +210,14 @@ export const DEFAULT_LIBRARY_INFO: LibraryInfoSettings = {
   notes: '',
 };
 
+export type ProductStockStatus = 'in_stock' | 'low_stock' | 'out_of_stock';
+
+export const PRODUCT_STOCK_LABELS: Record<ProductStockStatus, string> = {
+  in_stock: 'متوفر',
+  low_stock: 'كمية محدودة',
+  out_of_stock: 'نفدت الكمية',
+};
+
 export interface LibraryProduct {
   id: string;
   title: string;
@@ -198,6 +228,7 @@ export interface LibraryProduct {
   imageUrl?: string;
   hasImage?: boolean;
   isAvailable: boolean;
+  stockStatus?: ProductStockStatus;
   orderIndex: number;
   libraryUid?: string;
   libraryName?: string;
@@ -286,11 +317,13 @@ export interface PrintOrder {
   driveFileId?: string;
   drivePath?: string;
   copies: number;
+  pagesCount?: number;
   colorMode: PrintColorMode;
   sides: PrintSides;
   paperSize: PrintPaperSize;
   pickupAtMs: number;
   pickupLabel: string;
+  pickupCode?: string;
   notes?: string;
   status: PrintOrderStatus;
   estimatedPrice?: number;
@@ -376,6 +409,27 @@ export interface ExamQuestion {
   correctAnswer: string;
   marks: number;
   section?: string;
+  explanation?: string;
+}
+
+export type QuestionDifficulty = 'easy' | 'medium' | 'hard';
+
+export interface QuestionBankItem {
+  id: string;
+  type: QuestionType;
+  gradeId: number;
+  subject: string;
+  section?: string;
+  prompt: string;
+  options: string[];
+  correctAnswer: string;
+  explanation?: string;
+  marks: number;
+  difficulty?: QuestionDifficulty;
+  teacherName?: string;
+  createdBy: string;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
 }
 
 export interface Exam {
@@ -392,6 +446,9 @@ export interface Exam {
   sourceFileUrl?: string;
   availableFromMs?: number;
   availableUntilMs?: number;
+  publishAtMs?: number;
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
   singleAttempt?: boolean;
   isPublished: boolean;
   teacherUid?: string;
@@ -557,6 +614,7 @@ export interface PlatformSettings {
   showModelAnswers: boolean;
   aiGradingEnabled: boolean;
   aiDailyLimit: number;
+  aiPerStudentDailyLimit?: number;
   pdfProtection: boolean;
   activityRetentionDays: number;
   alertPendingThreshold: number;
@@ -568,6 +626,7 @@ export const DEFAULT_SETTINGS: PlatformSettings = {
   showModelAnswers: true,
   aiGradingEnabled: true,
   aiDailyLimit: 250,
+  aiPerStudentDailyLimit: 10,
   pdfProtection: true,
   activityRetentionDays: 90,
   alertPendingThreshold: 25,
@@ -785,6 +844,10 @@ export interface LiveSession {
   isLocked?: boolean;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   adminNote?: string;
+  attachedResourceType?: 'library' | 'exam';
+  attachedResourceId?: string;
+  attachedResourceTitle?: string;
+  attachedResourceUrl?: string;
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
@@ -804,6 +867,14 @@ export interface LiveKick {
   studentName: string;
   kickedBy: string;
   createdAt?: TimestampLike | null;
+}
+
+export interface LiveRaisedHand {
+  uid: string;
+  studentName: string;
+  gradeId: number;
+  note?: string;
+  raisedAt?: TimestampLike | null;
 }
 
 export const getGradeName = (id: number) => GRADES.find((g) => g.id === id)?.name ?? `الصف ${id}`;

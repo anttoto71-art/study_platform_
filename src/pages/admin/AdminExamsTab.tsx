@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   BarChart3,
+  BookMarked,
   CheckCircle2,
   Copy,
   ExternalLink,
@@ -17,10 +18,12 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Shuffle,
   SkipForward,
   Trash2,
+  X,
 } from 'lucide-react';
-import {collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc} from 'firebase/firestore';
+import {collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where} from 'firebase/firestore';
 import {db, makeSafeId} from '../../lib/firebase';
 import {useApp} from '../../contexts/AppContext';
 import {
@@ -32,6 +35,8 @@ import {
   type ExamAttempt,
   type ExamQuestion,
   type ExamType,
+  type QuestionBankItem,
+  type QuestionDifficulty,
   type QuestionType,
 } from '../../types';
 import {parseDocxExam} from '../../utils/docxParser';
@@ -72,6 +77,7 @@ const emptyQuestion = (id = 'q_1'): ExamQuestion => ({
   correctAnswer: '',
   marks: 2,
   section: '',
+  explanation: '',
 });
 
 function toLocalDateTimeInput(ms?: number): string {
@@ -225,6 +231,9 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [durationMinutes, setDurationMinutes] = useState(30);
   const [availableFromStr, setAvailableFromStr] = useState('');
   const [availableUntilStr, setAvailableUntilStr] = useState('');
+  const [publishAtStr, setPublishAtStr] = useState('');
+  const [shuffleQuestions, setShuffleQuestions] = useState(false);
+  const [shuffleOptions, setShuffleOptions] = useState(false);
   const [isPublished, setIsPublished] = useState(true);
   const [sourceFileName, setSourceFileName] = useState('');
   const [sourceFileUrl, setSourceFileUrl] = useState('');
@@ -233,6 +242,20 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [parsingDocx, setParsingDocx] = useState(false);
   const [parsedBy, setParsedBy] = useState<'ai' | 'local' | null>(null);
   const [questions, setQuestions] = useState<ExamQuestion[]>([emptyQuestion('q_1')]);
+
+  // Question Bank pull modal
+  const [bankModalOpen, setBankModalOpen] = useState(false);
+  const [bankItems, setBankItems] = useState<QuestionBankItem[]>([]);
+  const [bankLoading, setBankLoading] = useState(false);
+  const [bankSearch, setBankSearch] = useState('');
+  const [bankDifficulty, setBankDifficulty] = useState<QuestionDifficulty | 'all'>('all');
+  const [bankType, setBankType] = useState<QuestionType | 'all'>('all');
+  const [bankSelectedIds, setBankSelectedIds] = useState<Set<string>>(new Set());
+  const [bankRandomCount, setBankRandomCount] = useState(5);
+
+  // Per-exam class analytics & re-grade
+  const [analyticsExam, setAnalyticsExam] = useState<Exam | null>(null);
+  const [regradingExamId, setRegradingExamId] = useState<string | null>(null);
 
   // Inline delete confirm & busy row
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -275,6 +298,9 @@ export const AdminExamsTab: React.FC<Props> = ({
     setDurationMinutes(30);
     setAvailableFromStr('');
     setAvailableUntilStr('');
+    setPublishAtStr('');
+    setShuffleQuestions(false);
+    setShuffleOptions(false);
     setIsPublished(true);
     setSourceFileName('');
     setSourceFileUrl('');
@@ -308,6 +334,9 @@ export const AdminExamsTab: React.FC<Props> = ({
     setDurationMinutes(ex.durationMinutes);
     setAvailableFromStr(toLocalDateTimeInput(ex.availableFromMs));
     setAvailableUntilStr(toLocalDateTimeInput(ex.availableUntilMs));
+    setPublishAtStr(toLocalDateTimeInput(ex.publishAtMs));
+    setShuffleQuestions(Boolean(ex.shuffleQuestions));
+    setShuffleOptions(Boolean(ex.shuffleOptions));
     setIsPublished(ex.isPublished !== false);
     setSourceFileName(ex.sourceFileName || '');
     setSourceFileUrl(ex.sourceFileUrl || '');
@@ -324,6 +353,7 @@ export const AdminExamsTab: React.FC<Props> = ({
             correctAnswer: q.correctAnswer || '',
             marks: Math.max(0.5, Number(q.marks) || 1),
             section: q.section || '',
+            explanation: q.explanation || '',
           }))
         : [emptyQuestion('q_1')],
     );
@@ -342,6 +372,9 @@ export const AdminExamsTab: React.FC<Props> = ({
     setDurationMinutes(ex.durationMinutes);
     setAvailableFromStr(toLocalDateTimeInput(ex.availableFromMs));
     setAvailableUntilStr(toLocalDateTimeInput(ex.availableUntilMs));
+    setPublishAtStr('');
+    setShuffleQuestions(Boolean(ex.shuffleQuestions));
+    setShuffleOptions(Boolean(ex.shuffleOptions));
     setIsPublished(false);
     setSourceFileName(ex.sourceFileName || '');
     setWarnings(['تم نسخ الامتحان كمسودة جديدة. راجع العنوان والصف الدراسي ثم احفظه أو انشره.']);
@@ -356,6 +389,7 @@ export const AdminExamsTab: React.FC<Props> = ({
             correctAnswer: q.correctAnswer || '',
             marks: Math.max(0.5, Number(q.marks) || 1),
             section: q.section || '',
+            explanation: q.explanation || '',
           }))
         : [emptyQuestion('q_1')],
     );
@@ -654,6 +688,9 @@ export const AdminExamsTab: React.FC<Props> = ({
         correctAnswer: q.correctAnswer.trim().slice(0, 400),
         marks: Math.max(0.5, Number(q.marks) || 1),
         section: q.section?.slice(0, 80) || '',
+        ...(q.explanation && q.explanation.trim()
+          ? {explanation: q.explanation.trim().slice(0, 500)}
+          : {}),
       }));
 
     if (title.trim().length < 2 || cleanQuestions.length === 0) {
@@ -757,7 +794,15 @@ export const AdminExamsTab: React.FC<Props> = ({
         questions: cleanQuestions,
         sourceFileName: sourceFileName.slice(0, 180),
         isPublished: needsApproval ? false : isPublished,
+        shuffleQuestions,
+        shuffleOptions,
       };
+      if (publishAtStr) {
+        const pubParsed = new Date(publishAtStr).getTime();
+        if (Number.isFinite(pubParsed)) {
+          payload.publishAtMs = Math.round(pubParsed);
+        }
+      }
       if (effectiveTeacher.uid) {
         payload.teacherUid = effectiveTeacher.uid;
       }
@@ -900,6 +945,185 @@ export const AdminExamsTab: React.FC<Props> = ({
       showToast('تعذر حذف الامتحان.', 'error');
     }
   };
+
+  const openBankModal = async () => {
+    setBankModalOpen(true);
+    setBankSelectedIds(new Set());
+    setBankLoading(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'questionBank'), where('gradeId', '==', gradeId), limit(150)),
+      );
+      const list = snap.docs
+        .map((d) => ({id: d.id, ...(d.data() as Omit<QuestionBankItem, 'id'>)}))
+        .filter((it) => !subject || matchesSubjectName(it.subject, subject));
+      setBankItems(list);
+    } catch {
+      showToast('تعذر تحميل أسئلة بنك الأسئلة.', 'error');
+      setBankItems([]);
+    } finally {
+      setBankLoading(false);
+    }
+  };
+
+  const filteredBankItems = useMemo(() => {
+    const q = bankSearch.trim().toLowerCase();
+    return bankItems.filter((it) => {
+      if (bankDifficulty !== 'all' && it.difficulty !== bankDifficulty) return false;
+      if (bankType !== 'all' && it.type !== bankType) return false;
+      if (q && !`${it.prompt} ${it.section || ''} ${it.correctAnswer}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [bankItems, bankSearch, bankDifficulty, bankType]);
+
+  const appendBankQuestions = (picked: QuestionBankItem[]) => {
+    if (picked.length === 0) return;
+    const remaining = Math.max(0, 50 - questions.length);
+    if (remaining === 0) {
+      showToast('وصلت للحد الأقصى (50 سؤالًا) في الامتحان.', 'info');
+      return;
+    }
+    const slice = picked.slice(0, remaining);
+    const added: ExamQuestion[] = slice.map((it, idx) => ({
+      id: `q_${Date.now().toString(36)}_${questions.length + idx + 1}`,
+      type: it.type,
+      prompt: it.prompt,
+      options: Array.isArray(it.options) ? [...it.options] : [],
+      correctAnswer: it.correctAnswer,
+      marks: Math.max(0.5, Number(it.marks) || 1),
+      section: it.section || '',
+      ...(it.explanation ? {explanation: it.explanation} : {}),
+    }));
+    setQuestions((prev) => {
+      const cleaned = prev.length === 1 && !prev[0].prompt.trim() ? [] : prev;
+      return [...cleaned, ...added];
+    });
+    setBankModalOpen(false);
+    showToast(`تمت إضافة ${added.length} سؤال من بنك الأسئلة.`, 'success');
+  };
+
+  const handleRegradeExamObjective = async (ex: Exam) => {
+    if (!isFullAdmin || regradingExamId) return;
+    const exAttempts = attempts.filter((a) => a.examId === ex.id);
+    if (exAttempts.length === 0) {
+      showToast('لا توجد محاولات مسجلة لهذا الامتحان لإعادة احتسابها.', 'info');
+      return;
+    }
+    const qMap = new Map(ex.questions.map((q) => [q.id, q]));
+    setRegradingExamId(ex.id);
+    let updatedCount = 0;
+    try {
+      for (const att of exAttempts) {
+        let obj = 0;
+        let essay = 0;
+        let changed = false;
+        const nextItems = att.items.map((it) => {
+          const modelQ = qMap.get(it.questionId);
+          if (it.type === 'essay') {
+            essay += Number(it.earnedMarks) || 0;
+            return it;
+          }
+          if (!modelQ) {
+            obj += Number(it.earnedMarks) || 0;
+            return it;
+          }
+          const studentAns = (it.studentAnswer || '').trim();
+          const isCorrect =
+            modelQ.type === 'order'
+              ? studentAns
+                  .split('|')
+                  .map((s) => normalizeArabicSearch(s))
+                  .join('|') ===
+                modelQ.correctAnswer
+                  .split('|')
+                  .map((s) => normalizeArabicSearch(s))
+                  .join('|')
+              : normalizeArabicSearch(studentAns) === normalizeArabicSearch(modelQ.correctAnswer);
+          const earned = isCorrect ? modelQ.marks : 0;
+          obj += earned;
+          if (earned !== it.earnedMarks || modelQ.correctAnswer !== it.correctAnswer) {
+            changed = true;
+          }
+          return {
+            ...it,
+            correctAnswer: modelQ.correctAnswer,
+            maxMarks: modelQ.marks,
+            earnedMarks: earned,
+            isCorrect,
+            feedback: isCorrect ? 'إجابة صحيحة.' : 'إجابة غير مطابقة للإجابة النموذجية.',
+            source: 'local' as const,
+          };
+        });
+        const total = Math.round((obj + essay) * 100) / 100;
+        const maxScore = Math.max(1, att.maxScore);
+        const pct = Math.min(100, Math.round((total / maxScore) * 100));
+        if (changed || total !== att.totalScore) {
+          await updateDoc(doc(db, 'attempts', att.id), {
+            items: nextItems,
+            objectiveScore: obj,
+            essayScore: essay,
+            totalScore: total,
+            percentage: pct,
+            updatedAt: serverTimestamp(),
+          });
+          updatedCount += 1;
+        }
+      }
+      await onAudit(
+        'regrade_exam_objective',
+        'exam',
+        ex.id,
+        `إعادة احتساب درجات الأسئلة الموضوعية لامتحان "${ex.title}" (${updatedCount} محاولة محدّثة من ${exAttempts.length})`,
+      );
+      showToast(
+        updatedCount > 0
+          ? `تم تحديث درجات ${updatedCount} محاولة وفق الإجابات النموذجية الحالية.`
+          : 'كل المحاولات متطابقة بالفعل مع الإجابات النموذجية.',
+        'success',
+      );
+      await onRefresh();
+    } catch {
+      showToast('تعذر إعادة احتساب بعض المحاولات.', 'error');
+    } finally {
+      setRegradingExamId(null);
+    }
+  };
+
+  const analyticsModalData = useMemo(() => {
+    if (!analyticsExam) return null;
+    const list = attempts.filter((a) => a.examId === analyticsExam.id);
+    const buckets = [
+      {label: '0% – 49%', count: 0, cls: 'bg-red-500'},
+      {label: '50% – 69%', count: 0, cls: 'bg-amber-500'},
+      {label: '70% – 84%', count: 0, cls: 'bg-blue-500'},
+      {label: '85% – 100%', count: 0, cls: 'bg-emerald-500'},
+    ];
+    const wrongByQ = new Map<string, {prompt: string; wrong: number; total: number}>();
+    for (const a of list) {
+      const p = Number(a.percentage) || 0;
+      if (p < 50) buckets[0].count += 1;
+      else if (p < 70) buckets[1].count += 1;
+      else if (p < 85) buckets[2].count += 1;
+      else buckets[3].count += 1;
+
+      for (const it of a.items) {
+        if (it.source === 'pending') continue;
+        const cur = wrongByQ.get(it.questionId) ?? {prompt: it.prompt, wrong: 0, total: 0};
+        cur.total += 1;
+        if (!it.isCorrect) cur.wrong += 1;
+        wrongByQ.set(it.questionId, cur);
+      }
+    }
+    const avg = list.length ? Math.round(list.reduce((s, a) => s + (Number(a.percentage) || 0), 0) / list.length) : 0;
+    const passRate = list.length
+      ? Math.round((list.filter((a) => (Number(a.percentage) || 0) >= 50).length / list.length) * 100)
+      : 0;
+    const topMissed = [...wrongByQ.values()]
+      .filter((q) => q.wrong > 0)
+      .sort((a, b) => b.wrong - a.wrong)
+      .slice(0, 5);
+    return {count: list.length, avg, passRate, buckets, topMissed};
+  }, [analyticsExam, attempts]);
 
   const examMatrixCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -1432,6 +1656,38 @@ export const AdminExamsTab: React.FC<Props> = ({
             </div>
           )}
 
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-950/40 p-3.5 text-xs">
+            <label className="space-y-1">
+              <span className="font-semibold text-slate-700 dark:text-slate-200 block">جدولة وقت النشر (اختياري)</span>
+              <input
+                type="datetime-local"
+                value={publishAtStr}
+                onChange={(e) => setPublishAtStr(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="inline-flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-4 md:pt-5">
+              <input
+                type="checkbox"
+                checked={shuffleQuestions}
+                onChange={(e) => setShuffleQuestions(e.target.checked)}
+                className="w-4 h-4 accent-[#0B57D0]"
+              />
+              <Shuffle className="w-3.5 h-3.5 text-[#0B57D0]" />
+              ترتيب الأسئلة عشوائيًا لكل طالب
+            </label>
+            <label className="inline-flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-1 md:pt-5">
+              <input
+                type="checkbox"
+                checked={shuffleOptions}
+                onChange={(e) => setShuffleOptions(e.target.checked)}
+                className="w-4 h-4 accent-[#0B57D0]"
+              />
+              <Shuffle className="w-3.5 h-3.5 text-[#0B57D0]" />
+              خلط اختيارات MCQ لكل طالب
+            </label>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             {needsApproval ? (
               <div className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
@@ -1620,6 +1876,14 @@ export const AdminExamsTab: React.FC<Props> = ({
                       />
                     )}
                   </div>
+                  <input
+                    type="text"
+                    value={q.explanation || ''}
+                    onChange={(e) => updateQuestion(idx, {explanation: e.target.value})}
+                    placeholder="تفسير الإجابة يظهر للطالب بعد الحل (اختياري)..."
+                    maxLength={500}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-300"
+                  />
                 </div>
               );
             })}
@@ -1629,6 +1893,14 @@ export const AdminExamsTab: React.FC<Props> = ({
               <button type="button" onClick={() => addQuestion('true_false')} className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold cursor-pointer">+ صح/خطأ</button>
               <button type="button" onClick={() => addQuestion('order')} className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold cursor-pointer">+ ترتيب</button>
               <button type="button" onClick={() => addQuestion('essay')} className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold cursor-pointer">+ مقالي</button>
+              <button
+                type="button"
+                onClick={() => void openBankModal()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B57D0] bg-blue-50/60 dark:bg-blue-950/30 px-3 py-1.5 text-xs font-semibold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-950/50 cursor-pointer"
+              >
+                <BookMarked className="w-3.5 h-3.5" />
+                سحب من بنك الأسئلة
+              </button>
             </div>
           </div>
 
@@ -1850,8 +2122,27 @@ export const AdminExamsTab: React.FC<Props> = ({
                             <ExternalLink className="w-3.5 h-3.5" />
                             عرض
                           </Link>
+                          <button
+                            type="button"
+                            onClick={() => setAnalyticsExam(ex)}
+                            className="p-1.5 text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded cursor-pointer"
+                            title="تحليل نتائج الفصل"
+                            aria-label="تحليل نتائج الفصل"
+                          >
+                            <BarChart3 className="w-3.5 h-3.5" />
+                          </button>
                           {isFullAdmin && (!isTeacher || ex.createdBy === adminUid) && (
                             <>
+                              <button
+                                type="button"
+                                disabled={regradingExamId === ex.id || cnt === 0}
+                                onClick={() => void handleRegradeExamObjective(ex)}
+                                className="p-1.5 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded cursor-pointer disabled:opacity-35"
+                                title="إعادة احتساب درجات الموضوعي"
+                                aria-label="إعادة احتساب درجات الموضوعي"
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${regradingExamId === ex.id ? 'animate-spin' : ''}`} />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => openEditExam(ex)}
@@ -1910,6 +2201,232 @@ export const AdminExamsTab: React.FC<Props> = ({
           </table>
         )}
       </div>
+
+      {/* Question Bank Pull Modal */}
+      {bankModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-auto">
+          <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  سحب أسئلة من بنك الأسئلة
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {getGradeName(gradeId)} · {subject} ({filteredBankItems.length} سؤال متاح)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBankModalOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-800 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={bankSearch}
+                onChange={(e) => setBankSearch(e.target.value)}
+                placeholder="بحث في نص السؤال..."
+                className="flex-1 min-w-[180px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
+              />
+              <select
+                value={bankType}
+                onChange={(e) => setBankType(e.target.value as QuestionType | 'all')}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+              >
+                <option value="all">كل الأنواع</option>
+                <option value="mcq">اختيار</option>
+                <option value="true_false">صح/خطأ</option>
+                <option value="order">ترتيب</option>
+                <option value="essay">مقالي</option>
+              </select>
+              <select
+                value={bankDifficulty}
+                onChange={(e) => setBankDifficulty(e.target.value as QuestionDifficulty | 'all')}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+              >
+                <option value="all">كل المستويات</option>
+                <option value="easy">سهل</option>
+                <option value="medium">متوسط</option>
+                <option value="hard">صعب</option>
+              </select>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={bankRandomCount}
+                  onChange={(e) => setBankRandomCount(Math.max(1, Math.min(30, Number(e.target.value) || 5)))}
+                  className="w-14 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs font-mono text-center"
+                />
+                <button
+                  type="button"
+                  disabled={filteredBankItems.length === 0}
+                  onClick={() => {
+                    const shuffled = [...filteredBankItems].sort(() => Math.random() - 0.5);
+                    appendBankQuestions(shuffled.slice(0, bankRandomCount));
+                  }}
+                  className="rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950/40 px-2.5 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer disabled:opacity-40"
+                >
+                  سحب عشوائي
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2 min-h-[200px] border border-slate-100 dark:border-slate-800 rounded-xl p-2">
+              {bankLoading ? (
+                <div className="py-12 text-center text-xs text-slate-500">جاري تحميل أسئلة البنك...</div>
+              ) : filteredBankItems.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  لا توجد أسئلة مطابقة لهذا الصف والمادة في بنك الأسئلة. يمكنك إضافتها أو استيرادها من تبويب «بنك الأسئلة».
+                </div>
+              ) : (
+                filteredBankItems.map((it) => {
+                  const checked = bankSelectedIds.has(it.id);
+                  return (
+                    <label
+                      key={it.id}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-[#0B57D0] bg-blue-50/60 dark:bg-blue-950/30'
+                          : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setBankSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(it.id)) next.delete(it.id);
+                            else next.add(it.id);
+                            return next;
+                          });
+                        }}
+                        className="mt-0.5 w-4 h-4 accent-[#0B57D0]"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="font-bold text-slate-900 dark:text-white leading-snug">{it.prompt}</div>
+                        <div className="text-[11px] text-slate-500 flex flex-wrap gap-2">
+                          <span>{it.type}</span>
+                          <span>· {it.difficulty === 'easy' ? 'سهل' : it.difficulty === 'hard' ? 'صعب' : 'متوسط'}</span>
+                          <span>· {it.marks} درجة</span>
+                          {it.section && <span>· {it.section}</span>}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <span className="text-xs text-slate-500 tabular-nums">المحدد: {bankSelectedIds.size} سؤال</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBankModalOpen(false)}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={bankSelectedIds.size === 0}
+                  onClick={() => appendBankQuestions(bankItems.filter((it) => bankSelectedIds.has(it.id)))}
+                  className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+                >
+                  إضافة الأسئلة المحددة
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Per-Exam Class Analytics Modal */}
+      {analyticsExam && analyticsModalData && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-auto">
+          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  تحليل نتائج الفصل: {analyticsExam.title}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {getGradeName(analyticsExam.gradeId)} · {analyticsExam.subject}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnalyticsExam(null)}
+                className="p-1.5 text-slate-500 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 text-center">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                <div className="text-[11px] text-slate-500">عدد المحاولات</div>
+                <div className="text-xl font-extrabold font-mono tabular-nums">{analyticsModalData.count}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                <div className="text-[11px] text-slate-500">متوسط الدرجات</div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-[#0B57D0]">{analyticsModalData.avg}%</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                <div className="text-[11px] text-slate-500">نسبة النجاح</div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-700">{analyticsModalData.passRate}%</div>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">توزيع الدرجات</h4>
+              {analyticsModalData.buckets.map((b) => {
+                const pct = analyticsModalData.count > 0 ? Math.round((b.count / analyticsModalData.count) * 100) : 0;
+                return (
+                  <div key={b.label} className="space-y-1 text-xs">
+                    <div className="flex justify-between tabular-nums">
+                      <span className="font-mono">{b.label}</span>
+                      <span className="font-bold">{b.count} طالب ({pct}%)</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div className={`h-full rounded-full ${b.cls}`} style={{width: `${pct}%`}} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">أكثر 5 أسئلة أخطأ فيها الطلاب</h4>
+              {analyticsModalData.topMissed.length === 0 ? (
+                <p className="text-xs text-slate-500">لا توجد أخطاء مسجلة حتى الآن.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {analyticsModalData.topMissed.map((m, i) => (
+                    <div
+                      key={i}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-xs flex items-center justify-between gap-3"
+                    >
+                      <span className="truncate font-medium text-slate-800 dark:text-slate-200">{m.prompt}</span>
+                      <span className="shrink-0 font-mono font-bold text-red-600 dark:text-red-400">
+                        {m.wrong} / {m.total} خطأ
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

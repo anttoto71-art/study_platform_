@@ -1,7 +1,8 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Link, useParams} from 'react-router-dom';
+import {Link, useParams, useSearchParams} from 'react-router-dom';
 import {
   ArrowRight,
+  Calculator,
   CheckCircle2,
   ChevronLeft,
   Clock,
@@ -10,6 +11,7 @@ import {
   ExternalLink,
   FileUp,
   FolderOpen,
+  Link2,
   Loader2,
   MapPin,
   MessageCircle,
@@ -36,8 +38,11 @@ import {
 import {db, getDriveAccessToken} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
+  DEFAULT_LIBRARY_PRICING,
   PRINT_STATUS_LABELS,
+  PRODUCT_STOCK_LABELS,
   type LibraryChatThread,
+  type LibraryPricing,
   type LibraryProduct,
   type LibraryProductImage,
   type LibraryProfileDoc,
@@ -49,6 +54,7 @@ import {
   type PrintOrderStatus,
   type PrintPaperSize,
   type PrintSides,
+  type ProductStockStatus,
   type UserRoleTag,
 } from '../types';
 import {getFileTypeLabel, getOrderFiles} from '../utils/printFiles';
@@ -164,8 +170,62 @@ function getStatusBadgeClass(status: PrintOrderStatus): string {
   }
 }
 
+function generatePickupCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 4; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `P-${code}`;
+}
+
+function calculateEstimatedPrintPrice(params: {
+  pricing: LibraryPricing;
+  pagesCount: number;
+  copies: number;
+  colorMode: PrintColorMode;
+  sides: PrintSides;
+  paperSize: PrintPaperSize;
+}): number {
+  const {pricing, pagesCount, copies, colorMode, sides, paperSize} = params;
+  if (!Number.isFinite(pagesCount) || pagesCount <= 0 || !Number.isFinite(copies) || copies <= 0) {
+    return 0;
+  }
+  const sheets = sides === 'double' ? Math.ceil(pagesCount / 2) : pagesCount;
+  const unitPrice =
+    colorMode === 'color'
+      ? sides === 'double'
+        ? pricing.colorDouble
+        : pricing.colorSingle
+      : sides === 'double'
+        ? pricing.bwDouble
+        : pricing.bwSingle;
+  const sizeMultiplier =
+    paperSize === 'A3'
+      ? pricing.a3Multiplier
+      : paperSize === 'A5'
+        ? pricing.a5Multiplier
+        : 1;
+  return Math.round(sheets * unitPrice * sizeMultiplier * copies * 100) / 100;
+}
+
 export const PrintCenterPage: React.FC = () => {
   const {libraryUid: routeLibraryUid} = useParams<{libraryUid?: string}>();
+  const [searchParams] = useSearchParams();
+  const prefillQueryUrl = (searchParams.get('fileUrl') || '').trim();
+  const prefillQueryName = (searchParams.get('fileName') || '').trim();
+  const prefillQueryPages = Number(searchParams.get('pages') || '');
+  const safePrefillQueryUrl = /^https?:\/\//i.test(prefillQueryUrl) ? prefillQueryUrl.slice(0, 1000) : '';
+  const safePrefillQueryString = useMemo(() => {
+    const sp = new URLSearchParams();
+    if (safePrefillQueryUrl) sp.set('fileUrl', safePrefillQueryUrl);
+    if (prefillQueryName) sp.set('fileName', prefillQueryName.slice(0, 180));
+    if (Number.isFinite(prefillQueryPages) && prefillQueryPages > 0) {
+      sp.set('pages', String(Math.min(5000, Math.round(prefillQueryPages))));
+    }
+    const str = sp.toString();
+    return str ? `?${str}` : '';
+  }, [safePrefillQueryUrl, prefillQueryName, prefillQueryPages]);
   const {
     user,
     authReady,
@@ -271,10 +331,16 @@ export const PrintCenterPage: React.FC = () => {
   const [myChats, setMyChats] = useState<LibraryChatThread[]>([]);
   const [activeChatLibrary, setActiveChatLibrary] = useState<ChatTargetLibrary | null>(null);
 
-  // Upload-only print order form state (supports multiple files per order)
+  // Upload-only print order form state (supports multiple files per order + prefilled library link)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
-  const [fileName, setFileName] = useState('');
+  const [prefilledFileUrl, setPrefilledFileUrl] = useState<string>(() => safePrefillQueryUrl);
+  const [fileName, setFileName] = useState<string>(() => prefillQueryName.slice(0, 180));
+  const [pagesCount, setPagesCount] = useState<string>(() =>
+    Number.isFinite(prefillQueryPages) && prefillQueryPages > 0
+      ? String(Math.min(5000, Math.round(prefillQueryPages)))
+      : '',
+  );
   const [copies, setCopies] = useState(1);
   const [colorMode, setColorMode] = useState<PrintColorMode>('bw');
   const [sides, setSides] = useState<PrintSides>('single');
@@ -285,6 +351,14 @@ export const PrintCenterPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadFileStatus, setUploadFileStatus] = useState<string>('');
+
+  useEffect(() => {
+    if (safePrefillQueryUrl) setPrefilledFileUrl(safePrefillQueryUrl);
+    if (prefillQueryName) setFileName((prev) => prev || prefillQueryName.slice(0, 180));
+    if (Number.isFinite(prefillQueryPages) && prefillQueryPages > 0) {
+      setPagesCount((prev) => prev || String(Math.min(5000, Math.round(prefillQueryPages))));
+    }
+  }, [safePrefillQueryUrl, prefillQueryName, prefillQueryPages]);
 
   useEffect(() => {
     setDetailTab(isLibrarian ? 'products' : 'upload');
@@ -473,6 +547,30 @@ export const PrintCenterPage: React.FC = () => {
     [targetDrivePathSegments],
   );
 
+  const activePricing = useMemo<LibraryPricing>(
+    () => selectedLibrary?.pricing || DEFAULT_LIBRARY_PRICING,
+    [selectedLibrary?.pricing],
+  );
+
+  const parsedPagesCount = useMemo(() => {
+    const n = Number(pagesCount);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(5000, Math.round(n));
+  }, [pagesCount]);
+
+  const estimatedTotalPrice = useMemo(
+    () =>
+      calculateEstimatedPrintPrice({
+        pricing: activePricing,
+        pagesCount: parsedPagesCount,
+        copies,
+        colorMode,
+        sides,
+        paperSize,
+      }),
+    [activePricing, parsedPagesCount, copies, colorMode, sides, paperSize],
+  );
+
   const MAX_ORDER_FILES = 15;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -525,7 +623,7 @@ export const PrintCenterPage: React.FC = () => {
       showToast('استقبال طلبات الطباعة متوقف مؤقتًا من هذه المكتبة.', 'error');
       return;
     }
-    if (selectedFiles.length === 0) {
+    if (selectedFiles.length === 0 && !prefilledFileUrl) {
       showToast('يرجى اختيار ملف واحد على الأقل من جهازك لرفعه للطباعة.', 'error');
       return;
     }
@@ -533,7 +631,9 @@ export const PrintCenterPage: React.FC = () => {
       fileName.trim() ||
       (selectedFiles.length === 1
         ? selectedFiles[0].name
-        : `${selectedFiles[0].name} (+${selectedFiles.length - 1} ملفات)`)
+        : selectedFiles.length > 1
+          ? `${selectedFiles[0].name} (+${selectedFiles.length - 1} ملفات)`
+          : 'ملف من مكتبة المنصة')
     ).slice(0, 180);
     const pickupMs = new Date(pickupValue).getTime();
     if (!Number.isFinite(pickupMs) || pickupMs < Date.now() - 5 * 60 * 1000) {
@@ -556,13 +656,15 @@ export const PrintCenterPage: React.FC = () => {
         .trim()
         .slice(0, 120);
       const pickupLabel = formatPickupArabic(pickupMs).slice(0, 120);
+      const pickupCode = generatePickupCode();
 
       const uploadedItems: PrintOrderFileItem[] = [];
       let drivePathForOrder = targetDrivePathLabel;
       let anyDriveUploaded = false;
+      const usingPrefilledLink = selectedFiles.length === 0 && Boolean(prefilledFileUrl);
       const totalFiles = selectedFiles.length;
 
-      let activeDriveToken = getDriveAccessToken();
+      let activeDriveToken = usingPrefilledLink ? null : getDriveAccessToken();
       let serverIdToken: string | null = null;
 
       for (let i = 0; i < totalFiles; i++) {
@@ -711,27 +813,39 @@ export const PrintCenterPage: React.FC = () => {
         libraryUid: selectedLibrary.uid,
         libraryName: selectedLibrary.name.slice(0, 120),
         fileName: cleanOrderTitle,
-        fileSource: 'upload',
-        hasStoredFile: Boolean(firstItem?.hasStoredFile),
-        files: uploadedItems,
-        drivePath: (drivePathForOrder || targetDrivePathLabel).slice(0, 300),
+        fileSource: usingPrefilledLink ? 'link' : 'upload',
+        hasStoredFile: usingPrefilledLink ? false : Boolean(firstItem?.hasStoredFile),
         copies: Math.max(1, Math.min(200, Math.round(copies))),
         colorMode,
         sides,
         paperSize,
         pickupAtMs: Math.round(pickupMs),
         pickupLabel,
+        pickupCode,
         status: 'pending',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (!usingPrefilledLink && uploadedItems.length > 0) {
+        orderPayload.files = uploadedItems;
+        orderPayload.drivePath = (drivePathForOrder || targetDrivePathLabel).slice(0, 300);
+      }
+      if (usingPrefilledLink && prefilledFileUrl) {
+        orderPayload.fileUrl = prefilledFileUrl.slice(0, 1000);
+      }
+      if (parsedPagesCount > 0) {
+        orderPayload.pagesCount = parsedPagesCount;
+      }
+      if (estimatedTotalPrice > 0) {
+        orderPayload.estimatedPrice = Math.min(1000000, estimatedTotalPrice);
+      }
       if (requesterPhone.trim()) orderPayload.requesterPhone = requesterPhone.trim().slice(0, 25);
       if (!adminRole && profile?.gradeId && profile.gradeId >= 4 && profile.gradeId <= 9) {
         orderPayload.gradeId = profile.gradeId;
       }
-      if (firstItem?.fileUrl) orderPayload.fileUrl = firstItem.fileUrl.slice(0, 1000);
-      if (firstItem?.driveFileId) orderPayload.driveFileId = firstItem.driveFileId.slice(0, 128);
-      if (firstItem?.fileMimeType) orderPayload.fileMimeType = firstItem.fileMimeType.slice(0, 120);
+      if (!usingPrefilledLink && firstItem?.fileUrl) orderPayload.fileUrl = firstItem.fileUrl.slice(0, 1000);
+      if (!usingPrefilledLink && firstItem?.driveFileId) orderPayload.driveFileId = firstItem.driveFileId.slice(0, 128);
+      if (!usingPrefilledLink && firstItem?.fileMimeType) orderPayload.fileMimeType = firstItem.fileMimeType.slice(0, 120);
       if (totalBytes > 0) orderPayload.fileSizeBytes = Math.round(totalBytes);
       if (notes.trim()) orderPayload.notes = notes.trim().slice(0, 500);
 
@@ -741,21 +855,25 @@ export const PrintCenterPage: React.FC = () => {
       triggerPushForPrintOrder({
         direction: 'to_library',
         title: `طلب طباعة جديد إلى ${selectedLibrary.name}`,
-        body: `من ${requesterName} — ${cleanOrderTitle}${filesCountNote} (${copies} نسخة · ${paperSize})`,
+        body: `من ${requesterName} — ${cleanOrderTitle}${filesCountNote} (${copies} نسخة · ${paperSize} · كود ${pickupCode})`,
         url: '/admin?tab=print',
         tag: `print-new-${orderRef.id}`,
       });
 
       setSelectedFiles([]);
+      setPrefilledFileUrl('');
       setFileName('');
+      setPagesCount('');
       setCopies(1);
       setNotes('');
       setPickupValue(defaultPickupInput());
       if (fileInputRef.current) fileInputRef.current.value = '';
       showToast(
-        anyDriveUploaded && isFullAdmin
-          ? `تم رفع ${uploadedItems.length > 1 ? `${uploadedItems.length} ملفات` : 'الملف'} وحفظها داخل ${drivePathForOrder} وإرسال الطلب للمكتبة!`
-          : `تم رفع ${uploadedItems.length > 1 ? `${uploadedItems.length} ملفات` : 'الملف'} وإرسال طلب الطباعة للمكتبة بنجاح!`,
+        usingPrefilledLink
+          ? `تم إرسال طلب الطباعة بنجاح! كود الاستلام الخاص بك: ${pickupCode}`
+          : anyDriveUploaded && isFullAdmin
+            ? `تم رفع ${uploadedItems.length > 1 ? `${uploadedItems.length} ملفات` : 'الملف'} وحفظها داخل ${drivePathForOrder} — كود الاستلام: ${pickupCode}`
+            : `تم إرسال طلب الطباعة للمكتبة بنجاح! كود الاستلام: ${pickupCode}`,
         'success',
       );
       setDetailTab('orders');
@@ -869,7 +987,7 @@ export const PrintCenterPage: React.FC = () => {
                   <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5">
                     {/* Clickable Main Info Block */}
                     <Link
-                      to={`/print/${encodeURIComponent(lib.uid)}`}
+                      to={`/print/${encodeURIComponent(lib.uid)}${safePrefillQueryString}`}
                       className="flex items-start gap-4 min-w-0 flex-1"
                     >
                       {lib.photoURL ? (
@@ -932,7 +1050,7 @@ export const PrintCenterPage: React.FC = () => {
                     {/* Contact Methods & Open Page Button */}
                     <div className="flex flex-wrap md:flex-col items-stretch gap-2 shrink-0 md:min-w-[190px] pt-3 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800">
                       <Link
-                        to={`/print/${encodeURIComponent(lib.uid)}`}
+                        to={`/print/${encodeURIComponent(lib.uid)}${safePrefillQueryString}`}
                         className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0B57D0] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#0842A0] transition-colors"
                       >
                         فتح صفحة المكتبة
@@ -1247,10 +1365,35 @@ export const PrintCenterPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Direct File Upload Dropzone — UPLOAD ONLY (Multi-file supported) */}
+              {safePrefillQueryUrl && (
+                <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0 font-semibold text-blue-900 dark:text-blue-200">
+                    <Link2 className="w-4 h-4 shrink-0 text-[#0B57D0] dark:text-blue-400" />
+                    <span className="truncate">
+                      {prefilledFileUrl
+                        ? `ملف مرتبط من مكتبة المنصة: ${prefillQueryName || fileName || 'ملزمة جاهزة للطباعة'}`
+                        : 'تم إزالة الملف المرتبط من الطلب.'}
+                    </span>
+                  </div>
+                  {prefilledFileUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setPrefilledFileUrl('')}
+                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                      إزالة
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Direct File Upload Dropzone — Multi-file supported */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
-                  اختر ملفًا أو أكثر من جهازك (PDF أو Word أو صور — حتى {MAX_ORDER_FILES} ملفًا)
+                  {prefilledFileUrl
+                    ? `أو أضف ملفات من جهازك (اختياري — حتى ${MAX_ORDER_FILES} ملفًا)`
+                    : `اختر ملفًا أو أكثر من جهازك (PDF أو Word أو صور — حتى ${MAX_ORDER_FILES} ملفًا)`}
                 </label>
                 <div className="rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40 p-5 text-center space-y-3">
                   <input
@@ -1355,7 +1498,21 @@ export const PrintCenterPage: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    عدد الصفحات
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5000}
+                    value={pagesCount}
+                    onChange={(e) => setPagesCount(e.target.value)}
+                    placeholder="اختياري"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono tabular-nums"
+                  />
+                </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                     عدد النسخ
@@ -1396,7 +1553,7 @@ export const PrintCenterPage: React.FC = () => {
                     <option value="double">وش وظهر</option>
                   </select>
                 </div>
-                <div>
+                <div className="col-span-2 sm:col-span-1">
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                     مقاس الورق
                   </label>
@@ -1411,6 +1568,22 @@ export const PrintCenterPage: React.FC = () => {
                   </select>
                 </div>
               </div>
+
+              {parsedPagesCount > 0 && estimatedTotalPrice > 0 && (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                    <Calculator className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>
+                      التكلفة التقديرية ({parsedPagesCount} صفحة × {copies} نسخة ·{' '}
+                      {sides === 'double' ? 'وش وظهر' : 'وش واحد'} ·{' '}
+                      {colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'} · {paperSize})
+                    </span>
+                  </div>
+                  <span className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {estimatedTotalPrice} ج.م
+                  </span>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1457,12 +1630,16 @@ export const PrintCenterPage: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={submitting || !selectedLibrary.printEnabled || selectedFiles.length === 0}
+                disabled={
+                  submitting ||
+                  !selectedLibrary.printEnabled ||
+                  (selectedFiles.length === 0 && !prefilledFileUrl)
+                }
                 className="inline-flex items-center justify-center gap-2 w-full sm:w-auto rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
               >
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
                 {submitting
-                  ? 'جاري رفع الملفات وإرسال الطلب...'
+                  ? 'جاري إرسال الطلب...'
                   : selectedFiles.length > 1
                     ? `إرسال ${selectedFiles.length} ملفات إلى ${selectedLibrary.name}`
                     : `إرسال الطلب إلى ${selectedLibrary.name}`}
@@ -1539,6 +1716,14 @@ export const PrintCenterPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredProducts.map((p) => {
                 const imgSrc = productImageMap[p.id] || p.imageUrl || '';
+                const stockKey: ProductStockStatus =
+                  p.stockStatus || (p.isAvailable ? 'in_stock' : 'out_of_stock');
+                const stockClass =
+                  stockKey === 'in_stock'
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : stockKey === 'low_stock'
+                      ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                      : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300';
                 return (
                   <article
                     key={p.id}
@@ -1559,14 +1744,8 @@ export const PrintCenterPage: React.FC = () => {
                         <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                           {p.category}
                         </span>
-                        <span
-                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                            p.isAvailable
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-                          }`}
-                        >
-                          {p.isAvailable ? 'متوفر' : 'غير متوفر حاليًا'}
+                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${stockClass}`}>
+                          {PRODUCT_STOCK_LABELS[stockKey]}
                         </span>
                       </div>
                       <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug">
@@ -1577,11 +1756,23 @@ export const PrintCenterPage: React.FC = () => {
                           {p.description}
                         </p>
                       )}
-                      <div className="pt-3 mt-auto border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                        <span className="text-xs text-slate-500 dark:text-slate-400">السعر</span>
-                        <span className="text-lg font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
-                          {p.price} {p.currencyLabel || 'ج.م'}
-                        </span>
+                      <div className="pt-3 mt-auto border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-slate-500 dark:text-slate-400">السعر</span>
+                          <span className="text-lg font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
+                            {p.price} {p.currencyLabel || 'ج.م'}
+                          </span>
+                        </div>
+                        {!isLibrarian && (
+                          <button
+                            type="button"
+                            onClick={() => openChatWithLibrary(selectedLibrary)}
+                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-1.5 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/50 cursor-pointer"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            احجز / استفسر عن التوفر
+                          </button>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -1640,6 +1831,11 @@ export const PrintCenterPage: React.FC = () => {
                         <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white break-words">
                           {order.fileName}
                         </h3>
+                        {order.pickupCode && (
+                          <span className="inline-flex items-center rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 px-2 py-0.5 text-[11px] font-bold font-mono tracking-wide">
+                            كود الاستلام: {order.pickupCode}
+                          </span>
+                        )}
                         {getOrderFiles(order).length > 1 && (
                           <span className="inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 px-2 py-0.5 text-[11px] font-bold text-[#0B57D0] dark:text-blue-300">
                             {getOrderFiles(order).length} ملفات
@@ -1648,6 +1844,7 @@ export const PrintCenterPage: React.FC = () => {
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                         <span>{order.copies} نسخة</span>
+                        {order.pagesCount ? <span>· {order.pagesCount} صفحة</span> : null}
                         <span>· {order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'}</span>
                         <span>· {order.sides === 'double' ? 'وش وظهر' : 'وش واحد'}</span>
                         <span>· {order.paperSize}</span>

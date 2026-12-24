@@ -169,6 +169,7 @@ export const ExamsPage: React.FC = () => {
       if (activeSubject !== 'all' && !matchesSubjectName(ex.subject, activeSubject)) return false;
       if (studentGradeId !== null && ex.gradeId !== studentGradeId) return false;
       if (studentGradeId === null && gradeFilter !== 'all' && ex.gradeId !== gradeFilter) return false;
+      if (!isStaff && typeof ex.publishAtMs === 'number' && ex.publishAtMs > nowMs) return false;
       if (teacherFilter !== 'all' && (ex.teacherName || '').trim() !== teacherFilter) return false;
       if (q) {
         const hay = normalizeArabicSearch(`${ex.title} ${ex.subject} ${ex.teacherName || ''} ${getGradeName(ex.gradeId)}`);

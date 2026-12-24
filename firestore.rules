@@ -160,9 +160,21 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidLibraryPricing(p) {
+      return p is map &&
+        p.keys().hasAll(['bwSingle', 'bwDouble', 'colorSingle', 'colorDouble', 'a3Multiplier', 'a5Multiplier']) &&
+        p.keys().hasOnly(['bwSingle', 'bwDouble', 'colorSingle', 'colorDouble', 'a3Multiplier', 'a5Multiplier']) &&
+        p.bwSingle is number && p.bwSingle >= 0 && p.bwSingle <= 1000 &&
+        p.bwDouble is number && p.bwDouble >= 0 && p.bwDouble <= 1000 &&
+        p.colorSingle is number && p.colorSingle >= 0 && p.colorSingle <= 1000 &&
+        p.colorDouble is number && p.colorDouble >= 0 && p.colorDouble <= 1000 &&
+        p.a3Multiplier is number && p.a3Multiplier >= 0.1 && p.a3Multiplier <= 10 &&
+        p.a5Multiplier is number && p.a5Multiplier >= 0.1 && p.a5Multiplier <= 10;
+    }
+
     function isValidLibraryInfo(data) {
       return data.keys().hasAll(['libraryName', 'phone', 'printEnabled', 'updatedAt']) &&
-        data.keys().hasOnly(['libraryName', 'phone', 'whatsapp', 'address', 'workingHours', 'printEnabled', 'hasImage', 'notes', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['libraryName', 'phone', 'whatsapp', 'address', 'workingHours', 'printEnabled', 'hasImage', 'notes', 'pricing', 'quickReplies', 'updatedBy', 'updatedAt']) &&
         data.libraryName is string && data.libraryName.size() >= 2 && data.libraryName.size() <= 120 &&
         isOptString(data.phone, 30) &&
         (!('whatsapp' in data) || isOptString(data.whatsapp, 30)) &&
@@ -171,6 +183,8 @@ service cloud.firestore {
         data.printEnabled is bool &&
         (!('hasImage' in data) || data.hasImage is bool) &&
         (!('notes' in data) || isOptString(data.notes, 400)) &&
+        (!('pricing' in data) || isValidLibraryPricing(data.pricing)) &&
+        (!('quickReplies' in data) || (data.quickReplies is list && data.quickReplies.size() <= 20)) &&
         (!('updatedBy' in data) || isOptString(data.updatedBy, 128)) &&
         data.updatedAt is timestamp;
     }
@@ -188,7 +202,7 @@ service cloud.firestore {
 
     function isValidLibraryProfile(data) {
       return data.keys().hasAll(['libraryUid', 'libraryName', 'phone', 'printEnabled', 'updatedAt']) &&
-        data.keys().hasOnly(['libraryUid', 'libraryName', 'phone', 'whatsapp', 'address', 'workingHours', 'printEnabled', 'hasImage', 'notes', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['libraryUid', 'libraryName', 'phone', 'whatsapp', 'address', 'workingHours', 'printEnabled', 'hasImage', 'notes', 'pricing', 'quickReplies', 'updatedBy', 'updatedAt']) &&
         isValidId(data.libraryUid) &&
         data.libraryName is string && data.libraryName.size() >= 2 && data.libraryName.size() <= 120 &&
         isOptString(data.phone, 30) &&
@@ -198,6 +212,8 @@ service cloud.firestore {
         data.printEnabled is bool &&
         (!('hasImage' in data) || data.hasImage is bool) &&
         (!('notes' in data) || isOptString(data.notes, 400)) &&
+        (!('pricing' in data) || isValidLibraryPricing(data.pricing)) &&
+        (!('quickReplies' in data) || (data.quickReplies is list && data.quickReplies.size() <= 20)) &&
         (!('updatedBy' in data) || isOptString(data.updatedBy, 128)) &&
         data.updatedAt is timestamp;
     }
@@ -253,7 +269,7 @@ service cloud.firestore {
 
     function isValidLibraryProduct(data) {
       return data.keys().hasAll(['title', 'category', 'price', 'currencyLabel', 'isAvailable', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'orderIndex', 'libraryUid', 'libraryName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'stockStatus', 'orderIndex', 'libraryUid', 'libraryName', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
         data.price is number && data.price >= 0 && data.price <= 1000000 &&
@@ -262,6 +278,7 @@ service cloud.firestore {
         (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000 && (data.imageUrl == '' || data.imageUrl.matches('^(https?://|/).*')))) &&
         (!('hasImage' in data) || data.hasImage is bool) &&
         data.isAvailable is bool &&
+        (!('stockStatus' in data) || data.stockStatus in ['in_stock', 'low_stock', 'out_of_stock']) &&
         data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 10000 &&
         (!('libraryUid' in data) || isValidId(data.libraryUid)) &&
         (!('libraryName' in data) || isOptString(data.libraryName, 120)) &&
@@ -325,7 +342,7 @@ service cloud.firestore {
 
     function isValidPrintOrder(data) {
       return data.keys().hasAll(['requesterUid', 'requesterName', 'requesterRole', 'fileName', 'fileSource', 'hasStoredFile', 'copies', 'colorMode', 'sides', 'paperSize', 'pickupAtMs', 'pickupLabel', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['requesterUid', 'requesterName', 'requesterRole', 'requesterPhone', 'gradeId', 'fileName', 'fileSource', 'fileUrl', 'fileMimeType', 'fileSizeBytes', 'hasStoredFile', 'files', 'libraryUid', 'libraryName', 'driveFileId', 'drivePath', 'copies', 'colorMode', 'sides', 'paperSize', 'pickupAtMs', 'pickupLabel', 'notes', 'status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['requesterUid', 'requesterName', 'requesterRole', 'requesterPhone', 'gradeId', 'fileName', 'fileSource', 'fileUrl', 'fileMimeType', 'fileSizeBytes', 'hasStoredFile', 'files', 'libraryUid', 'libraryName', 'driveFileId', 'drivePath', 'copies', 'pagesCount', 'colorMode', 'sides', 'paperSize', 'pickupAtMs', 'pickupLabel', 'pickupCode', 'notes', 'status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'createdAt', 'updatedAt']) &&
         isValidId(data.requesterUid) &&
         data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120 &&
         isValidRoleTag(data.requesterRole) &&
@@ -343,11 +360,13 @@ service cloud.firestore {
         (!('driveFileId' in data) || data.driveFileId == '' || isValidId(data.driveFileId)) &&
         (!('drivePath' in data) || isOptString(data.drivePath, 300)) &&
         data.copies is int && data.copies >= 1 && data.copies <= 200 &&
+        (!('pagesCount' in data) || (data.pagesCount is int && data.pagesCount >= 1 && data.pagesCount <= 5000)) &&
         data.colorMode in ['bw', 'color'] &&
         data.sides in ['single', 'double'] &&
         data.paperSize in ['A4', 'A3', 'A5'] &&
         data.pickupAtMs is int && data.pickupAtMs > 1700000000000 &&
         data.pickupLabel is string && data.pickupLabel.size() >= 1 && data.pickupLabel.size() <= 120 &&
+        (!('pickupCode' in data) || isOptString(data.pickupCode, 20)) &&
         (!('notes' in data) || isOptString(data.notes, 500)) &&
         data.status in ['pending', 'received', 'ready', 'delivered', 'cancelled'] &&
         (!('estimatedPrice' in data) || (data.estimatedPrice is number && data.estimatedPrice >= 0 && data.estimatedPrice <= 1000000)) &&
@@ -428,7 +447,7 @@ service cloud.firestore {
 
     function isValidExam(data) {
       return data.keys().hasAll(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'isPublished', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'singleAttempt', 'isPublished', 'teacherUid', 'teacherName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'publishAtMs', 'shuffleQuestions', 'shuffleOptions', 'singleAttempt', 'isPublished', 'teacherUid', 'teacherName', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 180 &&
         isValidExamType(data.examType) &&
         isValidGrade(data.gradeId) &&
@@ -443,10 +462,32 @@ service cloud.firestore {
         (!('sourceFileUrl' in data) || (data.sourceFileUrl is string && data.sourceFileUrl.size() <= 1000 && (data.sourceFileUrl == '' || data.sourceFileUrl.matches('^(https?://|/).*')))) &&
         (!('availableFromMs' in data) || (data.availableFromMs is int && data.availableFromMs > 1700000000000)) &&
         (!('availableUntilMs' in data) || (data.availableUntilMs is int && data.availableUntilMs > 1700000000000)) &&
+        (!('publishAtMs' in data) || (data.publishAtMs is int && data.publishAtMs > 1700000000000)) &&
+        (!('shuffleQuestions' in data) || data.shuffleQuestions is bool) &&
+        (!('shuffleOptions' in data) || data.shuffleOptions is bool) &&
         (!('singleAttempt' in data) || data.singleAttempt is bool) &&
         (data.examType != 'timed' || ('availableFromMs' in data && 'availableUntilMs' in data && data.availableUntilMs > data.availableFromMs)) &&
         data.isPublished is bool &&
         (!('teacherUid' in data) || isValidId(data.teacherUid)) &&
+        (!('teacherName' in data) || isOptString(data.teacherName, 120)) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionBankItem(data) {
+      return data.keys().hasAll(['type', 'gradeId', 'subject', 'prompt', 'options', 'correctAnswer', 'marks', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['type', 'gradeId', 'subject', 'section', 'prompt', 'options', 'correctAnswer', 'explanation', 'marks', 'difficulty', 'teacherName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.type in ['true_false', 'mcq', 'order', 'essay'] &&
+        isValidGrade(data.gradeId) &&
+        isOptString(data.subject, 80) &&
+        (!('section' in data) || isOptString(data.section, 120)) &&
+        data.prompt is string && data.prompt.size() >= 2 && data.prompt.size() <= 1000 &&
+        data.options is list && data.options.size() <= 10 &&
+        data.correctAnswer is string && data.correctAnswer.size() <= 1000 &&
+        (!('explanation' in data) || isOptString(data.explanation, 600)) &&
+        data.marks is number && data.marks >= 0.5 && data.marks <= 100 &&
+        (!('difficulty' in data) || data.difficulty in ['easy', 'medium', 'hard']) &&
         (!('teacherName' in data) || isOptString(data.teacherName, 120)) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
@@ -664,7 +705,7 @@ service cloud.firestore {
 
     function isValidLiveSession(data) {
       return data.keys().hasAll(['title', 'subject', 'gradeId', 'teacherName', 'roomName', 'scheduledAt', 'durationMinutes', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'hostUid', 'hostName', 'roomName', 'provider', 'activeProvider', 'scheduledAt', 'durationMinutes', 'status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'approvalStatus', 'adminNote', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'hostUid', 'hostName', 'roomName', 'provider', 'activeProvider', 'scheduledAt', 'durationMinutes', 'status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'approvalStatus', 'adminNote', 'attachedResourceType', 'attachedResourceId', 'attachedResourceTitle', 'attachedResourceUrl', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
         (!('description' in data) || isOptString(data.description, 500)) &&
         data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
@@ -684,6 +725,10 @@ service cloud.firestore {
         (!('isLocked' in data) || data.isLocked is bool) &&
         (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'rejected']) &&
         (!('adminNote' in data) || isOptString(data.adminNote, 300)) &&
+        (!('attachedResourceType' in data) || data.attachedResourceType in ['library', 'exam']) &&
+        (!('attachedResourceId' in data) || isValidId(data.attachedResourceId)) &&
+        (!('attachedResourceTitle' in data) || isOptString(data.attachedResourceTitle, 180)) &&
+        (!('attachedResourceUrl' in data) || (data.attachedResourceUrl is string && data.attachedResourceUrl.size() <= 1000 && (data.attachedResourceUrl == '' || data.attachedResourceUrl.matches('^(https?://|/).*')))) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -733,6 +778,16 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidLiveRaisedHand(data) {
+      return data.keys().hasAll(['uid', 'studentName', 'gradeId', 'raisedAt']) &&
+        data.keys().hasOnly(['uid', 'studentName', 'gradeId', 'note', 'raisedAt']) &&
+        isValidId(data.uid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+        data.gradeId is int && data.gradeId >= 0 && data.gradeId <= 12 &&
+        (!('note' in data) || isOptString(data.note, 160)) &&
+        data.raisedAt is timestamp;
+    }
+
     function isLiveSessionHost(sessionId) {
       return isVerifiedUser() &&
         exists(/databases/$(database)/documents/liveSessions/$(sessionId)) &&
@@ -779,10 +834,11 @@ service cloud.firestore {
 
     function isValidPlatformSettings(data) {
       return data.keys().hasAll(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedAt']) &&
-        data.keys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'aiPerStudentDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']) &&
         data.showModelAnswers is bool &&
         data.aiGradingEnabled is bool &&
         data.aiDailyLimit is int && data.aiDailyLimit >= 0 && data.aiDailyLimit <= 100000 &&
+        (!('aiPerStudentDailyLimit' in data) || (data.aiPerStudentDailyLimit is int && data.aiPerStudentDailyLimit >= 0 && data.aiPerStudentDailyLimit <= 1000)) &&
         data.pdfProtection is bool &&
         data.activityRetentionDays is int && data.activityRetentionDays >= 7 && data.activityRetentionDays <= 3650 &&
         data.alertPendingThreshold is int && data.alertPendingThreshold >= 1 && data.alertPendingThreshold <= 100 &&
@@ -999,7 +1055,7 @@ service cloud.firestore {
         isFullAdmin() ||
         (isActiveLibrarian() && (!('libraryUid' in incoming()) || incoming().libraryUid == request.auth.uid))
       );
-      allow update: if isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'orderIndex', 'libraryUid', 'libraryName', 'updatedAt']) && (
+      allow update: if isValidId(productId) && isValidLibraryProduct(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'price', 'currencyLabel', 'description', 'imageUrl', 'hasImage', 'isAvailable', 'stockStatus', 'orderIndex', 'libraryUid', 'libraryName', 'updatedAt']) && (
         isFullAdmin() ||
         (isActiveLibrarian() && (existing().createdBy == request.auth.uid || ('libraryUid' in existing() && existing().libraryUid == request.auth.uid)))
       );
@@ -1064,7 +1120,7 @@ service cloud.firestore {
       );
       allow create: if isVerifiedUser() && !isActiveLibrarian() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(orderId) && isValidPrintOrder(incoming()) && incoming().requesterUid == existing().requesterUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (!('libraryUid' in existing()) || incoming().libraryUid == existing().libraryUid) && (
-        ((isFullAdmin() || (isActiveLibrarian() && (!('libraryUid' in existing()) || existing().libraryUid == request.auth.uid || existing().libraryUid == 'main'))) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'fileUrl', 'driveFileId', 'drivePath', 'hasStoredFile', 'files', 'updatedAt'])) ||
+        ((isFullAdmin() || (isActiveLibrarian() && (!('libraryUid' in existing()) || existing().libraryUid == request.auth.uid || existing().libraryUid == 'main'))) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedPrice', 'pagesCount', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'fileUrl', 'driveFileId', 'drivePath', 'hasStoredFile', 'files', 'updatedAt'])) ||
         (existing().requesterUid == request.auth.uid && existing().status == 'pending' && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
       );
       allow delete: if isFullAdmin() && isValidId(orderId);
@@ -1138,11 +1194,19 @@ service cloud.firestore {
         isFullAdmin() ||
         (isActiveTeacher() && (!teacherRequiresApproval() || incoming().isPublished == false))
       );
-      allow update: if isValidId(examId) && isValidExam(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'singleAttempt', 'isPublished', 'teacherUid', 'teacherName', 'updatedAt']) && (
+      allow update: if isValidId(examId) && isValidExam(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'publishAtMs', 'shuffleQuestions', 'shuffleOptions', 'singleAttempt', 'isPublished', 'teacherUid', 'teacherName', 'updatedAt']) && (
         isFullAdmin() ||
         (isActiveTeacher() && existing().createdBy == request.auth.uid && (!teacherRequiresApproval() || incoming().isPublished == false))
       );
       allow delete: if isValidId(examId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid && staffCanDeleteOwn()));
+    }
+
+    match /questionBank/{questionId} {
+      allow get: if isSignedIn() && isValidId(questionId) && (isViewerOrAdmin() || isActiveTeacher());
+      allow list: if isSignedIn() && (isViewerOrAdmin() || (isActiveTeacher() && resource.data.gradeId >= 1));
+      allow create: if isValidId(questionId) && isValidQuestionBankItem(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && (isFullAdmin() || isActiveTeacher());
+      allow update: if isValidId(questionId) && isValidQuestionBankItem(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'gradeId', 'subject', 'section', 'prompt', 'options', 'correctAnswer', 'explanation', 'marks', 'difficulty', 'teacherName', 'updatedAt']) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid));
+      allow delete: if isValidId(questionId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid));
     }
 
     match /subjects/{subjectId} {
@@ -1354,7 +1418,7 @@ service cloud.firestore {
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']);
       allow create: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']);
+      allow update: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'aiPerStudentDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']);
     }
 
     match /liveProviderUsage/{periodId} {
@@ -1538,7 +1602,7 @@ service cloud.firestore {
           isFullAdmin() ||
           (teacherCanLive() && existing().createdBy == request.auth.uid && (
             ((!('approvalStatus' in existing()) || existing().approvalStatus == 'approved') && (!('approvalStatus' in incoming()) || incoming().approvalStatus == existing().approvalStatus)) ||
-            (existing().approvalStatus in ['pending', 'rejected'] && incoming().approvalStatus == existing().approvalStatus && incoming().status == 'scheduled' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'scheduledAt', 'durationMinutes', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'updatedAt']))
+            (existing().approvalStatus in ['pending', 'rejected'] && incoming().approvalStatus == existing().approvalStatus && incoming().status == 'scheduled' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'scheduledAt', 'durationMinutes', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'attachedResourceType', 'attachedResourceId', 'attachedResourceTitle', 'attachedResourceUrl', 'updatedAt']))
           )) ||
           (isVerifiedUser() && 'hostUid' in existing() && existing().hostUid == request.auth.uid && (!('approvalStatus' in existing()) || existing().approvalStatus == 'approved') && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeProvider', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'updatedAt']))
         ))
@@ -1558,6 +1622,13 @@ service cloud.firestore {
         allow list: if isSignedIn() && isValidId(sessionId) && (isViewerOrAdmin() || isLiveSessionHost(sessionId));
         allow create: if isValidId(sessionId) && isValidId(uid) && (isFullAdmin() || isLiveSessionHost(sessionId)) && uid != request.auth.uid && isValidLiveKick(incoming()) && incoming().uid == uid && incoming().kickedBy == request.auth.uid && incoming().createdAt == request.time;
         allow delete: if isValidId(sessionId) && isValidId(uid) && (isFullAdmin() || isLiveSessionHost(sessionId));
+      }
+
+      match /raisedHands/{uid} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (isViewerOrAdmin() || uid == request.auth.uid || isLiveSessionHost(sessionId));
+        allow list: if isSignedIn() && isValidId(sessionId) && (isViewerOrAdmin() || isLiveSessionHost(sessionId));
+        allow create: if isVerifiedUser() && isValidId(sessionId) && isValidId(uid) && uid == request.auth.uid && isValidLiveRaisedHand(incoming()) && incoming().uid == uid && incoming().raisedAt == request.time && exists(/databases/$(database)/documents/liveSessions/$(sessionId));
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (uid == request.auth.uid || isFullAdmin() || isLiveSessionHost(sessionId));
       }
     }
 

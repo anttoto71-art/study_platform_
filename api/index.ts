@@ -291,24 +291,35 @@ if (process.env.VERCEL !== '1') {
 
 let dailyAiCount = 0;
 let dailyAiDate = new Date().toISOString().slice(0, 10);
+const dailyAiByUid = new Map<string, number>();
 
 function getTodayAiCount(): number {
   const today = new Date().toISOString().slice(0, 10);
   if (today !== dailyAiDate) {
     dailyAiDate = today;
     dailyAiCount = 0;
+    dailyAiByUid.clear();
   }
   return dailyAiCount;
 }
 
-function incrementTodayAiCount(): void {
+function getTodayUserAiCount(uid: string): number {
+  getTodayAiCount();
+  return dailyAiByUid.get(uid) || 0;
+}
+
+function incrementTodayAiCount(uid?: string): void {
   getTodayAiCount();
   dailyAiCount += 1;
+  if (uid) {
+    dailyAiByUid.set(uid, (dailyAiByUid.get(uid) || 0) + 1);
+  }
 }
 
 interface CachedPlatformSettings {
   aiGradingEnabled: boolean;
   aiDailyLimit: number;
+  aiPerStudentDailyLimit: number;
   fetchedAt: number;
 }
 
@@ -321,6 +332,7 @@ async function fetchPlatformSettings(idToken: string): Promise<CachedPlatformSet
   const fallback: CachedPlatformSettings = {
     aiGradingEnabled: true,
     aiDailyLimit: 250,
+    aiPerStudentDailyLimit: 10,
     fetchedAt: Date.now(),
   };
   try {
@@ -338,14 +350,20 @@ async function fetchPlatformSettings(idToken: string): Promise<CachedPlatformSet
       fields?: {
         aiGradingEnabled?: {booleanValue?: boolean};
         aiDailyLimit?: {integerValue?: string; doubleValue?: number};
+        aiPerStudentDailyLimit?: {integerValue?: string; doubleValue?: number};
       };
     };
     const aiGradingEnabled = json.fields?.aiGradingEnabled?.booleanValue ?? true;
     const rawLimit = json.fields?.aiDailyLimit?.integerValue ?? json.fields?.aiDailyLimit?.doubleValue;
     const parsedLimit = rawLimit !== undefined ? Number(rawLimit) : 250;
+    const rawPerStudent =
+      json.fields?.aiPerStudentDailyLimit?.integerValue ?? json.fields?.aiPerStudentDailyLimit?.doubleValue;
+    const parsedPerStudent = rawPerStudent !== undefined ? Number(rawPerStudent) : 10;
     settingsCache = {
       aiGradingEnabled,
       aiDailyLimit: Number.isFinite(parsedLimit) && parsedLimit >= 0 ? Math.round(parsedLimit) : 250,
+      aiPerStudentDailyLimit:
+        Number.isFinite(parsedPerStudent) && parsedPerStudent >= 0 ? Math.round(parsedPerStudent) : 10,
       fetchedAt: Date.now(),
     };
     return settingsCache;
@@ -1186,6 +1204,20 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    if (
+      platformSettings.aiPerStudentDailyLimit > 0 &&
+      getTodayUserAiCount(decoded.uid) >= platformSettings.aiPerStudentDailyLimit
+    ) {
+      const staffRole = await getCallerStaffRole(decoded, rawToken);
+      if (!staffRole || !staffRole.isActive) {
+        res.status(429).json({
+          ok: false,
+          error: 'تم الوصول لحدك اليومي من استخدام الذكاء الاصطناعي. ستُراجع إجابتك يدويًا من المعلم أو الإدارة.',
+        });
+        return;
+      }
+    }
+
     const config = getAiConfig();
     if (!config) {
       res.status(503).json({
@@ -1231,7 +1263,7 @@ export function createApiApp(): express.Express {
 {"results":[{"questionId":"...","score":0,"feedback":"..."}]}`;
 
     try {
-      incrementTodayAiCount();
+      incrementTodayAiCount(decoded.uid);
       const raw = await callAiChat({
         config,
         systemInstruction,
@@ -1559,6 +1591,23 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    if (
+      platformSettings.aiPerStudentDailyLimit > 0 &&
+      getTodayUserAiCount(decoded.uid) >= platformSettings.aiPerStudentDailyLimit
+    ) {
+      const staffRole = await getCallerStaffRole(decoded, rawToken);
+      if (!staffRole || !staffRole.isActive) {
+        res.json({
+          ok: true,
+          mode: 'handoff',
+          reason: 'admin_request',
+          reply:
+            'وصلت للحد اليومي المسموح للمساعد الذكي اليوم. تم تحويل رسالتك لإدارة المنصة وسيردون عليك قريبًا.',
+        });
+        return;
+      }
+    }
+
     const config = getAiConfig();
     if (!config) {
       res.json({
@@ -1621,7 +1670,7 @@ export function createApiApp(): express.Express {
       .join('\n\n');
 
     try {
-      incrementTodayAiCount();
+      incrementTodayAiCount(decoded.uid);
       const raw = await callAiChat({
         config,
         systemInstruction,

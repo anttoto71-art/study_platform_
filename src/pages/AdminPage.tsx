@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {lazy, Suspense, useCallback, useEffect, useMemo, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
 import {
   Activity,
@@ -110,19 +110,34 @@ import {
 } from '../utils/browserNotifications';
 import {seedStarterContent} from '../utils/seedData';
 import {useSEO} from '../utils/seo';
-import {AdminExamsTab} from './admin/AdminExamsTab';
-import {AdminResultsTab} from './admin/AdminResultsTab';
-import {AdminContentTab} from './admin/AdminContentTab';
-import {AdminSubjectsTab} from './admin/AdminSubjectsTab';
-import {AdminMonitorTab} from './admin/AdminMonitorTab';
-import {AdminLiveTab} from './admin/AdminLiveTab';
-import {AdminPrintTab} from './admin/AdminPrintTab';
+import {AdminActionCenter} from './admin/AdminActionCenter';
+import {AdminAnalyticsPanel} from './admin/AdminAnalyticsPanel';
+import {AdminMaintenancePanel} from './admin/AdminMaintenancePanel';
 import {AdminStaffRequestsPanel} from './admin/AdminStaffRequestsPanel';
-import {AdminTeachersLibrariesTab} from './admin/AdminTeachersLibrariesTab';
 import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 import {AdminMessageButton} from '../components/AdminMessageButton';
 import {SuggestionsPanel, type SuggestionItem} from '../components/SuggestionsPanel';
+
+const AdminExamsTab = lazy(() => import('./admin/AdminExamsTab').then((m) => ({default: m.AdminExamsTab})));
+const AdminResultsTab = lazy(() => import('./admin/AdminResultsTab').then((m) => ({default: m.AdminResultsTab})));
+const AdminContentTab = lazy(() => import('./admin/AdminContentTab').then((m) => ({default: m.AdminContentTab})));
+const AdminSubjectsTab = lazy(() => import('./admin/AdminSubjectsTab').then((m) => ({default: m.AdminSubjectsTab})));
+const AdminMonitorTab = lazy(() => import('./admin/AdminMonitorTab').then((m) => ({default: m.AdminMonitorTab})));
+const AdminLiveTab = lazy(() => import('./admin/AdminLiveTab').then((m) => ({default: m.AdminLiveTab})));
+const AdminPrintTab = lazy(() => import('./admin/AdminPrintTab').then((m) => ({default: m.AdminPrintTab})));
+const AdminTeachersLibrariesTab = lazy(() =>
+  import('./admin/AdminTeachersLibrariesTab').then((m) => ({default: m.AdminTeachersLibrariesTab})),
+);
+const AdminQuestionBankTab = lazy(() =>
+  import('./admin/AdminQuestionBankTab').then((m) => ({default: m.AdminQuestionBankTab})),
+);
+
+const AdminTabFallback: React.FC = () => (
+  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center text-sm text-slate-500">
+    جاري تحميل القسم...
+  </div>
+);
 
 const STARTER_NOTIF_TEMPLATES: Array<{id: string; label: string; title: string; body: string; link: string}> = [
   {
@@ -162,6 +177,7 @@ type AdminTab =
   | 'teachers_libraries'
   | 'results'
   | 'exams'
+  | 'question_bank'
   | 'monitor'
   | 'live'
   | 'content'
@@ -181,6 +197,7 @@ const VALID_TABS: AdminTab[] = [
   'teachers_libraries',
   'results',
   'exams',
+  'question_bank',
   'monitor',
   'live',
   'content',
@@ -196,7 +213,7 @@ const VALID_TABS: AdminTab[] = [
 
 const ADMIN_NAV_GROUPS: Array<{title: string; ids: AdminTab[]}> = [
   {title: 'المتابعة اليومية', ids: ['overview', 'students', 'teachers_libraries', 'support']},
-  {title: 'التعليم والمحتوى', ids: ['subjects', 'content', 'exams', 'results', 'monitor', 'live']},
+  {title: 'التعليم والمحتوى', ids: ['subjects', 'content', 'exams', 'question_bank', 'results', 'monitor', 'live']},
   {title: 'المطبعة والمنتجات', ids: ['print']},
   {title: 'النظام والإدارة', ids: ['notifications', 'ai', 'alerts', 'admins', 'settings']},
 ];
@@ -228,7 +245,7 @@ export const AdminPage: React.FC = () => {
   const allowedTabIds = useMemo<AdminTab[]>(() => {
     if (isAdmin) return VALID_TABS.filter((id) => id !== 'teacher_home');
     if (isTeacher) {
-      const list: AdminTab[] = ['teacher_home', 'exams', 'content', 'results'];
+      const list: AdminTab[] = ['teacher_home', 'exams', 'question_bank', 'content', 'results'];
       if (adminMember?.canLive !== false) list.push('live');
       list.push('support');
       return list;
@@ -451,50 +468,11 @@ export const AdminPage: React.FC = () => {
           (err) => console.error('Admin live notifications error:', err),
         ),
         onSnapshot(
-          query(collection(db, 'notificationActivity'), orderBy('createdAt', 'desc'), limit(100)),
-          (snap) => {
-            setNotifActivity(
-              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationActivityItem, 'id'>)})),
-            );
-          },
-          (err) => console.error('Admin live notificationActivity error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'notificationBlocks'), limit(200)),
-          (snap) => {
-            setNotifBlocks(snap.docs.map((d) => d.data() as NotificationBlock));
-          },
-          (err) => console.error('Admin live notificationBlocks error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'notificationTemplates'), limit(50)),
-          (snap) => {
-            setNotifTemplates(
-              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationTemplate, 'id'>)})),
-            );
-          },
-          (err) => console.error('Admin live notificationTemplates error:', err),
-        ),
-        onSnapshot(
           query(collection(db, 'alerts'), limit(100)),
           (snap) => {
             setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
           },
           (err) => console.error('Admin live alerts error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'aiUsageLog'), orderBy('createdAt', 'desc'), limit(100)),
-          (snap) => {
-            setAiLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AiUsageLog, 'id'>)})));
-          },
-          (err) => console.error('Admin live aiLogs error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'adminAudit'), orderBy('createdAt', 'desc'), limit(100)),
-          (snap) => {
-            setAuditLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AdminAudit, 'id'>)})));
-          },
-          (err) => console.error('Admin live audit error:', err),
         ),
         onSnapshot(
           query(collection(db, 'supportRequests'), limit(100)),
@@ -528,13 +506,6 @@ export const AdminPage: React.FC = () => {
             setPresenceMap(next);
           },
           (err) => console.error('Admin live presence error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'pwaDevices'), orderBy('lastSeenAt', 'desc'), limit(500)),
-          (snap) => {
-            setPwaDevices(snap.docs.map((d) => d.data() as PwaDeviceDoc));
-          },
-          (err) => console.error('Admin live pwaDevices error:', err),
         ),
       );
     }
@@ -608,13 +579,6 @@ export const AdminPage: React.FC = () => {
           },
           (err) => console.error('Admin live printOrders error:', err),
         ),
-        onSnapshot(
-          query(collection(db, 'libraryChatThreads'), limit(150)),
-          (snap) => {
-            setLibraryThreadsAdmin(snap.docs.map((d) => ({threadId: d.id, ...(d.data() as Omit<LibraryChatThread, 'threadId'>)})));
-          },
-          (err) => console.error('Admin live libraryChatThreads error:', err),
-        ),
       );
     } else if (isTeacher) {
       const tsMs = (v: unknown): number => {
@@ -677,6 +641,90 @@ export const AdminPage: React.FC = () => {
       for (const unsub of unsubs) unsub();
     };
   }, [authReady, userUid, isStaff, isAdmin, isTeacher, isLibrarian, reloadKey]);
+
+  // Tab-scoped listeners for heavy collections to reduce Firestore read quota
+  useEffect(() => {
+    if (!authReady || !userUid || !isAdmin) return;
+    const unsubs: Array<() => void> = [];
+    if (tab === 'notifications') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'notificationActivity'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setNotifActivity(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationActivityItem, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live notificationActivity error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'notificationBlocks'), limit(200)),
+          (snap) => {
+            setNotifBlocks(snap.docs.map((d) => d.data() as NotificationBlock));
+          },
+          (err) => console.error('Admin live notificationBlocks error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'notificationTemplates'), limit(50)),
+          (snap) => {
+            setNotifTemplates(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationTemplate, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live notificationTemplates error:', err),
+        ),
+      );
+    }
+    if (tab === 'ai' || tab === 'overview') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'aiUsageLog'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setAiLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AiUsageLog, 'id'>)})));
+          },
+          (err) => console.error('Admin live aiLogs error:', err),
+        ),
+      );
+    }
+    if (tab === 'alerts' || tab === 'settings') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'adminAudit'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setAuditLogs(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<AdminAudit, 'id'>)})));
+          },
+          (err) => console.error('Admin live audit error:', err),
+        ),
+      );
+    }
+    if (tab === 'students' || tab === 'overview') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'pwaDevices'), orderBy('lastSeenAt', 'desc'), limit(500)),
+          (snap) => {
+            setPwaDevices(snap.docs.map((d) => d.data() as PwaDeviceDoc));
+          },
+          (err) => console.error('Admin live pwaDevices error:', err),
+        ),
+      );
+    }
+    if (tab === 'teachers_libraries' || tab === 'print') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'libraryChatThreads'), limit(150)),
+          (snap) => {
+            setLibraryThreadsAdmin(
+              snap.docs.map((d) => ({threadId: d.id, ...(d.data() as Omit<LibraryChatThread, 'threadId'>)})),
+            );
+          },
+          (err) => console.error('Admin live libraryChatThreads error:', err),
+        ),
+      );
+    }
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [authReady, userUid, isAdmin, tab, reloadKey]);
 
   const loadNotificationReadCounts = useCallback(async () => {
     if (!userUid || !isAdmin) return;
@@ -885,6 +933,7 @@ export const AdminPage: React.FC = () => {
         showModelAnswers: Boolean(draftSettings.showModelAnswers),
         aiGradingEnabled: Boolean(draftSettings.aiGradingEnabled),
         aiDailyLimit: Math.max(0, Math.min(100000, Math.round(Number(draftSettings.aiDailyLimit) || 250))),
+        aiPerStudentDailyLimit: Math.max(0, Math.min(1000, Math.round(Number(draftSettings.aiPerStudentDailyLimit ?? 10)))),
         pdfProtection: Boolean(draftSettings.pdfProtection),
         activityRetentionDays: Math.max(7, Math.min(3650, Math.round(Number(draftSettings.activityRetentionDays) || 90))),
         alertPendingThreshold: Math.max(1, Math.min(100, Math.round(Number(draftSettings.alertPendingThreshold) || 25))),
@@ -1531,6 +1580,7 @@ export const AdminPage: React.FC = () => {
     },
     {id: 'results', label: isTeacher ? 'نتائج طلابي' : 'النتائج والتصحيح', icon: <ClipboardList className="w-4 h-4" />, badge: pendingAttempts.length || undefined},
     {id: 'exams', label: isTeacher ? 'امتحاناتي' : 'الامتحانات', icon: <FileBarChart className="w-4 h-4" />, badge: exams.length},
+    {id: 'question_bank', label: 'بنك الأسئلة', icon: <Database className="w-4 h-4" />},
     {id: 'monitor', label: 'مراقبة المؤقت', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
     {id: 'live', label: isTeacher ? 'حصصي المباشرة' : 'الحصص المباشرة', icon: <Video className="w-4 h-4" />},
     {id: 'print', label: 'طلبات الطباعة والمنتجات', icon: <Printer className="w-4 h-4" />},
@@ -1779,6 +1829,24 @@ export const AdminPage: React.FC = () => {
                 </div>
               ))}
             </div>
+
+            <AdminActionCenter
+              staffRequests={staffRequests}
+              exams={exams}
+              attempts={attempts}
+              questionReports={questionReports}
+              alerts={alerts}
+              supportRequests={supportRequests}
+              liveSessions={liveSessionsAdmin}
+              onNavigateTab={(t) => setTab(t as AdminTab)}
+            />
+
+            <AdminAnalyticsPanel
+              attempts={attempts}
+              exams={exams}
+              libraryItems={libraryItems}
+              adminMembers={adminMembers}
+            />
 
             {/* Actionable Admin Suggestions */}
             {(() => {
@@ -2594,95 +2662,126 @@ export const AdminPage: React.FC = () => {
         )}
 
         {tab === 'results' && (
-          <AdminResultsTab
-            attempts={attempts}
-            isFullAdmin={isFullAdmin || isTeacher}
-            showAdminChat={isFullAdmin}
-            adminUid={user.uid}
-            onRefresh={loadAll}
-            onAudit={recordAudit}
-            showToast={showToast}
-          />
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminResultsTab
+              attempts={attempts}
+              isFullAdmin={isFullAdmin || isTeacher}
+              showAdminChat={isFullAdmin}
+              adminUid={user.uid}
+              onRefresh={loadAll}
+              onAudit={recordAudit}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'exams' && (
-          <AdminExamsTab
-            exams={exams}
-            attempts={attempts}
-            isFullAdmin={isFullAdmin || isTeacher}
-            isTeacher={isTeacher}
-            teacherName={adminDisplayName || user.displayName || ''}
-            allowedSubjects={adminMember?.allowedSubjects}
-            allowedGrades={adminMember?.allowedGrades}
-            teachers={isAdmin ? teacherOptions : []}
-            adminUid={user.uid}
-            onRefresh={loadAll}
-            onAudit={recordAudit}
-            showToast={showToast}
-          />
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminExamsTab
+              exams={exams}
+              attempts={attempts}
+              isFullAdmin={isFullAdmin || isTeacher}
+              isTeacher={isTeacher}
+              teacherName={adminDisplayName || user.displayName || ''}
+              allowedSubjects={adminMember?.allowedSubjects}
+              allowedGrades={adminMember?.allowedGrades}
+              teachers={isAdmin ? teacherOptions : []}
+              adminUid={user.uid}
+              onRefresh={loadAll}
+              onAudit={recordAudit}
+              showToast={showToast}
+            />
+          </Suspense>
+        )}
+
+        {tab === 'question_bank' && (isAdmin || isTeacher) && (
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminQuestionBankTab
+              exams={exams}
+              subjects={activeSubjectNames}
+              isFullAdmin={isFullAdmin}
+              isTeacher={isTeacher}
+              actorUid={user.uid}
+              actorName={adminDisplayName || user.displayName || ''}
+              allowedSubjects={adminMember?.allowedSubjects}
+              allowedGrades={adminMember?.allowedGrades}
+              onAudit={recordAudit}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'live' && (
-          <AdminLiveTab
-            userUid={user.uid}
-            adminDisplayName={adminDisplayName || user.displayName || 'إدارة المنصة'}
-            isFullAdmin={isFullAdmin}
-            isTeacher={isTeacher && adminMember?.canLive !== false}
-            allowedSubjects={adminMember?.allowedSubjects}
-            allowedGrades={adminMember?.allowedGrades}
-            subjects={activeSubjectNames}
-            students={isAdmin ? students : []}
-            adminMembers={isAdmin ? adminMembers : []}
-            showToast={showToast}
-            recordAudit={recordAudit}
-          />
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminLiveTab
+              userUid={user.uid}
+              adminDisplayName={adminDisplayName || user.displayName || 'إدارة المنصة'}
+              isFullAdmin={isFullAdmin}
+              isTeacher={isTeacher && adminMember?.canLive !== false}
+              allowedSubjects={adminMember?.allowedSubjects}
+              allowedGrades={adminMember?.allowedGrades}
+              subjects={activeSubjectNames}
+              students={isAdmin ? students : []}
+              adminMembers={isAdmin ? adminMembers : []}
+              showToast={showToast}
+              recordAudit={recordAudit}
+            />
+          </Suspense>
         )}
 
         {tab === 'monitor' && (
-          <AdminMonitorTab
-            exams={exams}
-            students={students}
-            isFullAdmin={isFullAdmin}
-            onAudit={recordAudit}
-            showToast={showToast}
-          />
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminMonitorTab
+              exams={exams}
+              students={students}
+              isFullAdmin={isFullAdmin}
+              onAudit={recordAudit}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'print' && (
-          <AdminPrintTab
-            canEdit={isFullAdmin || isLibrarian}
-            actorUid={user.uid}
-            actorName={adminDisplayName || user.displayName || 'المكتبة'}
-            onAudit={recordAudit}
-            showToast={showToast}
-          />
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminPrintTab
+              canEdit={isFullAdmin || isLibrarian}
+              actorUid={user.uid}
+              actorName={adminDisplayName || user.displayName || 'المكتبة'}
+              onAudit={recordAudit}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'content' && (
-          <AdminContentTab
-            items={libraryItems}
-            isFullAdmin={isFullAdmin || isTeacher}
-            isTeacher={isTeacher}
-            teacherName={adminDisplayName || user.displayName || ''}
-            allowedSubjects={adminMember?.allowedSubjects}
-            allowedGrades={adminMember?.allowedGrades}
-            teachers={isAdmin ? teacherOptions : []}
-            adminUid={user.uid}
-            onRefresh={loadAll}
-            onAudit={recordAudit}
-            showToast={showToast}
-          />
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminContentTab
+              items={libraryItems}
+              isFullAdmin={isFullAdmin || isTeacher}
+              isTeacher={isTeacher}
+              teacherName={adminDisplayName || user.displayName || ''}
+              allowedSubjects={adminMember?.allowedSubjects}
+              allowedGrades={adminMember?.allowedGrades}
+              teachers={isAdmin ? teacherOptions : []}
+              adminUid={user.uid}
+              onRefresh={loadAll}
+              onAudit={recordAudit}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'subjects' && (
-          <AdminSubjectsTab
-            libraryItems={libraryItems}
-            exams={exams}
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminSubjectsTab
+              libraryItems={libraryItems}
+              exams={exams}
             isFullAdmin={isFullAdmin}
             adminUid={user.uid}
             onAudit={recordAudit}
             showToast={showToast}
           />
+          </Suspense>
         )}
 
         {tab === 'notifications' && (
@@ -3695,14 +3794,26 @@ export const AdminPage: React.FC = () => {
                 <span className="text-sm text-slate-800 dark:text-slate-200">تفعيل حماية ملفات PDF بعلامة مائية باسم الطالب ومنع التحميل المباشر</span>
               </label>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">الحد اليومي لنداءات AI</label>
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">الحد اليومي الكلي لـ AI</label>
                   <input
                     type="number"
                     disabled={!isFullAdmin}
                     value={draftSettings.aiDailyLimit}
                     onChange={(e) => setDraftSettings((p) => ({...p, aiDailyLimit: Number(e.target.value)}))}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">حد AI لكل طالب يوميًا</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000}
+                    disabled={!isFullAdmin}
+                    value={draftSettings.aiPerStudentDailyLimit ?? 10}
+                    onChange={(e) => setDraftSettings((p) => ({...p, aiPerStudentDailyLimit: Number(e.target.value)}))}
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
                   />
                 </div>
@@ -3756,7 +3867,19 @@ export const AdminPage: React.FC = () => {
           </form>
         )}
 
+        {tab === 'settings' && isFullAdmin && (
+          <div className="mt-6">
+            <AdminMaintenancePanel
+              retentionDays={draftSettings.activityRetentionDays}
+              isFullAdmin={isFullAdmin}
+              onAudit={recordAudit}
+              showToast={showToast}
+            />
+          </div>
+        )}
+
         {tab === 'teachers_libraries' && isAdmin && (
+          <Suspense fallback={<AdminTabFallback />}>
           <AdminTeachersLibrariesTab
             adminMembers={adminMembers}
             libraryItems={libraryItems}
@@ -3778,6 +3901,7 @@ export const AdminPage: React.FC = () => {
             showToast={showToast}
             onAudit={recordAudit}
           />
+          </Suspense>
         )}
 
         {tab === 'admins' && (

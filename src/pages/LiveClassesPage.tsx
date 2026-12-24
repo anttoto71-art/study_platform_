@@ -5,11 +5,14 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
+  Hand,
   Lock,
   Mic,
   MicOff,
   Monitor,
   MonitorOff,
+  Paperclip,
   Play,
   Radio,
   ShieldCheck,
@@ -46,6 +49,7 @@ import {
   type LiveActiveProvider,
   type LiveAttendance,
   type LiveKick,
+  type LiveRaisedHand,
   type LiveSession,
   type TimestampLike,
 } from '../types';
@@ -95,6 +99,9 @@ export const LiveClassesPage: React.FC = () => {
   const [activeConnection, setActiveConnection] = useState<ActiveLiveConnection | null>(null);
   const [attendanceList, setAttendanceList] = useState<LiveAttendance[]>([]);
   const [kickedList, setKickedList] = useState<LiveKick[]>([]);
+  const [raisedHands, setRaisedHands] = useState<LiveRaisedHand[]>([]);
+  const [handNote, setHandNote] = useState('');
+  const [togglingHand, setTogglingHand] = useState(false);
   const [isKickedFromActive, setIsKickedFromActive] = useState(false);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
@@ -249,6 +256,26 @@ export const LiveClassesPage: React.FC = () => {
       unsubKick();
     };
   }, [authReady, userUid, activeSessionId, canManageActive]);
+
+  // Listen to raised hands queue for anyone inside an active session
+  useEffect(() => {
+    if (!authReady || !userUid || !activeSessionId) {
+      setRaisedHands([]);
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'liveSessions', activeSessionId, 'raisedHands'), limit(100)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as LiveRaisedHand)
+          .sort((a, b) => tsToMs(a.raisedAt) - tsToMs(b.raisedAt));
+        setRaisedHands(list);
+      },
+      () => {
+        setRaisedHands([]);
+      },
+    );
+  }, [authReady, userUid, activeSessionId]);
 
   // Real-time kick enforcement for regular participants (non-host, non-admin)
   useEffect(() => {
@@ -599,6 +626,51 @@ export const LiveClassesPage: React.FC = () => {
     [activeSession, canControlActive, showToast],
   );
 
+  const myHandRaised = useMemo(
+    () => Boolean(userUid && raisedHands.some((h) => h.uid === userUid)),
+    [raisedHands, userUid],
+  );
+
+  const handleToggleRaiseHand = useCallback(async () => {
+    if (!activeSession || !user || togglingHand) return;
+    setTogglingHand(true);
+    const ref = doc(db, 'liveSessions', activeSession.id, 'raisedHands', user.uid);
+    try {
+      if (myHandRaised) {
+        await deleteDoc(ref);
+        showToast('تم خفض يدك.', 'info');
+      } else {
+        const name = (profile?.displayName || user.displayName || 'طالب').trim().slice(0, 100);
+        const cleanNote = handNote.trim().slice(0, 140);
+        await setDoc(ref, {
+          uid: user.uid,
+          studentName: name,
+          gradeId: profile?.gradeId ?? 0,
+          ...(cleanNote ? {note: cleanNote} : {}),
+          raisedAt: serverTimestamp(),
+        });
+        setHandNote('');
+        showToast('تم رفع يدك وسيراك المضيف الآن.', 'success');
+      }
+    } catch {
+      showToast('تعذر تحديث حالة رفع اليد.', 'error');
+    } finally {
+      setTogglingHand(false);
+    }
+  }, [activeSession, user, togglingHand, myHandRaised, profile, handNote, showToast]);
+
+  const handleLowerHand = useCallback(
+    async (targetUid: string) => {
+      if (!activeSession || !canControlActive) return;
+      try {
+        await deleteDoc(doc(db, 'liveSessions', activeSession.id, 'raisedHands', targetUid));
+      } catch {
+        showToast('تعذر خفض يد الطالب.', 'error');
+      }
+    },
+    [activeSession, canControlActive, showToast],
+  );
+
   const exportAttendance = useCallback(() => {
     if (!activeSession || attendanceList.length === 0) return;
     downloadCsv(
@@ -750,6 +822,40 @@ export const LiveClassesPage: React.FC = () => {
             </span>
           )}
         </div>
+
+        {isStartingSoon && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-800/70 dark:bg-amber-950/40 px-3 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+            تنبيه: تبدأ هذه الحصة خلال أقل من 15 دقيقة — يمكنك الدخول لغرفة الانتظار الآن.
+          </div>
+        )}
+
+        {s.attachedResourceTitle && s.attachedResourceUrl && (
+          <div className="rounded-lg border border-blue-100 bg-blue-50/50 dark:border-blue-900/50 dark:bg-blue-950/20 px-3 py-2 text-xs flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200 truncate">
+              <Paperclip className="w-3.5 h-3.5 text-[#0B57D0] shrink-0" />
+              {s.attachedResourceType === 'exam' ? 'امتحان مرفق: ' : 'ملزمة مرفقة: '}
+              {s.attachedResourceTitle}
+            </span>
+            {s.attachedResourceUrl.startsWith('/') ? (
+              <Link
+                to={s.attachedResourceUrl}
+                className="shrink-0 font-bold text-[#0B57D0] dark:text-blue-400 hover:underline"
+              >
+                فتح
+              </Link>
+            ) : (
+              <a
+                href={s.attachedResourceUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="shrink-0 inline-flex items-center gap-1 font-bold text-[#0B57D0] dark:text-blue-400 hover:underline"
+              >
+                فتح
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {!isEnded ? (
@@ -1183,9 +1289,95 @@ export const LiveClassesPage: React.FC = () => {
               )}
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/30 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>تم تسجيل حضورك تلقائيًا في هذه الحصة. بالتوفيق!</span>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/30 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                <span className="inline-flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  تم تسجيل حضورك تلقائيًا في هذه الحصة. بالتوفيق!
+                </span>
+                {activeSession.status !== 'ended' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!myHandRaised && (
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={handNote}
+                        onChange={(e) => setHandNote(e.target.value)}
+                        placeholder="سؤال قصير (اختياري)..."
+                        className="rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-900 dark:text-white"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      disabled={togglingHand}
+                      onClick={() => void handleToggleRaiseHand()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-50 ${
+                        myHandRaised
+                          ? 'bg-amber-500 text-white hover:bg-amber-600'
+                          : 'bg-[#0B57D0] text-white hover:bg-[#0842A0]'
+                      }`}
+                    >
+                      <Hand className="w-3.5 h-3.5" />
+                      {myHandRaised ? 'خفض اليد' : 'رفع اليد للمشاركة'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {canControlActive && activeSession.status !== 'ended' && raisedHands.length > 0 && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50/70 dark:border-amber-800 dark:bg-amber-950/30 p-4 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                <Hand className="w-4 h-4 text-amber-600" />
+                طابور رفع اليد ({raisedHands.length})
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {raisedHands.map((h) => (
+                  <div
+                    key={h.uid}
+                    className="inline-flex items-center gap-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                  >
+                    <span className="font-bold text-slate-900 dark:text-white">{h.studentName}</span>
+                    {h.note && <span className="text-slate-500">— {h.note}</span>}
+                    <button
+                      type="button"
+                      onClick={() => void handleLowerHand(h.uid)}
+                      className="text-[11px] font-bold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                    >
+                      خفض اليد
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeSession.attachedResourceTitle && activeSession.attachedResourceUrl && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/60 dark:border-blue-900 dark:bg-blue-950/25 px-4 py-2.5 text-xs flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 font-bold text-slate-900 dark:text-white truncate">
+                <Paperclip className="w-4 h-4 text-[#0B57D0] shrink-0" />
+                {activeSession.attachedResourceType === 'exam' ? 'امتحان الحصة: ' : 'ملزمة الحصة: '}
+                {activeSession.attachedResourceTitle}
+              </span>
+              {activeSession.attachedResourceUrl.startsWith('/') ? (
+                <Link
+                  to={activeSession.attachedResourceUrl}
+                  className="shrink-0 font-bold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                >
+                  فتح الآن
+                </Link>
+              ) : (
+                <a
+                  href={activeSession.attachedResourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0 inline-flex items-center gap-1 font-bold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                >
+                  فتح الآن
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
             </div>
           )}
         </section>

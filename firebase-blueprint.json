@@ -53,6 +53,8 @@
         "printEnabled": { "type": "boolean" },
         "hasImage": { "type": "boolean" },
         "notes": { "type": "string", "maxLength": 400 },
+        "pricing": { "type": "object", "description": "Optional per-page print pricing matrix." },
+        "quickReplies": { "type": "array", "description": "Optional reusable library quick replies." },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -85,6 +87,8 @@
         "printEnabled": { "type": "boolean" },
         "hasImage": { "type": "boolean" },
         "notes": { "type": "string", "maxLength": 400 },
+        "pricing": { "type": "object", "description": "Optional per-page print pricing matrix." },
+        "quickReplies": { "type": "array", "description": "Optional reusable library quick replies." },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -159,6 +163,7 @@
         "imageUrl": { "type": "string", "maxLength": 1000 },
         "hasImage": { "type": "boolean" },
         "isAvailable": { "type": "boolean" },
+        "stockStatus": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock"] },
         "orderIndex": { "type": "integer" },
         "libraryUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "libraryName": { "type": "string", "maxLength": 120 },
@@ -256,11 +261,13 @@
         "driveFileId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "drivePath": { "type": "string", "maxLength": 300 },
         "copies": { "type": "integer" },
+        "pagesCount": { "type": "integer" },
         "colorMode": { "type": "string", "enum": ["bw", "color"] },
         "sides": { "type": "string", "enum": ["single", "double"] },
         "paperSize": { "type": "string", "enum": ["A4", "A3", "A5"] },
         "pickupAtMs": { "type": "integer" },
         "pickupLabel": { "type": "string", "maxLength": 120 },
+        "pickupCode": { "type": "string", "maxLength": 20 },
         "notes": { "type": "string", "maxLength": 500 },
         "status": { "type": "string", "enum": ["pending", "received", "ready", "delivered", "cancelled"] },
         "estimatedPrice": { "type": "number" },
@@ -382,6 +389,9 @@
         "sourceFileUrl": { "type": "string", "maxLength": 1000 },
         "availableFromMs": { "type": "integer" },
         "availableUntilMs": { "type": "integer" },
+        "publishAtMs": { "type": "integer" },
+        "shuffleQuestions": { "type": "boolean" },
+        "shuffleOptions": { "type": "boolean" },
         "singleAttempt": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
         "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -391,6 +401,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "examType", "gradeId", "subject", "durationMinutes", "totalMarks", "questionsCount", "questions", "isPublished", "createdBy", "createdAt", "updatedAt"]
+    },
+    "QuestionBankItem": {
+      "title": "QuestionBankItem",
+      "description": "Reusable question stored in the central question bank for teachers and admins.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["true_false", "mcq", "order", "essay"] },
+        "gradeId": { "type": "integer" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "section": { "type": "string", "maxLength": 120 },
+        "prompt": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "options": { "type": "array" },
+        "correctAnswer": { "type": "string", "maxLength": 1000 },
+        "explanation": { "type": "string", "maxLength": 600 },
+        "marks": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "gradeId", "subject", "prompt", "options", "correctAnswer", "marks", "createdBy", "createdAt", "updatedAt"]
     },
     "ExamOpen": {
       "title": "ExamOpen",
@@ -598,6 +630,7 @@
         "showModelAnswers": { "type": "boolean" },
         "aiGradingEnabled": { "type": "boolean" },
         "aiDailyLimit": { "type": "integer" },
+        "aiPerStudentDailyLimit": { "type": "integer" },
         "pdfProtection": { "type": "boolean" },
         "activityRetentionDays": { "type": "integer" },
         "alertPendingThreshold": { "type": "integer" },
@@ -835,6 +868,10 @@
         "isLocked": { "type": "boolean" },
         "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "adminNote": { "type": "string", "maxLength": 300 },
+        "attachedResourceType": { "type": "string", "enum": ["library", "exam"] },
+        "attachedResourceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attachedResourceTitle": { "type": "string", "maxLength": 180 },
+        "attachedResourceUrl": { "type": "string", "maxLength": 1000 },
         "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -892,6 +929,19 @@
       },
       "required": ["uid", "studentName", "kickedBy", "createdAt"]
     },
+    "LiveRaisedHand": {
+      "title": "LiveRaisedHand",
+      "description": "Student hand-raise signal inside an active live classroom session.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "gradeId": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 160 },
+        "raisedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "studentName", "gradeId", "raisedAt"]
+    },
     "PwaDevice": {
       "title": "PwaDevice",
       "description": "Per-device PWA install, uninstall, and never-installed tracking record for admin analytics.",
@@ -941,6 +991,10 @@
     "/exams/{examId}": {
       "schema": { "$ref": "#/entities/Exam" },
       "description": "Electronic exams and questions."
+    },
+    "/questionBank/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionBankItem" },
+      "description": "Central reusable question bank for admins and teachers."
     },
     "/examOpens/{openId}": {
       "schema": { "$ref": "#/entities/ExamOpen" },
@@ -1069,6 +1123,10 @@
     "/liveSessions/{sessionId}/kicked/{uid}": {
       "schema": { "$ref": "#/entities/LiveKick" },
       "description": "Students removed from a live session by an admin or assigned host."
+    },
+    "/liveSessions/{sessionId}/raisedHands/{uid}": {
+      "schema": { "$ref": "#/entities/LiveRaisedHand" },
+      "description": "Live raised-hand queue for active classroom sessions."
     },
     "/publicStaff/{uid}": {
       "schema": { "$ref": "#/entities/PublicStaffMember" },

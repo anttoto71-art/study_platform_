@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {ArrowLeft, BookOpen, ClipboardCheck, RotateCcw, Video} from 'lucide-react';
+import {ArrowLeft, BookOpen, ClipboardCheck, Flame, RotateCcw, Video} from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -34,6 +34,7 @@ import {formatArabicDate} from '../utils/arabic';
 import {TeacherWorkspaceHome} from '../components/TeacherWorkspaceHome';
 import {HomeHeroBanner} from '../components/HomeHeroBanner';
 import {SuggestionsPanel, type SuggestionItem} from '../components/SuggestionsPanel';
+import {computeStudyStreak, tsToMs} from '../utils/insights';
 
 export const HomePage: React.FC = () => {
   const {
@@ -280,6 +281,11 @@ export const HomePage: React.FC = () => {
     return Math.round(attempts.reduce((s, a) => s + a.percentage, 0) / attempts.length);
   }, [attempts]);
 
+  const streak = useMemo(
+    () => computeStudyStreak(attempts.map((a) => tsToMs(a.submittedAt))),
+    [attempts],
+  );
+
   const weakestSubject = useMemo(() => {
     if (attempts.length === 0) return null;
     const bySub = new Map<string, {sum: number; count: number}>();
@@ -494,8 +500,8 @@ export const HomePage: React.FC = () => {
           secondaryAction={{label: 'تصفح المناهج والملازم', to: '/library'}}
         />
 
-        {/* 4-Column Flat KPI Strip */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
+        {/* 5-Column Flat KPI Strip */}
+        <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
           <div className="space-y-1">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">متوسط درجاتك</div>
             <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
@@ -545,6 +551,27 @@ export const HomePage: React.FC = () => {
               <Link to="/leaderboard" className="text-[#0B57D0] dark:text-blue-400 hover:underline font-medium">
                 لوحة الشرف
               </Link>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+              <Flame className={`w-3.5 h-3.5 ${streak.current > 0 ? 'text-orange-500' : 'text-slate-400'}`} />
+              سلسلة المذاكرة
+            </div>
+            <div
+              className={`text-3xl font-bold font-mono tabular-nums ${
+                streak.current > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              {streak.current}
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              {streak.activeToday
+                ? 'أحسنت! ذاكرت اليوم'
+                : streak.current > 0
+                  ? 'حل امتحانًا للحفاظ عليها'
+                  : 'ابدأ سلسلتك اليوم'}
             </div>
           </div>
         </section>

@@ -1,9 +1,28 @@
 import React, {useEffect, useState} from 'react';
-import {Bookmark, BookmarkCheck, Download, ExternalLink, FileText, Loader2, Lock, WifiOff, X} from 'lucide-react';
+import {useNavigate} from 'react-router-dom';
+import {
+  Bookmark,
+  BookmarkCheck,
+  Download,
+  ExternalLink,
+  FileText,
+  Loader2,
+  Lock,
+  NotebookPen,
+  Printer,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import {getCategoryLabel, getGradeName, type LibraryItem} from '../types';
 import {useApp} from '../contexts/AppContext';
 import {detectViewerType, getGoogleDriveEmbedUrl} from '../utils/fileStorage';
 import {getOfflineFileBlobUrl} from '../utils/offlineFiles';
+import {
+  getLibraryFileNote,
+  getLibraryLastPage,
+  setLibraryFileNote,
+  setLibraryLastPage,
+} from '../utils/storage';
 
 interface Props {
   item: LibraryItem;
@@ -13,9 +32,13 @@ interface Props {
 }
 
 export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggleBookmark, onClose}) => {
-  const {profile, user, isAdmin, settings} = useApp();
+  const {profile, user, isAdmin, settings, showToast} = useApp();
+  const navigate = useNavigate();
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [cachedBlobUrl, setCachedBlobUrl] = useState<string | null>(null);
+  const [showNotes, setShowNotes] = useState(false);
+  const [noteText, setNoteText] = useState(() => getLibraryFileNote(item.id));
+  const [lastPage, setLastPage] = useState(() => getLibraryLastPage(item.id));
   const viewerType = detectViewerType(item.fileUrl);
   const gdriveEmbedUrl = viewerType === 'gdrive' ? getGoogleDriveEmbedUrl(item.fileUrl) : null;
   const effectiveUrl = cachedBlobUrl || item.fileUrl;
@@ -59,11 +82,41 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
+            type="button"
+            onClick={() => setShowNotes((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+              showNotes || noteText.trim()
+                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                : 'border-slate-700 text-slate-200 hover:bg-slate-800'
+            }`}
+            title="ملاحظاتي الخاصة وآخر صفحة"
+          >
+            <NotebookPen className="w-4 h-4" />
+            <span className="hidden sm:inline">ملاحظاتي</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const params = new URLSearchParams({
+                fileUrl: item.fileUrl,
+                fileName: item.title,
+                ...(item.pagesCount > 0 ? {pages: String(item.pagesCount)} : {}),
+              });
+              onClose();
+              navigate(`/print?${params.toString()}`);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+            title="اطبع هذه الملزمة مباشرةً"
+          >
+            <Printer className="w-4 h-4" />
+            <span className="hidden md:inline">اطبعها</span>
+          </button>
+          <button
             onClick={onToggleBookmark}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
           >
             {isBookmarked ? <BookmarkCheck className="w-4 h-4 text-blue-400" /> : <Bookmark className="w-4 h-4" />}
-            {isBookmarked ? 'محفوظ' : 'حفظ'}
+            <span className="hidden sm:inline">{isBookmarked ? 'محفوظ' : 'حفظ'}</span>
           </button>
           {(!isProtected || viewerType === 'office') && (
             <a
@@ -73,7 +126,7 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0]"
             >
               {viewerType === 'office' ? <Download className="w-3.5 h-3.5" /> : <ExternalLink className="w-3.5 h-3.5" />}
-              {viewerType === 'office' ? 'فتح / تحميل' : 'فتح خارجي'}
+              <span className="hidden sm:inline">{viewerType === 'office' ? 'فتح / تحميل' : 'فتح خارجي'}</span>
             </a>
           )}
           <button
@@ -85,6 +138,49 @@ export const ProtectedPdfModal: React.FC<Props> = ({item, isBookmarked, onToggle
           </button>
         </div>
       </div>
+
+      {showNotes && (
+        <div className="bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-3 text-white">
+          <div className="mx-auto max-w-4xl flex flex-col sm:flex-row gap-3 items-start sm:items-end">
+            <div className="flex-1 w-full space-y-1">
+              <label className="text-[11px] font-semibold text-slate-300">
+                ملاحظاتك الخاصة على هذا الملف (تُحفظ محليًا على جهازك فقط)
+              </label>
+              <textarea
+                rows={2}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                placeholder="اكتب أهم القوانين أو الأسئلة التي تريد مراجعتها لاحقًا..."
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500"
+              />
+            </div>
+            <div className="flex items-end gap-2 shrink-0">
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-300">آخر صفحة</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={lastPage}
+                  onChange={(e) => setLastPage(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs font-mono text-white"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLibraryFileNote(item.id, noteText);
+                  setLibraryLastPage(item.id, lastPage);
+                  showToast('تم حفظ ملاحظتك وآخر صفحة محليًا', 'success');
+                }}
+                className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] cursor-pointer"
+              >
+                حفظ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Viewer Surface */}
       <div className="relative flex-1 overflow-auto flex items-center justify-center p-4 sm:p-8 select-none">

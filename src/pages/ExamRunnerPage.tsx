@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Link, useNavigate, useParams} from 'react-router-dom';
-import {ArrowDown, ArrowUp, CheckCircle2, Clock, Flag, Lock, Mic, MicOff, Save, Timer} from 'lucide-react';
+import {ArrowDown, ArrowUp, Bookmark, CheckCircle2, Clock, Flag, Lock, Mic, MicOff, Save, Timer} from 'lucide-react';
 import {
   collection,
   deleteDoc,
@@ -28,6 +28,7 @@ import {formatCountdown, normalizeArabicSearch} from '../utils/arabic';
 import {clearLocalDraft, getLocalDraft, setLocalDraft} from '../utils/storage';
 import {useSEO} from '../utils/seo';
 import {triggerPushToAdmin, triggerPushToSelf} from '../utils/browserNotifications';
+import {seededShuffle} from '../utils/insights';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -54,6 +55,8 @@ export const ExamRunnerPage: React.FC = () => {
   const [listeningQid, setListeningQid] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [showUnansweredOnly, setShowUnansweredOnly] = useState(false);
+  const [flaggedQids, setFlaggedQids] = useState<Set<string>>(new Set());
+  const [showFlaggedOnly, setShowFlaggedOnly] = useState(false);
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
   const [adminPreviewResult, setAdminPreviewResult] = useState<{
     objectiveScore: number;
@@ -149,17 +152,31 @@ export const ExamRunnerPage: React.FC = () => {
           return;
         }
         const raw = snap.data() as Omit<Exam, 'id'>;
-        const safeQuestions: ExamQuestion[] = Array.isArray(raw.questions)
-          ? raw.questions.map((q, idx) => ({
-              id: q?.id || `q_${idx + 1}`,
-              type: q?.type || 'essay',
-              prompt: String(q?.prompt || '').trim(),
-              options: Array.isArray(q?.options) ? q.options.map((o) => String(o ?? '')).filter(Boolean) : [],
-              correctAnswer: String(q?.correctAnswer ?? ''),
-              marks: Math.max(0.5, Number(q?.marks) || 1),
-              section: q?.section ? String(q.section) : '',
-            }))
+        const seedBase = `${user?.uid || 'guest'}_${snap.id}`;
+        let safeQuestions: ExamQuestion[] = Array.isArray(raw.questions)
+          ? raw.questions.map((q, idx) => {
+              const qid = q?.id || `q_${idx + 1}`;
+              const qtype = q?.type || 'essay';
+              const rawOptions = Array.isArray(q?.options) ? q.options.map((o) => String(o ?? '')).filter(Boolean) : [];
+              const options =
+                raw.shuffleOptions && qtype === 'mcq' && rawOptions.length > 1
+                  ? seededShuffle(rawOptions, `${seedBase}_opt_${qid}`)
+                  : rawOptions;
+              return {
+                id: qid,
+                type: qtype,
+                prompt: String(q?.prompt || '').trim(),
+                options,
+                correctAnswer: String(q?.correctAnswer ?? ''),
+                marks: Math.max(0.5, Number(q?.marks) || 1),
+                section: q?.section ? String(q.section) : '',
+                ...(q?.explanation ? {explanation: String(q.explanation)} : {}),
+              };
+            })
           : [];
+        if (raw.shuffleQuestions && safeQuestions.length > 1) {
+          safeQuestions = seededShuffle(safeQuestions, `${seedBase}_qs`);
+        }
         const ex: Exam = {id: snap.id, ...raw, questions: safeQuestions};
         if (!active) return;
         if (!isAdmin && ex.isPublished === false) {
@@ -1023,36 +1040,68 @@ export const ExamRunnerPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums">
               خريطة الأسئلة ({answeredCount}/{exam.questions.length})
+              {flaggedQids.size > 0 && (
+                <span className="mr-2 text-amber-700 dark:text-amber-400">
+                  · {flaggedQids.size} مُعلَّم للمراجعة
+                </span>
+              )}
             </span>
-            <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showUnansweredOnly}
-                onChange={(e) => setShowUnansweredOnly(e.target.checked)}
-                className="w-3.5 h-3.5 accent-[#0B57D0]"
-              />
-              عرض الأسئلة غير المحلولة فقط
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showUnansweredOnly}
+                  onChange={(e) => {
+                    setShowUnansweredOnly(e.target.checked);
+                    if (e.target.checked) setShowFlaggedOnly(false);
+                  }}
+                  className="w-3.5 h-3.5 accent-[#0B57D0]"
+                />
+                غير المحلولة فقط
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-amber-700 dark:text-amber-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showFlaggedOnly}
+                  onChange={(e) => {
+                    setShowFlaggedOnly(e.target.checked);
+                    if (e.target.checked) setShowUnansweredOnly(false);
+                  }}
+                  className="w-3.5 h-3.5 accent-amber-600"
+                />
+                المُعلَّمة فقط ({flaggedQids.size})
+              </label>
+            </div>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {exam.questions.map((q, idx) => {
               const isAnswered = (answers[q.id] || '').trim().length > 0;
+              const isFlagged = flaggedQids.has(q.id);
               return (
                 <button
                   key={`nav_${q.id}`}
                   type="button"
                   onClick={() => {
                     if (showUnansweredOnly && isAnswered) setShowUnansweredOnly(false);
+                    if (showFlaggedOnly && !isFlagged) setShowFlaggedOnly(false);
                     requestAnimationFrame(() => {
                       document.getElementById(`exam-q-${idx}`)?.scrollIntoView({behavior: 'smooth', block: 'center'});
                     });
                   }}
-                  className={`w-8 h-8 rounded-lg border text-xs font-mono font-bold tabular-nums cursor-pointer transition-colors ${
-                    isAnswered
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-[#0B57D0] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  className={`relative w-8 h-8 rounded-lg border text-xs font-mono font-bold tabular-nums cursor-pointer transition-colors ${
+                    isFlagged
+                      ? 'border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-600 dark:bg-amber-950/60 dark:text-amber-200'
+                      : isAnswered
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-[#0B57D0] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
                   }`}
-                  title={isAnswered ? `سؤال ${idx + 1} (تمت الإجابة)` : `سؤال ${idx + 1} (لم تُجب بعد)`}
+                  title={
+                    isFlagged
+                      ? `سؤال ${idx + 1} (مُعلَّم للمراجعة)`
+                      : isAnswered
+                        ? `سؤال ${idx + 1} (تمت الإجابة)`
+                        : `سؤال ${idx + 1} (لم تُجب بعد)`
+                  }
                 >
                   {idx + 1}
                 </button>
@@ -1067,7 +1116,9 @@ export const ExamRunnerPage: React.FC = () => {
         {exam.questions.map((q, idx) => {
           const val = answers[q.id] || '';
           const isAnswered = val.trim().length > 0;
+          const isFlagged = flaggedQids.has(q.id);
           if (showUnansweredOnly && isAnswered) return null;
+          if (showFlaggedOnly && !isFlagged) return null;
           const orderItems =
             q.type === 'order'
               ? (val || q.options.join(' | '))
@@ -1100,6 +1151,26 @@ export const ExamRunnerPage: React.FC = () => {
                   <span className="text-xs font-semibold font-mono tabular-nums text-slate-500">
                     {q.marks} درجة
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFlaggedQids((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(q.id)) next.delete(q.id);
+                        else next.add(q.id);
+                        return next;
+                      });
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      isFlagged
+                        ? 'border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-200'
+                        : 'border-slate-200 text-slate-500 hover:text-amber-700 hover:border-amber-300 dark:border-slate-700 dark:text-slate-400 dark:hover:text-amber-300'
+                    }`}
+                    title={isFlagged ? 'إزالة علامة المراجعة' : 'تحديد للمراجعة لاحقًا'}
+                  >
+                    <Bookmark className={`w-3 h-3 ${isFlagged ? 'fill-current' : ''}`} />
+                    <span className="hidden sm:inline">{isFlagged ? 'مُعلَّم' : 'مراجعة'}</span>
+                  </button>
                   {!isAdmin && user && (
                     <button
                       type="button"
@@ -1302,6 +1373,21 @@ export const ExamRunnerPage: React.FC = () => {
         </div>
       )}
 
+      {showFlaggedOnly && flaggedQids.size === 0 && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/50 p-6 text-center space-y-2">
+          <div className="text-sm font-bold text-slate-700 dark:text-slate-200">
+            لا توجد أسئلة مُعلَّمة للمراجعة حاليًا.
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowFlaggedOnly(false)}
+            className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline cursor-pointer"
+          >
+            عرض جميع الأسئلة
+          </button>
+        </div>
+      )}
+
       {/* Submit Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 dark:border-slate-800 pt-6">
         <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -1331,6 +1417,11 @@ export const ExamRunnerPage: React.FC = () => {
               ) : (
                 <span className="block mt-1 text-emerald-700 dark:text-emerald-400 font-semibold">
                   جميع الأسئلة مجاب عنها.
+                </span>
+              )}
+              {flaggedQids.size > 0 && (
+                <span className="block mt-1 text-amber-700 dark:text-amber-400 font-semibold">
+                  لديك {flaggedQids.size} سؤال مُعلَّم للمراجعة.
                 </span>
               )}
             </p>
