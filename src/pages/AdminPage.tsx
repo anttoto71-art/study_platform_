@@ -1689,7 +1689,17 @@ export const AdminPage: React.FC = () => {
     );
   }
 
-  const allNavItems: Array<{id: AdminTab; label: string; icon: React.ReactNode; badge?: number}> = [
+  const pendingEnrollmentsCount = teacherEnrollments.filter((e) => e.status === 'pending').length;
+  const supportBadgeCount = (isAdmin ? pendingSupport.length : 0) + openQuestionReports.length;
+  const hasPendingUploadsAdmin = isAdmin && pendingLibraryUploads.length > 0;
+
+  const allNavItems: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+    badgeUrgent?: boolean;
+  }> = [
     {id: 'overview', label: 'ملخص المنصة', icon: <LayoutDashboard className="w-4 h-4" />},
     {id: 'teacher_home', label: 'ملخصي', icon: <LayoutDashboard className="w-4 h-4" />},
     {id: 'students', label: 'الطلاب', icon: <Users className="w-4 h-4" />, badge: students.length},
@@ -1697,7 +1707,8 @@ export const AdminPage: React.FC = () => {
       id: 'my_students',
       label: isTeacher ? 'طلابي' : 'طلاب المعلمين',
       icon: <Users className="w-4 h-4" />,
-      badge: teacherEnrollments.filter((e) => e.status === 'pending').length || undefined,
+      badge: pendingEnrollmentsCount || undefined,
+      badgeUrgent: pendingEnrollmentsCount > 0,
     },
     {
       id: 'teachers_libraries',
@@ -1710,7 +1721,13 @@ export const AdminPage: React.FC = () => {
             ...libraryProfilesAdmin.map((lp) => lp.libraryUid),
           ]).size || undefined,
     },
-    {id: 'results', label: isTeacher ? 'نتائج طلابي' : 'النتائج والتصحيح', icon: <ClipboardList className="w-4 h-4" />, badge: pendingAttempts.length || undefined},
+    {
+      id: 'results',
+      label: isTeacher ? 'نتائج طلابي' : 'النتائج والتصحيح',
+      icon: <ClipboardList className="w-4 h-4" />,
+      badge: pendingAttempts.length || undefined,
+      badgeUrgent: pendingAttempts.length > 0,
+    },
     {id: 'exams', label: isTeacher ? 'امتحاناتي' : 'الامتحانات', icon: <FileBarChart className="w-4 h-4" />, badge: exams.length},
     {id: 'question_bank', label: 'بنك الأسئلة', icon: <Database className="w-4 h-4" />},
     {id: 'monitor', label: 'مراقبة المؤقت', icon: <Radio className="w-4 h-4" />, badge: exams.filter((e) => e.examType === 'timed').length || undefined},
@@ -1720,17 +1737,25 @@ export const AdminPage: React.FC = () => {
       id: 'content',
       label: isTeacher ? 'ملفاتي وملازمي' : 'المناهج والملازم',
       icon: <BookOpen className="w-4 h-4" />,
-      badge: (isAdmin && pendingLibraryUploads.length > 0 ? pendingLibraryUploads.length : libraryItems.length) || undefined,
+      badge: (hasPendingUploadsAdmin ? pendingLibraryUploads.length : libraryItems.length) || undefined,
+      badgeUrgent: hasPendingUploadsAdmin,
     },
     {id: 'subjects', label: 'المواد الدراسية', icon: <BookMarked className="w-4 h-4" />, badge: activeSubjectNames.length || undefined},
     {id: 'notifications', label: 'الإشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
     {id: 'ai', label: 'الذكاء الاصطناعي', icon: <Sparkles className="w-4 h-4" />},
-    {id: 'alerts', label: 'التنبيهات والتدقيق', icon: <AlertCircle className="w-4 h-4" />, badge: openAlerts.length || undefined},
+    {
+      id: 'alerts',
+      label: 'التنبيهات والتدقيق',
+      icon: <AlertCircle className="w-4 h-4" />,
+      badge: openAlerts.length || undefined,
+      badgeUrgent: openAlerts.length > 0,
+    },
     {
       id: 'support',
       label: isTeacher ? 'بلاغات الأسئلة' : 'طلبات الدعم والبلاغات',
       icon: <MessageSquare className="w-4 h-4" />,
-      badge: (isAdmin ? pendingSupport.length : 0) + openQuestionReports.length || undefined,
+      badge: supportBadgeCount || undefined,
+      badgeUrgent: supportBadgeCount > 0,
     },
     {id: 'settings', label: 'الإعدادات', icon: <Settings className="w-4 h-4" />},
     {
@@ -1738,6 +1763,7 @@ export const AdminPage: React.FC = () => {
       label: 'الفريق والصلاحيات',
       icon: <Shield className="w-4 h-4" />,
       badge: pendingStaffReqCount || undefined,
+      badgeUrgent: pendingStaffReqCount > 0,
     },
   ];
   const navItems = allNavItems.filter((item) => allowedTabIds.includes(item.id));
@@ -1745,14 +1771,22 @@ export const AdminPage: React.FC = () => {
 
   const panelTitle = isTeacher ? 'لوحة المعلم' : isLibrarian ? 'لوحة المطبعة والمنتجات' : 'لوحة الإدارة';
 
-  const renderNavButton = (item: {id: AdminTab; label: string; icon: React.ReactNode; badge?: number}) => (
+  const renderNavButton = (item: {
+    id: AdminTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+    badgeUrgent?: boolean;
+  }) => (
     <button
       key={item.id}
       onClick={() => setTab(item.id)}
       className={`flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
         tab === item.id
           ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-400 font-bold'
-          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          : item.badgeUrgent
+            ? 'bg-amber-50/80 text-amber-900 dark:bg-amber-950/25 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-950/40 ring-1 ring-amber-200/80 dark:ring-amber-900/60'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
       }`}
     >
       <span className="flex items-center gap-2">
@@ -1760,7 +1794,17 @@ export const AdminPage: React.FC = () => {
         {item.label}
       </span>
       {item.badge !== undefined && item.badge > 0 && (
-        <span className="font-mono tabular-nums text-[11px] opacity-80">{item.badge}</span>
+        item.badgeUrgent ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold font-mono tabular-nums text-white shadow-xs">
+            <span className="relative flex h-1.5 w-1.5">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-80" />
+              <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-white" />
+            </span>
+            {item.badge}
+          </span>
+        ) : (
+          <span className="font-mono tabular-nums text-[11px] opacity-80">{item.badge}</span>
+        )
       )}
     </button>
   );
@@ -1858,6 +1902,54 @@ export const AdminPage: React.FC = () => {
             </Link>
           </div>
         )}
+        {/* Global Attention Banner for Pending Requests (Teachers & Admins) */}
+        {(isTeacher || isAdmin) &&
+          ((pendingEnrollmentsCount > 0 && tab !== 'my_students' && tab !== 'teacher_home') ||
+            (isAdmin && pendingStaffReqCount > 0 && tab !== 'admins') ||
+            (isAdmin && pendingLibraryUploads.length > 0 && tab !== 'content')) && (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs font-bold text-amber-950 dark:text-amber-100">
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-85" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-600" />
+                </span>
+                <span>توجد طلبات جديدة بانتظار المراجعة والاعتماد:</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {pendingEnrollmentsCount > 0 && tab !== 'my_students' && tab !== 'teacher_home' && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('my_students')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    طلبات انضمام طلاب ({pendingEnrollmentsCount})
+                  </button>
+                )}
+                {isAdmin && pendingStaffReqCount > 0 && tab !== 'admins' && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('admins')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    طلبات انضمام فريق ({pendingStaffReqCount})
+                  </button>
+                )}
+                {isAdmin && pendingLibraryUploads.length > 0 && tab !== 'content' && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('content')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    ملفات بانتظار الموافقة ({pendingLibraryUploads.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
         {tab === 'teacher_home' && isTeacher && (
           <TeacherWorkspaceHome
             displayName={adminDisplayName || adminMember?.displayName || 'المعلم'}
@@ -1866,6 +1958,7 @@ export const AdminPage: React.FC = () => {
             libraryItems={libraryItems}
             pendingAttempts={pendingAttempts}
             openQuestionReports={openQuestionReports}
+            pendingEnrollmentsCount={pendingEnrollmentsCount}
             onNavigateTab={setTab}
             loading={loading}
           />

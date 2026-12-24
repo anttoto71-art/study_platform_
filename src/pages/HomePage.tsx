@@ -66,6 +66,7 @@ export const HomePage: React.FC = () => {
   const [teacherFiles, setTeacherFiles] = useState<LibraryItem[]>([]);
   const [teacherPendingAttempts, setTeacherPendingAttempts] = useState<ExamAttempt[]>([]);
   const [teacherReports, setTeacherReports] = useState<QuestionReport[]>([]);
+  const [teacherPendingEnrollments, setTeacherPendingEnrollments] = useState(0);
   const [teacherLive, setTeacherLive] = useState<LiveSession[]>([]);
   const [teacherLoading, setTeacherLoading] = useState(true);
 
@@ -306,12 +307,22 @@ export const HomePage: React.FC = () => {
       () => {},
     );
 
+    const unsubEnrollments = onSnapshot(
+      query(collection(db, 'teacherEnrollments'), where('teacherUid', '==', userUid), limit(200)),
+      (snap) => {
+        const count = snap.docs.filter((d) => d.data().status === 'pending').length;
+        setTeacherPendingEnrollments(count);
+      },
+      () => {},
+    );
+
     return () => {
       unsubExams();
       unsubFiles();
       unsubAttempts();
       unsubReports();
       unsubLive();
+      unsubEnrollments();
     };
   }, [authReady, userUid, isTeacher]);
 
@@ -514,6 +525,7 @@ export const HomePage: React.FC = () => {
           libraryItems={teacherFiles}
           pendingAttempts={teacherPendingAttempts}
           openQuestionReports={teacherReports}
+          pendingEnrollmentsCount={teacherPendingEnrollments}
           liveSessions={teacherLive}
           hideHeader
           loading={teacherLoading}

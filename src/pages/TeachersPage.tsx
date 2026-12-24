@@ -1,6 +1,7 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useParams} from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Calendar,
@@ -15,6 +16,7 @@ import {
   UserMinus,
   UserPlus,
   Video,
+  X,
 } from 'lucide-react';
 import {
   collection,
@@ -161,6 +163,7 @@ export const TeachersPage: React.FC = () => {
   const [sessions, setSessions] = useState<LiveSession[]>([]);
   const [loadingContent, setLoadingContent] = useState(true);
   const [enrollmentBusyUid, setEnrollmentBusyUid] = useState<string | null>(null);
+  const [confirmLeaveTeacher, setConfirmLeaveTeacher] = useState<PublicStaffMember | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSubject, setSelectedSubject] = useState('all');
@@ -477,7 +480,7 @@ export const TeachersPage: React.FC = () => {
           <button
             type="button"
             disabled={busy}
-            onClick={() => void handleCancelOrLeave(teacher, `تمت المغادرة من قائمة طلاب ${teacher.displayName}.`)}
+            onClick={() => setConfirmLeaveTeacher(teacher)}
             className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 px-1.5 py-1 cursor-pointer disabled:opacity-50"
           >
             <UserMinus className="w-3 h-3" />
@@ -502,6 +505,87 @@ export const TeachersPage: React.FC = () => {
         >
           إعادة الطلب
         </button>
+      </div>
+    );
+  };
+
+  const renderLeaveConfirmModal = () => {
+    if (!confirmLeaveTeacher) return null;
+    const isBusy = enrollmentBusyUid === confirmLeaveTeacher.uid;
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="leave-teacher-modal-title"
+        onClick={() => {
+          if (!isBusy) setConfirmLeaveTeacher(null);
+        }}
+      >
+        <div
+          className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-xl space-y-5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900">
+                <AlertTriangle className="w-5 h-5" />
+              </span>
+              <div className="space-y-1">
+                <h2
+                  id="leave-teacher-modal-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-white"
+                >
+                  تأكيد المغادرة من قائمة طلاب المعلم
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  هل أنت متأكد من أنك تريد الخروج من قائمة طلاب{' '}
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {confirmLeaveTeacher.displayName}
+                  </span>
+                  ؟
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setConfirmLeaveTeacher(null)}
+              className="rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              aria-label="إغلاق"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+            عند المغادرة سيتم إخفاء الملازم والامتحانات والحصص المخصصة لطلاب هذا المعلم وإيقاف إشعاراته الخاصة بك، وستحتاج لإرسال طلب انضمام جديد وموافقة المعلم للعودة.
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setConfirmLeaveTeacher(null)}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+            >
+              إلغاء، أريد البقاء
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={async () => {
+                const target = confirmLeaveTeacher;
+                await handleCancelOrLeave(target, `تمت المغادرة من قائمة طلاب ${target.displayName}.`);
+                setConfirmLeaveTeacher(null);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 hover:bg-red-700 px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+            >
+              <UserMinus className="w-3.5 h-3.5" />
+              {isBusy ? 'جارٍ المغادرة...' : 'نعم، تأكيد المغادرة'}
+            </button>
+          </div>
+        </div>
       </div>
     );
   };
@@ -900,6 +984,7 @@ export const TeachersPage: React.FC = () => {
             onClose={() => setActivePdfItem(null)}
           />
         )}
+        {renderLeaveConfirmModal()}
       </main>
     );
   }
@@ -1127,6 +1212,7 @@ export const TeachersPage: React.FC = () => {
           onClose={() => setActivePdfItem(null)}
         />
       )}
+      {renderLeaveConfirmModal()}
     </main>
   );
 };

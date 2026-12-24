@@ -2,11 +2,13 @@ import React, {useMemo} from 'react';
 import {Link} from 'react-router-dom';
 import {
   ArrowLeft,
+  BellRing,
   BookOpen,
   ClipboardList,
   FileBarChart,
   Flag,
   Printer,
+  Users,
   Video,
 } from 'lucide-react';
 import {
@@ -22,7 +24,7 @@ import {
 import {formatArabicDate} from '../utils/arabic';
 import {SuggestionsPanel, type SuggestionItem} from './SuggestionsPanel';
 
-export type TeacherTabTarget = 'exams' | 'content' | 'results' | 'live' | 'support';
+export type TeacherTabTarget = 'my_students' | 'exams' | 'content' | 'results' | 'live' | 'support';
 
 interface TeacherWorkspaceHomeProps {
   displayName: string;
@@ -31,6 +33,7 @@ interface TeacherWorkspaceHomeProps {
   libraryItems: LibraryItem[];
   pendingAttempts: ExamAttempt[];
   openQuestionReports: QuestionReport[];
+  pendingEnrollmentsCount?: number;
   liveSessions?: LiveSession[];
   onNavigateTab?: (tab: TeacherTabTarget) => void;
   showPanelShortcut?: boolean;
@@ -45,6 +48,7 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
   libraryItems,
   pendingAttempts,
   openQuestionReports,
+  pendingEnrollmentsCount = 0,
   liveSessions = [],
   onNavigateTab,
   showPanelShortcut = false,
@@ -86,13 +90,23 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
 
   const recentExams = useMemo(() => exams.slice(0, 5), [exams]);
   const recentFiles = useMemo(() => libraryItems.slice(0, 5), [libraryItems]);
-  const totalTasks = pendingAttempts.length + openQuestionReports.length;
+  const totalTasks = pendingAttempts.length + openQuestionReports.length + pendingEnrollmentsCount;
 
   const teacherSuggestions = useMemo<SuggestionItem[]>(() => {
     const items: SuggestionItem[] = [];
     const navOrLink = (tab: TeacherTabTarget) =>
       onNavigateTab ? {onClick: () => onNavigateTab(tab)} : {to: `/admin?tab=${tab}`};
 
+    if (pendingEnrollmentsCount > 0) {
+      items.push({
+        id: 'pending-enrollments',
+        title: `لديك ${pendingEnrollmentsCount} طلب انضمام جديد`,
+        description: 'طلاب بانتظار موافقتك للوصول إلى ملازمك وامتحاناتك الخاصة.',
+        ctaLabel: 'مراجعة الطلبات',
+        tone: 'amber',
+        ...navOrLink('my_students'),
+      });
+    }
     if (pendingAttempts.length > 0) {
       items.push({
         id: 'grade-attempts',
@@ -169,6 +183,7 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
     }
     return items.slice(0, 3);
   }, [
+    pendingEnrollmentsCount,
     pendingAttempts.length,
     openQuestionReports.length,
     exams,
@@ -198,7 +213,10 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {count !== undefined && count > 0 && (
-            <span className="text-xs font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 px-2 py-0.5 text-[11px] font-extrabold font-mono tabular-nums text-amber-800 dark:text-amber-300">
+              {tab === 'my_students' && (
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+              )}
               {count}
             </span>
           )}
@@ -267,6 +285,45 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
               </Link>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Urgent Pending Join Requests Banner */}
+      {!loading && pendingEnrollmentsCount > 0 && (
+        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/35 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white">
+              <BellRing className="w-4 h-4" />
+              <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-80" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500" />
+              </span>
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold text-amber-950 dark:text-amber-100">
+                لديك {pendingEnrollmentsCount} طلب انضمام معلّق من الطلاب
+              </div>
+              <div className="text-xs text-amber-800 dark:text-amber-300">
+                يرجى مراجعة الطلبات والموافقة أو الرفض ليتمكن الطلاب المقبولون من رؤية محتواك الخاص.
+              </div>
+            </div>
+          </div>
+          {onNavigateTab ? (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('my_students')}
+              className="rounded-lg bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white cursor-pointer shrink-0"
+            >
+              مراجعة الطلبات الآن
+            </button>
+          ) : (
+            <Link
+              to="/admin?tab=my_students"
+              className="rounded-lg bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white shrink-0"
+            >
+              مراجعة الطلبات الآن
+            </Link>
+          )}
         </div>
       )}
 
@@ -343,7 +400,13 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">مهام تحتاج متابعة</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                 {totalTasks > 0
-                  ? `${pendingAttempts.length} تصحيح · ${openQuestionReports.length} بلاغ سؤال`
+                  ? [
+                      pendingEnrollmentsCount > 0 ? `${pendingEnrollmentsCount} طلب انضمام` : '',
+                      `${pendingAttempts.length} تصحيح`,
+                      `${openQuestionReports.length} بلاغ سؤال`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                   : 'كل مهامك الحالية مكتملة'}
               </p>
             </div>
@@ -465,6 +528,7 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
               أدوات المعلم
             </h2>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {renderTabAction('my_students', 'طلابي وطلبات الانضمام', 'قبول أو رفض طلبات انضمام الطلاب', <Users className="w-4 h-4" />, pendingEnrollmentsCount)}
               {renderTabAction('content', 'رفع ملف أو ملزمة', 'إضافة مذكرات وملخصات لطلابك', <BookOpen className="w-4 h-4" />)}
               {renderTabAction('results', 'نتائج طلابي', 'متابعة الدرجات ومراجعة المقالي', <ClipboardList className="w-4 h-4" />, pendingAttempts.length)}
               {canLive && renderTabAction('live', 'حصصي المباشرة', 'جدولة وبدء البث المباشر', <Video className="w-4 h-4" />, upcomingSessions.length)}
