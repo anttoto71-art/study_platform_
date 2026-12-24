@@ -1024,68 +1024,114 @@ export const PrintCenterPage: React.FC = () => {
               const phone = lib.phone.trim();
               const telUrl = formatTelUrl(phone);
               const unread = unreadByLibrary.get(lib.uid) || 0;
+              const hasTel = Boolean(telUrl);
+              const hasChat = !isLibrarian;
+              const secondaryColsClass = hasTel && hasChat ? 'grid-cols-2' : 'grid-cols-1';
 
               return (
                 <article
                   key={lib.uid}
-                  className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-[#0B57D0]/60 transition-colors p-5 sm:p-6 shadow-xs"
+                  className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-[#0B57D0]/50 hover:shadow-sm transition-all p-4 sm:p-5 md:p-6 shadow-xs"
                 >
-                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3.5 md:gap-6">
                     {/* Clickable Main Info Block */}
                     <Link
                       to={`/print/${encodeURIComponent(lib.uid)}${safePrefillQueryString}`}
-                      className="flex items-start gap-4 min-w-0 flex-1"
+                      className="flex flex-col md:flex-row md:items-start gap-3 md:gap-4 min-w-0 flex-1"
                     >
-                      {lib.photoURL ? (
-                        <img
-                          src={lib.photoURL}
-                          alt={lib.name}
-                          className="h-20 w-20 sm:h-24 sm:w-24 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 bg-slate-50 shrink-0"
-                        />
-                      ) : (
-                        <div className="h-20 w-20 sm:h-24 sm:w-24 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200/70 dark:border-blue-900/60 flex items-center justify-center text-[#0B57D0] dark:text-blue-400 shrink-0">
-                          <Printer className="h-8 w-8" />
-                        </div>
-                      )}
+                      {/* Top Header Row: Avatar + Name + Status (compact on mobile, side-by-side on desktop) */}
+                      <div className="flex items-center gap-3.5 md:contents">
+                        {lib.photoURL ? (
+                          <img
+                            src={lib.photoURL}
+                            alt={lib.name}
+                            className="h-16 w-16 sm:h-20 sm:w-20 md:h-24 md:w-24 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 shrink-0"
+                          />
+                        ) : (
+                          <div className="h-16 w-16 sm:h-20 sm:w-20 md:h-24 md:w-24 rounded-2xl bg-[#0B57D0]/[0.08] dark:bg-blue-500/15 border border-[#0B57D0]/15 dark:border-blue-500/25 flex items-center justify-center text-[#0B57D0] dark:text-blue-400 shrink-0">
+                            <Printer className="h-7 w-7 md:h-8 md:w-8" />
+                          </div>
+                        )}
 
-                      <div className="min-w-0 flex-1 space-y-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 transition-colors">
+                        <div className="min-w-0 flex-1 space-y-1.5 md:hidden">
+                          <h2 className="text-[17px] leading-snug font-extrabold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 transition-colors line-clamp-2">
+                            {lib.name}
+                          </h2>
+                          <div
+                            className={`inline-flex items-center gap-1.5 text-[11px] font-bold ${
+                              lib.printEnabled
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full shrink-0 ${
+                                lib.printEnabled ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                            />
+                            <span>{lib.printEnabled ? 'متاح للطباعة' : 'متوقف مؤقتًا'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Desktop Title + Full-Width Metadata Block */}
+                      <div className="min-w-0 flex-1 md:space-y-2.5">
+                        <div className="hidden md:flex flex-wrap items-center gap-2.5">
+                          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 transition-colors">
                             {lib.name}
                           </h2>
                           <span
-                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                            className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
                               lib.printEnabled
                                 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
                                 : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
                             }`}
                           >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                lib.printEnabled ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                            />
                             {lib.printEnabled ? 'متاح للطباعة' : 'متوقف مؤقتًا'}
                           </span>
                         </div>
 
-                        <div className="space-y-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                          <div className="flex items-center gap-2">
-                            <Phone className="h-4 w-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                        <div className="rounded-xl bg-slate-50/90 dark:bg-slate-800/45 border border-slate-100 dark:border-slate-800 px-3 py-2.5 space-y-2 md:rounded-none md:bg-transparent md:dark:bg-transparent md:border-0 md:p-0 md:space-y-1.5 text-[13px] sm:text-sm text-slate-600 dark:text-slate-300">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="inline-flex h-6 w-6 md:h-auto md:w-auto items-center justify-center rounded-lg bg-[#0B57D0]/10 md:bg-transparent text-[#0B57D0] dark:text-blue-400 shrink-0">
+                              <Phone className="h-3.5 w-3.5 md:h-4 md:w-4" />
+                            </span>
                             {phone ? (
-                              <span dir="ltr" className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                              <span dir="ltr" className="font-mono font-bold text-slate-900 dark:text-slate-100 truncate">
                                 {phone}
                               </span>
                             ) : (
-                              <span className="text-slate-400">رقم الهاتف غير مضاف بعد</span>
+                              <span className="text-slate-400 text-xs sm:text-sm">رقم الهاتف غير مضاف بعد</span>
                             )}
                           </div>
 
-                          <div className="flex items-center gap-2">
-                            <MapPin className="h-4 w-4 text-slate-400 shrink-0" />
-                            <span className={lib.address ? '' : 'text-slate-400'}>
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <span className="inline-flex h-6 w-6 md:h-auto md:w-auto items-center justify-center rounded-lg bg-slate-200/70 dark:bg-slate-700/60 md:bg-transparent md:dark:bg-transparent text-slate-500 dark:text-slate-400 shrink-0 mt-0.5 md:mt-0">
+                              <MapPin className="h-3.5 w-3.5 md:h-4 md:w-4" />
+                            </span>
+                            <span
+                              className={`leading-relaxed break-words min-w-0 ${
+                                lib.address ? 'text-slate-700 dark:text-slate-200' : 'text-slate-400 text-xs sm:text-sm'
+                              }`}
+                            >
                               {lib.address || 'العنوان غير مضاف بعد'}
                             </span>
                           </div>
 
-                          <div className="flex items-center gap-2">
-                            <Clock className="h-4 w-4 text-slate-400 shrink-0" />
-                            <span className={lib.workingHours ? '' : 'text-slate-400'}>
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <span className="inline-flex h-6 w-6 md:h-auto md:w-auto items-center justify-center rounded-lg bg-slate-200/70 dark:bg-slate-700/60 md:bg-transparent md:dark:bg-transparent text-slate-500 dark:text-slate-400 shrink-0 mt-0.5 md:mt-0">
+                              <Clock className="h-3.5 w-3.5 md:h-4 md:w-4" />
+                            </span>
+                            <span
+                              className={`leading-relaxed break-words min-w-0 ${
+                                lib.workingHours ? 'text-slate-700 dark:text-slate-200' : 'text-slate-400 text-xs sm:text-sm'
+                              }`}
+                            >
                               {lib.workingHours || 'مواعيد العمل غير محددة'}
                             </span>
                           </div>
@@ -1093,42 +1139,44 @@ export const PrintCenterPage: React.FC = () => {
                       </div>
                     </Link>
 
-                    {/* Contact Methods & Open Page Button */}
-                    <div className="flex flex-wrap md:flex-col items-stretch gap-2 shrink-0 md:min-w-[190px] pt-3 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800">
+                    {/* Actions: Full-width primary + symmetric 2-col secondary on mobile, vertical stack on desktop */}
+                    <div className="flex flex-col gap-2 shrink-0 md:w-[196px]">
                       <Link
                         to={`/print/${encodeURIComponent(lib.uid)}${safePrefillQueryString}`}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0B57D0] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#0842A0] transition-colors"
+                        className="inline-flex items-center justify-center gap-1.5 h-11 md:h-10 rounded-xl bg-[#0B57D0] px-4 text-sm font-bold text-white hover:bg-[#0842A0] active:scale-[0.99] transition-all"
                       >
-                        فتح صفحة المكتبة
-                        <ChevronLeft className="h-4 w-4" />
+                        <span>فتح صفحة المكتبة</span>
+                        <ChevronLeft className="h-4 w-4 shrink-0" />
                       </Link>
 
-                      <div className="flex flex-col gap-2">
-                        {telUrl && (
-                          <a
-                            href={telUrl}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
-                          >
-                            <Phone className="h-3.5 w-3.5 text-[#0B57D0] dark:text-blue-400" />
-                            اتصال
-                          </a>
-                        )}
-                        {!isLibrarian && (
-                          <button
-                            type="button"
-                            onClick={() => openChatWithLibrary(lib)}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-2 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/50 cursor-pointer"
-                          >
-                            <MessageCircle className="h-3.5 w-3.5" />
-                            محادثة مباشرة
-                            {unread > 0 && (
-                              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono text-white">
-                                {unread}
-                              </span>
-                            )}
-                          </button>
-                        )}
-                      </div>
+                      {(hasTel || hasChat) && (
+                        <div className={`grid ${secondaryColsClass} md:grid-cols-1 gap-2`}>
+                          {hasTel && (
+                            <a
+                              href={telUrl!}
+                              className="inline-flex items-center justify-center gap-1.5 h-10 md:h-9 rounded-xl md:rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs sm:text-[13px] font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                            >
+                              <Phone className="h-3.5 w-3.5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                              <span>اتصال</span>
+                            </a>
+                          )}
+                          {hasChat && (
+                            <button
+                              type="button"
+                              onClick={() => openChatWithLibrary(lib)}
+                              className="relative inline-flex items-center justify-center gap-1.5 h-10 md:h-9 rounded-xl md:rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/75 dark:bg-blue-950/35 px-3 text-xs sm:text-[13px] font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100/75 dark:hover:bg-blue-950/55 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                              <span>محادثة مباشرة</span>
+                              {unread > 0 && (
+                                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono text-white">
+                                  {unread}
+                                </span>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </article>
@@ -1201,45 +1249,76 @@ export const PrintCenterPage: React.FC = () => {
       </div>
 
       {/* Full Library Details & Contact Card */}
-      <section className="rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-gradient-to-l from-blue-50/90 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 p-5 sm:p-6 shadow-xs space-y-5">
-        <div className="flex flex-col md:flex-row md:items-start justify-between gap-5">
-          <div className="flex items-start gap-4 min-w-0">
-            {selectedLibrary.photoURL ? (
-              <img
-                src={selectedLibrary.photoURL}
-                alt={selectedLibrary.name}
-                className="h-24 w-24 sm:h-28 sm:w-28 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
-              />
-            ) : (
-              <div className="h-24 w-24 sm:h-28 sm:w-28 rounded-2xl bg-[#0B57D0]/10 text-[#0B57D0] dark:bg-blue-500/15 dark:text-blue-400 flex items-center justify-center shrink-0">
-                <Printer className="h-10 w-10" />
-              </div>
-            )}
+      <section className="rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-gradient-to-l from-blue-50/90 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 p-4 sm:p-6 shadow-xs">
+        <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 md:gap-6">
+          <div className="flex flex-col md:flex-row md:items-start gap-3.5 md:gap-4 min-w-0 flex-1">
+            <div className="flex items-center gap-3.5 md:contents">
+              {selectedLibrary.photoURL ? (
+                <img
+                  src={selectedLibrary.photoURL}
+                  alt={selectedLibrary.name}
+                  className="h-16 w-16 sm:h-20 sm:w-20 md:h-28 md:w-28 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                />
+              ) : (
+                <div className="h-16 w-16 sm:h-20 sm:w-20 md:h-28 md:w-28 rounded-2xl bg-[#0B57D0]/10 text-[#0B57D0] dark:bg-blue-500/15 dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Printer className="h-8 w-8 md:h-10 md:w-10" />
+                </div>
+              )}
 
-            <div className="min-w-0 space-y-2.5">
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="min-w-0 flex-1 space-y-1.5 md:hidden">
+                <h1 className="text-xl leading-snug font-extrabold text-slate-900 dark:text-white">
+                  {selectedLibrary.name}
+                </h1>
+                <div
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                    selectedLibrary.printEnabled
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      selectedLibrary.printEnabled ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  <span>
+                    {selectedLibrary.printEnabled
+                      ? 'متاح لاستقبال طلبات الطباعة'
+                      : 'استقبال الطلبات متوقف مؤقتًا'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="min-w-0 flex-1 space-y-3">
+              <div className="hidden md:flex flex-wrap items-center gap-2.5">
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
                   {selectedLibrary.name}
                 </h1>
                 <span
-                  className={`text-xs font-bold px-2.5 py-1 rounded-md ${
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-md ${
                     selectedLibrary.printEnabled
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                       : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                   }`}
                 >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      selectedLibrary.printEnabled ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
                   {selectedLibrary.printEnabled
                     ? 'متاح لاستقبال طلبات الطباعة'
                     : 'استقبال الطلبات متوقف مؤقتًا'}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-200">
-                <div className="flex items-center gap-2">
+              <div className="rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 px-3.5 py-3 md:rounded-none md:bg-transparent md:dark:bg-transparent md:border-0 md:p-0 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 text-[13px] sm:text-sm text-slate-700 dark:text-slate-200">
+                <div className="flex items-center gap-2 min-w-0">
                   <Phone className="h-4 w-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
-                  <span className="text-slate-500 dark:text-slate-400">الهاتف:</span>
+                  <span className="text-slate-500 dark:text-slate-400 shrink-0">الهاتف:</span>
                   {libPhone ? (
-                    <span dir="ltr" className="font-mono font-bold">
+                    <span dir="ltr" className="font-mono font-bold truncate">
                       {libPhone}
                     </span>
                   ) : (
@@ -1247,21 +1326,21 @@ export const PrintCenterPage: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <Clock className="h-4 w-4 text-slate-400 shrink-0" />
-                  <span className="text-slate-500 dark:text-slate-400">المواعيد:</span>
-                  <span>{selectedLibrary.workingHours || 'غير محددة'}</span>
+                <div className="flex items-start gap-2 min-w-0">
+                  <Clock className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
+                  <span className="text-slate-500 dark:text-slate-400 shrink-0">المواعيد:</span>
+                  <span className="break-words">{selectedLibrary.workingHours || 'غير محددة'}</span>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <MapPin className="h-4 w-4 text-slate-400 shrink-0" />
-                  <span className="text-slate-500 dark:text-slate-400">العنوان:</span>
-                  <span>{selectedLibrary.address || 'غير مضاف'}</span>
+                <div className="flex items-start gap-2 min-w-0 sm:col-span-2">
+                  <MapPin className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
+                  <span className="text-slate-500 dark:text-slate-400 shrink-0">العنوان:</span>
+                  <span className="break-words">{selectedLibrary.address || 'غير مضاف'}</span>
                 </div>
               </div>
 
               {selectedLibrary.notes && (
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 bg-white/70 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 rounded-xl px-3.5 py-2.5 max-w-2xl leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 bg-white/75 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 rounded-xl px-3.5 py-2.5 max-w-2xl leading-relaxed">
                   {selectedLibrary.notes}
                 </p>
               )}
@@ -1269,32 +1348,38 @@ export const PrintCenterPage: React.FC = () => {
           </div>
 
           {/* All Contact Buttons */}
-          <div className="flex flex-wrap md:flex-col gap-2 shrink-0 md:min-w-[180px]">
-            {telUrl && (
-              <a
-                href={telUrl}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                <Phone className="h-4 w-4 text-[#0B57D0] dark:text-blue-400" />
-                اتصال مباشر
-              </a>
-            )}
-            {!isLibrarian && (
-              <button
-                type="button"
-                onClick={() => openChatWithLibrary(selectedLibrary)}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B57D0] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#0842A0] cursor-pointer"
-              >
-                <MessageCircle className="h-4 w-4" />
-                محادثة مباشرة
-                {unreadForThisLib > 0 && (
-                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
-                    {unreadForThisLib}
-                  </span>
-                )}
-              </button>
-            )}
-          </div>
+          {(telUrl || !isLibrarian) && (
+            <div
+              className={`grid ${
+                telUrl && !isLibrarian ? 'grid-cols-2' : 'grid-cols-1'
+              } md:grid-cols-1 gap-2 shrink-0 md:w-[190px]`}
+            >
+              {telUrl && (
+                <a
+                  href={telUrl}
+                  className="inline-flex items-center justify-center gap-2 h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 sm:px-4 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                >
+                  <Phone className="h-4 w-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                  <span>اتصال مباشر</span>
+                </a>
+              )}
+              {!isLibrarian && (
+                <button
+                  type="button"
+                  onClick={() => openChatWithLibrary(selectedLibrary)}
+                  className="inline-flex items-center justify-center gap-2 h-11 rounded-xl bg-[#0B57D0] px-3 sm:px-4 text-xs sm:text-sm font-bold text-white hover:bg-[#0842A0] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <MessageCircle className="h-4 w-4 shrink-0" />
+                  <span>محادثة مباشرة</span>
+                  {unreadForThisLib > 0 && (
+                    <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
+                      {unreadForThisLib}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </section>
 

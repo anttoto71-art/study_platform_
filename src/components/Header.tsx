@@ -1,53 +1,55 @@
-import React, {useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {Link, useLocation} from 'react-router-dom';
 import {Bell, ChevronDown, LogOut, Moon, ShieldCheck, Sun, User} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
 import {ADMIN_ROLE_LABELS} from '../types';
 import {UserAvatar} from './UserAvatar';
+import {NavIcon, NavIconKey} from './NavIcons';
 
 interface NavLinkItem {
   to: string;
   label: string;
-  emoji: string;
+  iconKey: NavIconKey;
   match?: (pathname: string, search: string) => boolean;
 }
 
 const STUDENT_NAV_LINKS: NavLinkItem[] = [
-  {to: '/', label: 'الرئيسية', emoji: '🏠'},
-  {to: '/library', label: 'المناهج والملازم', emoji: '📚'},
-  {to: '/teachers', label: 'المعلمون', emoji: '👨‍🏫'},
-  {to: '/print', label: 'المكتبات', emoji: '🏪'},
-  {to: '/exams', label: 'الامتحانات', emoji: '📝'},
-  {to: '/live', label: 'الحصص', emoji: '🎥'},
-  {to: '/results', label: 'نتائجي', emoji: '🏆'},
-  {to: '/services', label: 'خدماتنا', emoji: '✨'},
+  {to: '/', label: 'الرئيسية', iconKey: 'home'},
+  {to: '/library', label: 'المناهج والملازم', iconKey: 'library'},
+  {to: '/teachers', label: 'المعلمون', iconKey: 'teachers'},
+  {to: '/print', label: 'المكتبات', iconKey: 'print'},
+  {to: '/exams', label: 'الامتحانات', iconKey: 'exams'},
+  {to: '/live', label: 'الحصص', iconKey: 'live'},
+  {to: '/results', label: 'نتائجي', iconKey: 'results'},
+  {to: '/services', label: 'خدماتنا', iconKey: 'services'},
 ];
 
 const TEACHER_NAV_LINKS: NavLinkItem[] = [
-  {to: '/', label: 'الرئيسية', emoji: '🏠'},
-  {to: '/library', label: 'المناهج والملازم', emoji: '📚'},
-  {to: '/teachers', label: 'المعلمون', emoji: '👨‍🏫'},
-  {to: '/print', label: 'المكتبات', emoji: '🏪'},
-  {to: '/exams', label: 'الامتحانات', emoji: '📝'},
-  {to: '/live', label: 'الحصص', emoji: '🎥'},
-  {to: '/services', label: 'خدماتنا', emoji: '✨'},
+  {to: '/', label: 'الرئيسية', iconKey: 'home'},
+  {to: '/library', label: 'المناهج والملازم', iconKey: 'library'},
+  {to: '/teachers', label: 'المعلمون', iconKey: 'teachers'},
+  {to: '/print', label: 'المكتبات', iconKey: 'print'},
+  {to: '/exams', label: 'الامتحانات', iconKey: 'exams'},
+  {to: '/live', label: 'الحصص', iconKey: 'live'},
+  {to: '/services', label: 'خدماتنا', iconKey: 'services'},
 ];
 
 const ADMIN_NAV_LINKS: NavLinkItem[] = [
-  {to: '/', label: 'الرئيسية', emoji: '🏠'},
-  {to: '/library', label: 'المناهج والملازم', emoji: '📚'},
-  {to: '/teachers', label: 'المعلمون', emoji: '👨‍🏫'},
-  {to: '/exams', label: 'الامتحانات', emoji: '📝'},
-  {to: '/live', label: 'الحصص المباشرة', emoji: '🎥'},
-  {to: '/print', label: 'المكتبات', emoji: '🏪'},
-  {to: '/services', label: 'خدماتنا', emoji: '✨'},
+  {to: '/', label: 'الرئيسية', iconKey: 'home'},
+  {to: '/library', label: 'المناهج والملازم', iconKey: 'library'},
+  {to: '/teachers', label: 'المعلمون', iconKey: 'teachers'},
+  {to: '/exams', label: 'الامتحانات', iconKey: 'exams'},
+  {to: '/live', label: 'الحصص المباشرة', iconKey: 'live'},
+  {to: '/print', label: 'المكتبات', iconKey: 'print'},
+  {to: '/services', label: 'خدماتنا', iconKey: 'services'},
 ];
 
 const LIBRARIAN_NAV_LINKS: NavLinkItem[] = [
   {
     to: '/admin?tab=print&section=orders',
     label: 'الطلبات',
-    emoji: '📦',
+    iconKey: 'orders',
     match: (p, s) => {
       if (!p.startsWith('/admin')) return false;
       const sp = new URLSearchParams(s);
@@ -58,13 +60,13 @@ const LIBRARIAN_NAV_LINKS: NavLinkItem[] = [
   {
     to: '/admin?tab=print&section=products',
     label: 'المنتجات',
-    emoji: '🛍️',
+    iconKey: 'products',
     match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'products',
   },
   {
     to: '/admin?tab=print&section=info',
     label: 'بيانات المكتبة',
-    emoji: '🏪',
+    iconKey: 'print',
     match: (p, s) => p.startsWith('/admin') && new URLSearchParams(s).get('section') === 'info',
   },
 ];
@@ -94,6 +96,109 @@ export const Header: React.FC = () => {
   } = useApp();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dockPosition, setDockPosition] = useState<'top' | 'bottom'>('top');
+  const lastScrollYRef = useRef(0);
+  const cooldownUntilRef = useRef(0);
+  const dockPositionRef = useRef<'top' | 'bottom'>('top');
+  const isInsideExamRunner = /^\/exams\/[^/]+/.test(location.pathname);
+
+  useEffect(() => {
+    dockPositionRef.current = dockPosition;
+  }, [dockPosition]);
+
+  // Reset mobile nav back to the top whenever the user switches routes
+  useEffect(() => {
+    setDockPosition('top');
+    dockPositionRef.current = 'top';
+    lastScrollYRef.current = typeof window !== 'undefined' ? window.scrollY || 0 : 0;
+  }, [location.pathname, location.search]);
+
+  // Scroll listener: switch mobile nav from top to bottom on scroll down, and back up on scroll up
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (isInsideExamRunner) {
+      setDockPosition('top');
+      return;
+    }
+
+    lastScrollYRef.current = window.scrollY || document.documentElement.scrollTop || 0;
+    let rafId: number | null = null;
+
+    const updateDock = () => {
+      rafId = null;
+      if (window.innerWidth >= 1024) {
+        if (dockPositionRef.current !== 'top') {
+          setDockPosition('top');
+        }
+        return;
+      }
+
+      const currentY = Math.max(0, window.scrollY || document.documentElement.scrollTop || 0);
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+
+      if (maxScroll < 120) {
+        if (dockPositionRef.current !== 'top') setDockPosition('top');
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      const now = performance.now();
+      if (now < cooldownUntilRef.current) {
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      if (currentY <= 40) {
+        if (dockPositionRef.current !== 'top') {
+          setDockPosition('top');
+          cooldownUntilRef.current = now + 340;
+        }
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      // Ignore elastic bounce at the very bottom on mobile browsers
+      if (currentY >= maxScroll - 24) {
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      const delta = currentY - lastScrollYRef.current;
+
+      if (delta > 16 && currentY > 72) {
+        if (dockPositionRef.current !== 'bottom') {
+          setDockPosition('bottom');
+          cooldownUntilRef.current = now + 360;
+        }
+        lastScrollYRef.current = currentY;
+      } else if (delta < -16) {
+        if (dockPositionRef.current !== 'top') {
+          setDockPosition('top');
+          cooldownUntilRef.current = now + 360;
+        }
+        lastScrollYRef.current = currentY;
+      }
+    };
+
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateDock);
+    };
+
+    const onResize = () => {
+      if (window.innerWidth >= 1024 && dockPositionRef.current !== 'top') {
+        setDockPosition('top');
+      }
+    };
+
+    window.addEventListener('scroll', onScroll, {passive: true});
+    window.addEventListener('resize', onResize, {passive: true});
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onResize);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [isInsideExamRunner]);
 
   const isLinkActive = (item: NavLinkItem) => {
     if (item.match) return item.match(location.pathname, location.search);
@@ -146,9 +251,60 @@ export const Header: React.FC = () => {
   })();
 
   const showStudentUnread = !effectiveIsStaff && !isPendingStaff && unreadCount > 0;
+  const isDockedBottom = navLinks.length > 0 && !isInsideExamRunner && dockPosition === 'bottom';
+
+  // Expose bottom dock clearance so floating chat buttons smoothly rise above the bar on mobile
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.style.setProperty(
+      '--mobile-nav-bottom-offset',
+      isDockedBottom ? 'calc(4rem + env(safe-area-inset-bottom, 0px))' : '0px',
+    );
+    return () => {
+      document.documentElement.style.setProperty('--mobile-nav-bottom-offset', '0px');
+    };
+  }, [isDockedBottom]);
+
+  const renderMobileTab = (link: NavLinkItem, placement: 'top' | 'bottom', interactive: boolean) => {
+    const active = isLinkActive(link);
+    return (
+      <Link
+        key={link.to}
+        to={link.to}
+        aria-label={link.label}
+        aria-current={active ? 'page' : undefined}
+        title={link.label}
+        tabIndex={interactive ? 0 : -1}
+        className={`relative flex-1 min-w-[40px] flex items-center justify-center ${
+          placement === 'bottom' ? 'py-2.5' : 'py-2'
+        } transition-colors duration-200 ${
+          active
+            ? 'text-[#0B57D0] dark:text-blue-400'
+            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+        }`}
+      >
+        <span
+          className={`flex items-center justify-center w-9 h-8 rounded-xl transition-colors duration-200 ${
+            active ? 'bg-[#0B57D0]/[0.09] dark:bg-blue-400/15' : 'bg-transparent'
+          }`}
+        >
+          <NavIcon name={link.iconKey} active={active} className="w-[22px] h-[22px]" />
+        </span>
+        <span
+          aria-hidden="true"
+          className={`absolute ${
+            placement === 'bottom' ? 'top-0' : 'bottom-0'
+          } h-[2.5px] w-5 rounded-full bg-[#0B57D0] dark:bg-blue-400 transition-all duration-200 ${
+            active ? 'opacity-100 scale-x-100' : 'opacity-0 scale-x-0'
+          }`}
+        />
+      </Link>
+    );
+  };
 
   return (
-    <header className="relative z-20 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
+    <>
+      <header className="relative z-20 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
       <div className="mx-auto max-w-7xl px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8 min-w-0">
         {/* Zone 1: Single-line brand wordmark */}
         <Link
@@ -373,39 +529,50 @@ export const Header: React.FC = () => {
         </div>
       </div>
 
-      {/* Compact Emoji Navigation Row for Small Screens (right below platform name) */}
+      {/* Mobile Outline → Filled Navigation Row (docks at top near top / scrolling up) */}
       {navLinks.length > 0 && (
-        <nav
-          aria-label="التنقل السريع"
-          className="lg:hidden border-t border-slate-100 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95"
+        <div
+          aria-hidden={isDockedBottom}
+          className={`lg:hidden grid transition-[grid-template-rows,opacity] duration-250 ease-out ${
+            isDockedBottom
+              ? 'grid-rows-[0fr] opacity-0 pointer-events-none'
+              : 'grid-rows-[1fr] opacity-100'
+          }`}
         >
-          <div className="flex items-stretch justify-around px-1 overflow-x-auto">
-            {navLinks.map((link) => {
-              const active = isLinkActive(link);
-              return (
-                <Link
-                  key={link.to}
-                  to={link.to}
-                  aria-label={link.label}
-                  title={link.label}
-                  className={`flex-1 min-w-[40px] flex flex-col items-center justify-center py-2 border-b-2 transition-colors ${
-                    active
-                      ? 'border-[#0B57D0] bg-blue-50/60 dark:bg-blue-950/40'
-                      : 'border-transparent hover:bg-slate-50 dark:hover:bg-slate-900'
-                  }`}
-                >
-                  <span
-                    className={`text-[20px] leading-none transition-transform ${active ? 'scale-110' : 'opacity-85'}`}
-                    aria-hidden="true"
-                  >
-                    {link.emoji}
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
-        </nav>
+          <nav
+            aria-label="التنقل السريع"
+            className={`overflow-hidden bg-white/95 dark:bg-slate-950/95 ${
+              isDockedBottom ? 'border-t-0' : 'border-t border-slate-100 dark:border-slate-800/80'
+            }`}
+          >
+            <div className="flex items-stretch justify-around px-1 overflow-x-auto">
+              {navLinks.map((link) => renderMobileTab(link, 'top', !isDockedBottom))}
+            </div>
+          </nav>
+        </div>
       )}
-    </header>
+      </header>
+
+      {/* Mobile Bottom Dock (portal to body so header backdrop-blur never traps fixed positioning) */}
+      {navLinks.length > 0 &&
+        !isInsideExamRunner &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <nav
+            aria-label="شريط التنقل السفلي"
+            aria-hidden={!isDockedBottom}
+            className={`lg:hidden fixed bottom-0 inset-x-0 z-40 no-print border-t border-slate-200/85 dark:border-slate-800/85 bg-white/92 dark:bg-slate-950/92 backdrop-blur-md shadow-[0_-4px_20px_rgba(15,23,42,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.38)] pb-[env(safe-area-inset-bottom,0px)] transition-[transform,opacity] duration-250 ease-out ${
+              isDockedBottom
+                ? 'translate-y-0 opacity-100 pointer-events-auto'
+                : 'translate-y-full opacity-0 pointer-events-none'
+            }`}
+          >
+            <div className="flex items-stretch justify-around px-1 max-w-lg mx-auto overflow-x-auto">
+              {navLinks.map((link) => renderMobileTab(link, 'bottom', isDockedBottom))}
+            </div>
+          </nav>,
+          document.body,
+        )}
+    </>
   );
 };

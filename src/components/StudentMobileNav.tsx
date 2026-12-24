@@ -1,15 +1,15 @@
 import React from 'react';
 import {Link, useLocation} from 'react-router-dom';
-import {BookOpen, ClipboardCheck, Home, Store, Trophy, Video} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
+import {NavIcon, NavIconKey} from './NavIcons';
 
-const MOBILE_STUDENT_TABS = [
-  {to: '/', label: 'الرئيسية', icon: Home, exact: true},
-  {to: '/library', label: 'المناهج والملازم', icon: BookOpen, exact: false},
-  {to: '/print', label: 'المكتبات', icon: Store, exact: false},
-  {to: '/exams', label: 'الامتحانات', icon: ClipboardCheck, exact: false},
-  {to: '/live', label: 'الحصص', icon: Video, exact: false},
-  {to: '/results', label: 'نتائجي', icon: Trophy, exact: false},
+const MOBILE_STUDENT_TABS: Array<{to: string; label: string; iconKey: NavIconKey; exact: boolean}> = [
+  {to: '/', label: 'الرئيسية', iconKey: 'home', exact: true},
+  {to: '/library', label: 'المناهج والملازم', iconKey: 'library', exact: false},
+  {to: '/print', label: 'المكتبات', iconKey: 'print', exact: false},
+  {to: '/exams', label: 'الامتحانات', iconKey: 'exams', exact: false},
+  {to: '/live', label: 'الحصص', iconKey: 'live', exact: false},
+  {to: '/results', label: 'نتائجي', iconKey: 'results', exact: false},
 ];
 
 export const StudentMobileNav: React.FC = () => {
@@ -38,7 +38,6 @@ export const StudentMobileNav: React.FC = () => {
       <div className="grid grid-cols-6 h-full max-w-lg mx-auto">
         {MOBILE_STUDENT_TABS.map((tab) => {
           const active = tab.exact ? pathname === tab.to : pathname.startsWith(tab.to);
-          const Icon = tab.icon;
           return (
             <Link
               key={tab.to}
@@ -49,7 +48,7 @@ export const StudentMobileNav: React.FC = () => {
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" strokeWidth={active ? 2.25 : 1.75} />
+              <NavIcon name={tab.iconKey} active={active} className="w-[19px] h-[19px]" />
               <span>{tab.label}</span>
             </Link>
           );

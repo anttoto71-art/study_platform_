@@ -1393,10 +1393,10 @@ export const FloatingSupportChat: React.FC = () => {
 
   return (
     <div
-      className={`fixed z-40 flex flex-col items-end gap-3 ${
+      className={`fixed z-40 flex flex-col items-end gap-3 transition-[bottom] duration-250 ease-out ${
         isOpen
           ? 'inset-0 z-50 sm:inset-auto sm:bottom-4 lg:bottom-5 sm:right-5 sm:max-w-[calc(100vw-1.5rem)]'
-          : 'bottom-4 lg:bottom-5 right-3 sm:right-5 max-w-[calc(100vw-1.5rem)]'
+          : 'bottom-[calc(1rem+var(--mobile-nav-bottom-offset,0px))] lg:bottom-5 right-3 sm:right-5 max-w-[calc(100vw-1.5rem)]'
       }`}
       dir="rtl"
     >
