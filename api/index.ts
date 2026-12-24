@@ -813,6 +813,9 @@ export function createApiApp(): express.Express {
         body: 'ممتاز! إشعارات الخلفية تعمل بنجاح وتصل حتى والتطبيق مغلق.',
         url: '/notifications',
         tag: `push-test-${Date.now()}`,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        image: '/pwa-512x512.png',
       });
       await sendNotification(sub, payloadStr, {TTL: 60 * 5, urgency: 'high'});
       res.json({ok: true, sent: 1});
@@ -884,7 +887,15 @@ export function createApiApp(): express.Express {
       }
 
       setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-      const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
+      const payloadStr = JSON.stringify({
+        title,
+        body: msgBody,
+        url,
+        tag,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        image: '/pwa-512x512.png',
+      });
       let sent = 0;
       await Promise.allSettled(
         targets.map(async (t) => {
@@ -960,7 +971,15 @@ export function createApiApp(): express.Express {
       }
 
       setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-      const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
+      const payloadStr = JSON.stringify({
+        title,
+        body: msgBody,
+        url,
+        tag,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        image: '/pwa-512x512.png',
+      });
 
       let sent = 0;
       let failed = 0;
@@ -1030,7 +1049,15 @@ export function createApiApp(): express.Express {
 
     try {
       setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-      const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
+      const payloadStr = JSON.stringify({
+        title,
+        body: msgBody,
+        url,
+        tag,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        image: '/pwa-512x512.png',
+      });
       let sent = 0;
       let failed = 0;
       const expiredDocs: string[] = [];
@@ -1128,7 +1155,15 @@ export function createApiApp(): express.Express {
       }
 
       setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-      const payloadStr = JSON.stringify({title, body: msgBody, url, tag});
+      const payloadStr = JSON.stringify({
+        title,
+        body: msgBody,
+        url,
+        tag,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        image: '/pwa-512x512.png',
+      });
       let sent = 0;
       let failed = 0;
       const expiredDocs: string[] = [];
@@ -2018,7 +2053,57 @@ export function createApiApp(): express.Express {
     );
   }
 
+  function getDriveOAuthConfig(): {clientId: string; clientSecret: string; refreshToken: string} | null {
+    const clientId = (process.env.GOOGLE_DRIVE_OAUTH_CLIENT_ID || '').trim();
+    const clientSecret = (process.env.GOOGLE_DRIVE_OAUTH_CLIENT_SECRET || '').trim();
+    const refreshToken = (process.env.GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN || '').trim();
+    if (!clientId || !clientSecret || !refreshToken) return null;
+    return {clientId, clientSecret, refreshToken};
+  }
+
+  function hasDriveServerCredentials(): boolean {
+    return Boolean(getDriveOAuthConfig() || getDriveServiceAccountRaw());
+  }
+
+  let cachedDriveOAuthToken: {token: string; expiresAt: number} | null = null;
+
   async function getDriveServiceAccountToken(): Promise<{token: string; clientEmail: string} | null> {
+    // 1) Preferred for personal Gmail My Drive (avoids Service Account 0-byte storageQuotaExceeded!)
+    const oauth = getDriveOAuthConfig();
+    if (oauth) {
+      if (cachedDriveOAuthToken && Date.now() < cachedDriveOAuthToken.expiresAt - 60_000) {
+        return {token: cachedDriveOAuthToken.token, clientEmail: 'drive-oauth-owner'};
+      }
+      try {
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: new URLSearchParams({
+            client_id: oauth.clientId,
+            client_secret: oauth.clientSecret,
+            refresh_token: oauth.refreshToken,
+            grant_type: 'refresh_token',
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (tokenRes.ok) {
+          const tokenJson = (await tokenRes.json()) as {access_token?: string; expires_in?: number};
+          if (tokenJson.access_token) {
+            cachedDriveOAuthToken = {
+              token: tokenJson.access_token,
+              expiresAt: Date.now() + Math.max(300, Number(tokenJson.expires_in || 3600)) * 1000,
+            };
+            return {token: tokenJson.access_token, clientEmail: 'drive-oauth-owner'};
+          }
+        } else {
+          console.error('Google Drive OAuth refresh failed:', tokenRes.status);
+        }
+      } catch {
+        console.error('Failed to refresh Google Drive OAuth token');
+      }
+    }
+
+    // 2) Service Account JWT (supports Shared Drives or Workspace Domain-Wide Delegation)
     const raw = getDriveServiceAccountRaw();
     if (!raw) return null;
     try {
@@ -2027,17 +2112,18 @@ export function createApiApp(): express.Express {
       if (cachedDriveServiceToken && Date.now() < cachedDriveServiceToken.expiresAt - 60_000) {
         return {token: cachedDriveServiceToken.token, clientEmail: sa.client_email};
       }
+      const delegatedUser = (process.env.GOOGLE_DRIVE_DELEGATED_USER || '').trim();
       const nowSec = Math.floor(Date.now() / 1000);
       const header = Buffer.from(JSON.stringify({alg: 'RS256', typ: 'JWT'})).toString('base64url');
-      const claim = Buffer.from(
-        JSON.stringify({
-          iss: sa.client_email,
-          scope: 'https://www.googleapis.com/auth/drive',
-          aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
-          exp: nowSec + 3600,
-          iat: nowSec,
-        }),
-      ).toString('base64url');
+      const claimPayload: Record<string, string | number> = {
+        iss: sa.client_email,
+        scope: 'https://www.googleapis.com/auth/drive',
+        aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+        exp: nowSec + 3600,
+        iat: nowSec,
+      };
+      if (delegatedUser) claimPayload.sub = delegatedUser;
+      const claim = Buffer.from(JSON.stringify(claimPayload)).toString('base64url');
       const signingInput = `${header}.${claim}`;
       const privateKey = sa.private_key.replace(/\\n/g, '\n');
       const sig = crypto.createSign('RSA-SHA256').update(signingInput).sign(privateKey, 'base64url');
@@ -2064,6 +2150,72 @@ export function createApiApp(): express.Express {
       console.error('Failed to mint Google Drive service account token');
       return null;
     }
+  }
+
+  function parseDriveApiErrorReason(errText: string): string {
+    try {
+      const json = JSON.parse(errText) as {
+        error?: {errors?: Array<{reason?: string}>; status?: string; message?: string};
+      };
+      const firstReason = json.error?.errors?.[0]?.reason;
+      if (firstReason) return firstReason;
+      if (json.error?.message?.toLowerCase().includes('storage quota')) return 'storageQuotaExceeded';
+      if (json.error?.status) return json.error.status;
+    } catch {
+      if (errText.toLowerCase().includes('storagequotaexceeded') || errText.toLowerCase().includes('storage quota')) {
+        return 'storageQuotaExceeded';
+      }
+    }
+    return '';
+  }
+
+  function formatDriveInitError(status: number, errText: string, isAdminCaller: boolean): {error: string; errorCode: string} {
+    const reason = parseDriveApiErrorReason(errText);
+    if (reason === 'storageQuotaExceeded') {
+      return {
+        errorCode: 'storage_quota_exceeded',
+        error: isAdminCaller
+          ? 'Google Drive رفض الرفع (storageQuotaExceeded): حساب الخدمة لا يملك مساحة تخزين داخل My Drive الشخصي. الحل: نقل المجلد إلى Shared Drive، أو إضافة متغيرات GOOGLE_DRIVE_OAUTH_CLIENT_ID وGOOGLE_DRIVE_OAUTH_CLIENT_SECRET وGOOGLE_DRIVE_OAUTH_REFRESH_TOKEN على الخادم.'
+          : 'خدمة رفع الملفات تحتاج تفعيل مساحة التخزين السحابي من قِبل الإدارة. يرجى إبلاغ مدير المنصة.',
+      };
+    }
+    if (reason === 'accessNotConfigured') {
+      return {
+        errorCode: 'api_not_enabled',
+        error: isAdminCaller
+          ? 'Google Drive API غير مفعّل في مشروع Google Cloud الخاص بحساب الخدمة.'
+          : 'خدمة رفع الملفات غير مفعّلة حاليًا. يرجى التواصل مع الإدارة.',
+      };
+    }
+    if (status === 404 || reason === 'notFound') {
+      return {
+        errorCode: 'folder_not_found',
+        error: isAdminCaller
+          ? 'تعذر العثور على مجلد التخزين أو مشاركته مع حساب الخدمة (404). تأكد من منح حساب الخدمة صلاحية محرر.'
+          : 'تعذر تجهيز مكان حفظ الملف حاليًا. يرجى التواصل مع الإدارة.',
+      };
+    }
+    if (status === 403 || reason === 'insufficientFilePermissions' || reason === 'forbidden') {
+      return {
+        errorCode: 'drive_forbidden',
+        error: isAdminCaller
+          ? 'تأكد من تفعيل Google Drive API ومنح حساب الخدمة صلاحية محرر على مجلد static data.'
+          : 'ليست لدى خدمة الرفع صلاحية حفظ الملف حاليًا. يرجى التواصل مع الإدارة.',
+      };
+    }
+    return {
+      errorCode: 'drive_init_failed',
+      error: isAdminCaller
+        ? `تعذر تجهيز جلسة رفع الملف (${status}${reason ? ` / ${reason}` : ''}).`
+        : 'تعذر تجهيز جلسة رفع الملف حاليًا. حاول مرة أخرى أو تواصل مع الإدارة.',
+    };
+  }
+
+  function sanitizeDriveMimeType(raw: unknown): string {
+    const cleaned = String(raw || '').split(';')[0].trim().slice(0, 120);
+    return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(cleaned)
+      ? cleaned
+      : 'application/octet-stream';
   }
 
   function escapeDriveQuery(val: string): string {
@@ -2133,7 +2285,7 @@ export function createApiApp(): express.Express {
   }
 
   app.get('/api/print/drive/status', (_req, res) => {
-    res.json({ok: true, configured: Boolean(getDriveServiceAccountRaw())});
+    res.json({ok: true, configured: hasDriveServerCredentials()});
   });
 
   app.post('/api/print/drive/init-upload', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
@@ -2208,14 +2360,12 @@ export function createApiApp(): express.Express {
 
       if (!initResp.ok) {
         const errText = await initResp.text().catch(() => '');
-        console.error('Drive resumable init failed:', initResp.status, errText.slice(0, 300));
-        res.status(502).json({
-          ok: false,
-          error:
-            initResp.status === 403
-              ? 'تأكد من تفعيل Google Drive API ومنح حساب الخدمة صلاحية محرر على مجلد التخزين.'
-              : 'تعذر تجهيز جلسة الرفع إلى Google Drive.',
-        });
+        const reason = parseDriveApiErrorReason(errText);
+        console.error('Drive resumable init failed:', initResp.status, reason, errText.slice(0, 300));
+        const callerStaff = await getCallerStaffRole(req.decodedToken!, req.rawIdToken!);
+        const isAdminCaller = Boolean(callerStaff && callerStaff.isActive && callerStaff.role === 'admin');
+        const diag = formatDriveInitError(initResp.status, errText, isAdminCaller);
+        res.status(502).json({ok: false, errorCode: diag.errorCode, error: diag.error});
         return;
       }
 
@@ -2603,7 +2753,7 @@ export function createApiApp(): express.Express {
   }
 
   app.get('/api/content/drive/status', (_req, res) => {
-    res.json({ok: true, configured: Boolean(getDriveServiceAccountRaw())});
+    res.json({ok: true, configured: hasDriveServerCredentials()});
   });
 
   app.post('/api/content/drive/init-upload', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
@@ -2650,7 +2800,7 @@ export function createApiApp(): express.Express {
     const gradeId = Number(body.gradeId);
     const gradeFolder = DRIVE_GRADE_FOLDER_MAP_SERVER[gradeId];
     const rawFileName = String(body.fileName || '').replace(/[\\/]+/g, '_').trim().slice(0, 180);
-    const mimeType = String(body.mimeType || 'application/octet-stream').trim().slice(0, 140) || 'application/octet-stream';
+    const mimeType = sanitizeDriveMimeType(body.mimeType);
     const fileSize = Number(body.fileSize);
     const maxBytes = kind === 'exam' ? 25 * 1024 * 1024 : 500 * 1024 * 1024;
 
@@ -2728,18 +2878,22 @@ export function createApiApp(): express.Express {
 
       if (teacherSegment && teacherFolderIdOverride) {
         // Verify override folder exists & isn't trashed; otherwise fall back to name resolution
-        const metaResp = await fetch(
-          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
-            teacherFolderIdOverride,
-          )}?fields=id,trashed,mimeType&supportsAllDrives=true`,
-          {headers: {Authorization: `Bearer ${creds.token}`}, signal: AbortSignal.timeout(8_000)},
-        );
-        if (metaResp.ok) {
-          const meta = (await metaResp.json()) as {id?: string; trashed?: boolean; mimeType?: string};
-          if (meta.id && !meta.trashed && meta.mimeType === 'application/vnd.google-apps.folder') {
-            currentParentId = meta.id;
-            startIdx = 2; // skip subject & teacher segments
+        try {
+          const metaResp = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+              teacherFolderIdOverride,
+            )}?fields=id,trashed,mimeType&supportsAllDrives=true`,
+            {headers: {Authorization: `Bearer ${creds.token}`}, signal: AbortSignal.timeout(8_000)},
+          );
+          if (metaResp.ok) {
+            const meta = (await metaResp.json()) as {id?: string; trashed?: boolean; mimeType?: string};
+            if (meta.id && !meta.trashed && meta.mimeType === 'application/vnd.google-apps.folder') {
+              currentParentId = meta.id;
+              startIdx = 2; // skip subject & teacher segments
+            }
           }
+        } catch {
+          // Fall back to name resolution below
         }
       }
 
@@ -2772,14 +2926,10 @@ export function createApiApp(): express.Express {
 
       if (!initResp.ok) {
         const errText = await initResp.text().catch(() => '');
-        console.error('Content drive init failed:', initResp.status, errText.slice(0, 300));
-        res.status(502).json({
-          ok: false,
-          error:
-            initResp.status === 403 && isAdmin
-              ? 'تأكد من تفعيل Google Drive API ومنح حساب الخدمة صلاحية محرر على مجلد static data.'
-              : 'تعذر تجهيز جلسة رفع الملف حاليًا. حاول مرة أخرى أو تواصل مع الإدارة.',
-        });
+        const reason = parseDriveApiErrorReason(errText);
+        console.error('Content drive init failed:', initResp.status, reason, errText.slice(0, 300));
+        const diag = formatDriveInitError(initResp.status, errText, isAdmin);
+        res.status(502).json({ok: false, errorCode: diag.errorCode, error: diag.error});
         return;
       }
 

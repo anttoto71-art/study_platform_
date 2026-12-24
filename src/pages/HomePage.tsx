@@ -228,14 +228,53 @@ export const HomePage: React.FC = () => {
       () => markReady(),
     );
 
-    const unsubFiles = onSnapshot(
+    const createdFilesMap = new Map<string, LibraryItem>();
+    const attributedFilesMap = new Map<string, LibraryItem>();
+    let createdFilesDone = false;
+    let attributedFilesDone = false;
+    const emitTeacherFiles = () => {
+      const merged = new Map<string, LibraryItem>();
+      for (const [id, item] of attributedFilesMap.entries()) merged.set(id, item);
+      for (const [id, item] of createdFilesMap.entries()) merged.set(id, item);
+      setTeacherFiles(Array.from(merged.values()));
+      if (createdFilesDone && attributedFilesDone) markReady();
+    };
+
+    const unsubFilesCreated = onSnapshot(
       query(collection(db, 'libraryItems'), where('createdBy', '==', userUid), limit(100)),
       (snap) => {
-        setTeacherFiles(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
-        markReady();
+        createdFilesMap.clear();
+        for (const d of snap.docs) {
+          createdFilesMap.set(d.id, {id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)});
+        }
+        createdFilesDone = true;
+        emitTeacherFiles();
       },
-      () => markReady(),
+      () => {
+        createdFilesDone = true;
+        emitTeacherFiles();
+      },
     );
+
+    const unsubFilesAttributed = onSnapshot(
+      query(collection(db, 'libraryItems'), where('teacherUid', '==', userUid), limit(100)),
+      (snap) => {
+        attributedFilesMap.clear();
+        for (const d of snap.docs) {
+          attributedFilesMap.set(d.id, {id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)});
+        }
+        attributedFilesDone = true;
+        emitTeacherFiles();
+      },
+      () => {
+        attributedFilesDone = true;
+        emitTeacherFiles();
+      },
+    );
+    const unsubFiles = () => {
+      unsubFilesCreated();
+      unsubFilesAttributed();
+    };
 
     const unsubAttempts = onSnapshot(
       query(collection(db, 'attempts'), where('examCreatedBy', '==', userUid), limit(120)),

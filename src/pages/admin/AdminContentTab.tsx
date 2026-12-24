@@ -148,6 +148,15 @@ export const AdminContentTab: React.FC<Props> = ({
     return GRADES;
   }, [isTeacher, allowedGrades]);
 
+  // Coverage map always includes grades that have attributed/synced items even if outside default allowedGrades
+  const coverageGrades = useMemo(() => {
+    const allowedSet = new Set(availableGrades.map((g) => g.id));
+    for (const it of items) {
+      if (it.gradeId >= 4 && it.gradeId <= 9) allowedSet.add(it.gradeId);
+    }
+    return GRADES.filter((g) => allowedSet.has(g.id));
+  }, [availableGrades, items]);
+
   const defaultGradeId = availableGrades[0]?.id ?? 4;
   const defaultSubject = availableSubjects[0] || activeSubjectNames[0] || 'عربي';
 
@@ -1024,7 +1033,7 @@ export const AdminContentTab: React.FC<Props> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {availableGrades.map((g) => {
+            {coverageGrades.map((g) => {
               let rowTotal = 0;
               return (
                 <tr key={g.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
@@ -1546,7 +1555,12 @@ export const AdminContentTab: React.FC<Props> = ({
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
                         )}
-                        {canManage && (!isTeacher || it.teacherUid === adminUid || it.createdBy === adminUid) && (
+                        {isTeacher && it.createdBy !== adminUid && it.teacherUid === adminUid && (
+                          <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40">
+                            منسوب من الإدارة
+                          </span>
+                        )}
+                        {canManage && (!isTeacher || it.createdBy === adminUid) && (
                           <>
                             <button
                               type="button"

@@ -130,10 +130,26 @@ function sanitizeNotificationUrl(raw?: string): string {
 
 // Background Web Push handler — wakes the SW even when the app/browser/screen is locked or closed
 self.addEventListener('push', (event) => {
+  const defaultIconUrl = new URL('/pwa-192x192.png', self.location.origin).href;
+  const defaultImageUrl = new URL('/pwa-512x512.png', self.location.origin).href;
   let title = 'منصة المذاكرة';
   let body = 'لديك إشعار جديد في منصة المذاكرة.';
   let url = '/';
+  let iconUrl = defaultIconUrl;
+  let badgeUrl = defaultIconUrl;
+  let imageUrl = defaultImageUrl;
   let tag = `study-push-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const toSafeAssetUrl = (raw: unknown, fallback: string): string => {
+    if (typeof raw !== 'string' || !raw.trim()) return fallback;
+    try {
+      const resolved = new URL(raw.trim(), self.location.origin);
+      if (resolved.origin === self.location.origin) return resolved.href;
+    } catch {
+      // Fall back to default platform asset
+    }
+    return fallback;
+  };
 
   if (event.data) {
     try {
@@ -142,6 +158,9 @@ self.addEventListener('push', (event) => {
         body?: unknown;
         url?: unknown;
         tag?: unknown;
+        icon?: unknown;
+        badge?: unknown;
+        image?: unknown;
       };
       if (typeof payload.title === 'string' && payload.title.trim()) {
         title = payload.title.trim().slice(0, 120);
@@ -155,6 +174,9 @@ self.addEventListener('push', (event) => {
       if (typeof payload.tag === 'string' && payload.tag.trim()) {
         tag = payload.tag.trim().slice(0, 80);
       }
+      iconUrl = toSafeAssetUrl(payload.icon, defaultIconUrl);
+      badgeUrl = toSafeAssetUrl(payload.badge, defaultIconUrl);
+      imageUrl = toSafeAssetUrl(payload.image, defaultImageUrl);
     } catch {
       try {
         const text = event.data.text();
@@ -172,8 +194,9 @@ self.addEventListener('push', (event) => {
     tag,
     renotify: true,
     vibrate: [200, 100, 200],
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: iconUrl,
+    badge: badgeUrl,
+    image: imageUrl,
     lang: 'ar',
     dir: 'rtl' as const,
     timestamp: Date.now(),
@@ -184,8 +207,8 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(title, options).catch(() =>
       self.registration.showNotification(title, {
         body,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
+        icon: iconUrl,
+        badge: badgeUrl,
         data: {url},
       }),
     ),

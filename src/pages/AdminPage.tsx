@@ -632,17 +632,55 @@ export const AdminPage: React.FC = () => {
           },
           (err) => console.error('Teacher live questionReports error:', err),
         ),
-        onSnapshot(
-          query(collection(db, 'libraryItems'), where('createdBy', '==', userUid), limit(200)),
-          (snap) => {
-            setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
-            markReady();
-          },
-          (err) => {
-            console.error('Teacher live library error:', err);
-            markReady();
-          },
-        ),
+        (() => {
+          const byCreated = new Map<string, LibraryItem>();
+          const byAttributed = new Map<string, LibraryItem>();
+          let createdReady = false;
+          let attributedReady = false;
+          const emit = () => {
+            const merged = new Map<string, LibraryItem>();
+            for (const [id, item] of byAttributed.entries()) merged.set(id, item);
+            for (const [id, item] of byCreated.entries()) merged.set(id, item);
+            setLibraryItems(Array.from(merged.values()));
+            if (createdReady && attributedReady) markReady();
+          };
+          const u1 = onSnapshot(
+            query(collection(db, 'libraryItems'), where('createdBy', '==', userUid), limit(200)),
+            (snap) => {
+              byCreated.clear();
+              for (const d of snap.docs) {
+                byCreated.set(d.id, {id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)});
+              }
+              createdReady = true;
+              emit();
+            },
+            (err) => {
+              console.error('Teacher live library (createdBy) error:', err);
+              createdReady = true;
+              emit();
+            },
+          );
+          const u2 = onSnapshot(
+            query(collection(db, 'libraryItems'), where('teacherUid', '==', userUid), limit(200)),
+            (snap) => {
+              byAttributed.clear();
+              for (const d of snap.docs) {
+                byAttributed.set(d.id, {id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)});
+              }
+              attributedReady = true;
+              emit();
+            },
+            (err) => {
+              console.error('Teacher live library (teacherUid) error:', err);
+              attributedReady = true;
+              emit();
+            },
+          );
+          return () => {
+            u1();
+            u2();
+          };
+        })(),
       );
     }
 

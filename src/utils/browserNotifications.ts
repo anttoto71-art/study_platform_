@@ -99,15 +99,17 @@ export async function showAppNotification(params: {
     return false;
   }
 
-  const options: NotificationOptions = {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const options = {
     body: params.body,
     tag: params.tag,
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: `${origin}/pwa-192x192.png`,
+    badge: `${origin}/pwa-192x192.png`,
+    image: `${origin}/pwa-512x512.png`,
     lang: 'ar',
-    dir: 'rtl',
+    dir: 'rtl' as const,
     data: {url: params.url || '/'},
-  };
+  } as NotificationOptions;
 
   try {
     if ('serviceWorker' in navigator) {
@@ -242,7 +244,21 @@ export async function subscribeToWebPush(params: {
     let sub = await registration.pushManager.getSubscription();
 
     // If VAPID key changed on the server or caller forced refresh, re-subscribe cleanly
-    if (sub && params.forceResubscribe) {
+    let keyMismatch = false;
+    if (sub && sub.options?.applicationServerKey) {
+      const existingBytes = new Uint8Array(sub.options.applicationServerKey);
+      if (existingBytes.length !== targetKey.length) {
+        keyMismatch = true;
+      } else {
+        for (let i = 0; i < existingBytes.length; i++) {
+          if (existingBytes[i] !== targetKey[i]) {
+            keyMismatch = true;
+            break;
+          }
+        }
+      }
+    }
+    if (sub && (params.forceResubscribe || keyMismatch)) {
       await sub.unsubscribe().catch(() => {});
       sub = null;
     }
