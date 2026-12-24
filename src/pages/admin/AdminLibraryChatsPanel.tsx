@@ -10,6 +10,7 @@ import {
   Phone,
   Search,
   Send,
+  Trash2,
 } from 'lucide-react';
 import {
   collection,
@@ -32,6 +33,7 @@ import {formatArabicDate} from '../../utils/arabic';
 import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
 import {formatNameWithRole} from '../../utils/printFiles';
 import {UserAvatar} from '../../components/UserAvatar';
+import {deleteChatThreadWithMessages} from '../../utils/chatCleanup';
 
 interface Props {
   threads: LibraryChatThread[];
@@ -124,6 +126,8 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [threadToDelete, setThreadToDelete] = useState<{id: string; name: string} | null>(null);
+  const [deletingThread, setDeletingThread] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -438,6 +442,27 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     setMobileShowChat(true);
   };
 
+  const handleConfirmDeleteThread = async () => {
+    if (!isFullAdmin || !threadToDelete || deletingThread) return;
+    setDeletingThread(true);
+    const target = threadToDelete;
+    try {
+      await deleteChatThreadWithMessages('libraryChatThreads', target.id);
+      if (selectedThreadId === target.id) {
+        setSelectedThreadId(null);
+        setMessages([]);
+        setMobileShowChat(false);
+      }
+      setThreadToDelete(null);
+      showToast(`تم حذف محادثة ${target.name} نهائيًا`, 'success');
+    } catch (err) {
+      console.error('Delete library chat thread error:', err);
+      showToast('تعذر حذف المحادثة. تأكد من صلاحيات الإدارة.', 'error');
+    } finally {
+      setDeletingThread(false);
+    }
+  };
+
   const renderReceipt = (msgMs: number, seen: boolean, isLatest: boolean) => {
     if (!msgMs) {
       return (
@@ -550,68 +575,92 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
               const lastReadByOther = lastFromMe && (asCustomer ? (t.unreadForLibrary || 0) === 0 : (t.unreadForUser || 0) === 0);
               const timeStr = formatThreadTime(t.updatedAt);
               return (
-                <button
+                <div
                   key={t.threadId}
-                  type="button"
-                  onClick={() => handleSelectThread(t.threadId)}
-                  className={`w-full text-right px-3 py-2.5 flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  className={`group relative flex items-stretch transition-colors ${
                     active
                       ? 'bg-blue-50/90 dark:bg-blue-950/40'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                   }`}
                 >
-                  <div className="relative shrink-0">
-                    <UserAvatar name={avatarName} size="md" />
-                    {unreadForMe > 0 && (
-                      <span className="absolute -top-0.5 -left-0.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`text-xs truncate ${
-                          unreadForMe > 0
-                            ? 'font-extrabold text-slate-950 dark:text-white'
-                            : 'font-bold text-slate-800 dark:text-slate-100'
-                        }`}
-                      >
-                        {displayTitle}
-                      </span>
-                      {timeStr && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectThread(t.threadId)}
+                    className="min-w-0 flex-1 text-right px-3 py-2.5 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <div className="relative shrink-0">
+                      <UserAvatar name={avatarName} size="md" />
+                      {unreadForMe > 0 && (
+                        <span className="absolute -top-0.5 -left-0.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
                         <span
-                          className={`text-[10px] shrink-0 tabular-nums ${
+                          className={`text-xs truncate ${
                             unreadForMe > 0
-                              ? 'font-bold text-[#0B57D0] dark:text-blue-400'
-                              : 'text-slate-400'
+                              ? 'font-extrabold text-slate-950 dark:text-white'
+                              : 'font-bold text-slate-800 dark:text-slate-100'
                           }`}
                         >
-                          {timeStr}
+                          {displayTitle}
                         </span>
+                        {timeStr && (
+                          <span
+                            className={`text-[10px] shrink-0 tabular-nums ${
+                              unreadForMe > 0
+                                ? 'font-bold text-[#0B57D0] dark:text-blue-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {timeStr}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 min-w-0 flex-1">
+                          {lastFromMe &&
+                            (lastReadByOther ? (
+                              <CheckCheck className="h-3 w-3 shrink-0 text-[#0B57D0] dark:text-sky-400" strokeWidth={2.5} />
+                            ) : (
+                              <Check className="h-3 w-3 shrink-0 text-slate-400" strokeWidth={2.25} />
+                            ))}
+                          <span className="truncate">{t.lastMessageText || 'محادثة جديدة'}</span>
+                        </div>
+                        {unreadForMe > 0 && (
+                          <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[#0B57D0] px-1 text-[10px] font-bold font-mono text-white shrink-0">
+                            {unreadForMe > 99 ? '99+' : unreadForMe}
+                          </span>
+                        )}
+                      </div>
+                      {isFullAdmin && (
+                        <div className="text-[10px] font-medium text-slate-400 truncate">
+                          {asCustomer ? 'محادثتك المباشرة مع المكتبة' : `المكتبة: ${t.libraryName}`}
+                        </div>
                       )}
                     </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 min-w-0 flex-1">
-                        {lastFromMe &&
-                          (lastReadByOther ? (
-                            <CheckCheck className="h-3 w-3 shrink-0 text-[#0B57D0] dark:text-sky-400" strokeWidth={2.5} />
-                          ) : (
-                            <Check className="h-3 w-3 shrink-0 text-slate-400" strokeWidth={2.25} />
-                          ))}
-                        <span className="truncate">{t.lastMessageText || 'محادثة جديدة'}</span>
-                      </div>
-                      {unreadForMe > 0 && (
-                        <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[#0B57D0] px-1 text-[10px] font-bold font-mono text-white shrink-0">
-                          {unreadForMe > 99 ? '99+' : unreadForMe}
-                        </span>
-                      )}
+                  </button>
+
+                  {isFullAdmin && (
+                    <div className="flex items-center pl-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setThreadToDelete({
+                            id: t.threadId,
+                            name: displayTitle,
+                          });
+                        }}
+                        aria-label={`حذف محادثة ${displayTitle}`}
+                        title="حذف المحادثة"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
-                    {isFullAdmin && (
-                      <div className="text-[10px] font-medium text-slate-400 truncate">
-                        {asCustomer ? 'محادثتك المباشرة مع المكتبة' : `المكتبة: ${t.libraryName}`}
-                      </div>
-                    )}
-                  </div>
-                </button>
+                  )}
+                </div>
               );
             })
           )}
@@ -652,16 +701,36 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                   )}
                 </div>
               </div>
-              {!selectedAsCustomer && selectedThread.userPhone && (
-                <a
-                  href={`tel:${selectedThread.userPhone.replace(/\s+/g, '')}`}
-                  dir="ltr"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/40 px-2.5 py-1.5 text-[11px] font-mono font-semibold text-[#0B57D0] dark:text-blue-400 transition-colors shrink-0"
-                >
-                  <Phone className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{selectedThread.userPhone}</span>
-                </a>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!selectedAsCustomer && selectedThread.userPhone && (
+                  <a
+                    href={`tel:${selectedThread.userPhone.replace(/\s+/g, '')}`}
+                    dir="ltr"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/40 px-2.5 py-1.5 text-[11px] font-mono font-semibold text-[#0B57D0] dark:text-blue-400 transition-colors shrink-0"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{selectedThread.userPhone}</span>
+                  </a>
+                )}
+                {isFullAdmin && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setThreadToDelete({
+                        id: selectedThread.threadId,
+                        name: selectedAsCustomer
+                          ? `${selectedThread.libraryName || 'المكتبة'} (المكتبة)`
+                          : formatNameWithRole(selectedThread.userName, selectedThread.userRole),
+                      })
+                    }
+                    aria-label="حذف المحادثة"
+                    title="حذف المحادثة نهائيًا"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-200/80 bg-red-50/70 text-red-600 transition hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/35 dark:text-red-400 dark:hover:bg-red-950/60 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </header>
 
             {/* Messages Scroll Area */}
@@ -782,6 +851,68 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
           </div>
         )}
       </section>
+
+      {/* Delete Library Chat Confirmation Modal */}
+      {threadToDelete && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[1px]"
+          dir="rtl"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-library-chat-title"
+          onClick={() => {
+            if (!deletingThread) setThreadToDelete(null);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-400">
+                <Trash2 className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 space-y-1">
+                <h3
+                  id="delete-library-chat-title"
+                  className="text-sm font-extrabold text-slate-900 dark:text-white"
+                >
+                  حذف المحادثة نهائيًا؟
+                </h3>
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  سيتم حذف محادثة{' '}
+                  <span className="font-bold text-slate-900 dark:text-white">{threadToDelete.name}</span>{' '}
+                  وجميع الرسائل بداخلها نهائيًا ولا يمكن التراجع عن ذلك.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingThread}
+                onClick={() => setThreadToDelete(null)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={deletingThread}
+                onClick={() => void handleConfirmDeleteThread()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+              >
+                {deletingThread ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>حذف نهائي</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

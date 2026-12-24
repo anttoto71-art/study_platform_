@@ -79,6 +79,7 @@ import {
   type OpenLibraryChatEventDetail,
 } from '../utils/printFiles';
 import {AdminLibraryChatsPanel} from '../pages/admin/AdminLibraryChatsPanel';
+import {deleteChatThreadWithMessages} from '../utils/chatCleanup';
 import {UserLibraryChatsPanel, type PendingLibraryTarget} from './UserLibraryChatsPanel';
 
 const STARTER_QUICK_REPLIES: Array<{id: string; label: string; text: string}> = [
@@ -200,6 +201,8 @@ export const FloatingSupportChat: React.FC = () => {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [chatToDelete, setChatToDelete] = useState<{uid: string; name: string} | null>(null);
+  const [deletingChat, setDeletingChat] = useState(false);
   const [notifPerm, setNotifPerm] = useState<AppNotificationPermission>(() => getNotificationPermission());
   const [adminPresence, setAdminPresence] = useState<AdminPresenceStatusDoc | null>(null);
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceDoc>>({});
@@ -1193,6 +1196,29 @@ export const FloatingSupportChat: React.FC = () => {
     }
   }, [user, isFullAdmin, selectedStudentUid, selectedAdminChat, resolving, appendMessage, showToast]);
 
+  // Admin permanent delete of a support chat thread + all its messages
+  const handleConfirmDeleteChat = useCallback(async () => {
+    if (!user || !isFullAdmin || !chatToDelete || deletingChat) return;
+    setDeletingChat(true);
+    const target = chatToDelete;
+    try {
+      await deleteChatThreadWithMessages('supportChats', target.uid);
+      if (selectedStudentUid === target.uid) {
+        setSelectedStudentUid(null);
+        setPendingDirectTarget(null);
+        setAdminMessages([]);
+      }
+      setAdminChats((prev) => prev.filter((c) => c.studentUid !== target.uid));
+      setChatToDelete(null);
+      showToast(`تم حذف المحادثة مع ${target.name} نهائيًا`, 'success');
+    } catch (err) {
+      console.error('Delete support chat error:', err);
+      showToast('تعذر حذف المحادثة. تأكد من صلاحيات الإدارة.', 'error');
+    } finally {
+      setDeletingChat(false);
+    }
+  }, [user, isFullAdmin, chatToDelete, deletingChat, selectedStudentUid, showToast]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -1652,89 +1678,113 @@ export const FloatingSupportChat: React.FC = () => {
                       const lastAdminReadByStu =
                         chat.lastMessageSender === 'admin' && lastMsgMs > 0 && stuReadMs >= lastMsgMs;
                       return (
-                        <button
+                        <div
                           key={chat.studentUid}
-                          type="button"
-                          onClick={() => {
-                            setSelectedStudentUid(chat.studentUid);
-                            setPendingDirectTarget(null);
-                          }}
-                          className={`w-full px-3 py-2.5 text-right transition ${
+                          className={`group relative flex items-stretch transition ${
                             active
                               ? 'bg-blue-50/90 dark:bg-blue-950/40'
                               : 'hover:bg-white dark:hover:bg-slate-900'
                           }`}
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex min-w-0 flex-1 items-start gap-2">
-                              <div className="relative shrink-0 mt-0.5">
-                                <UserAvatar
-                                  name={chat.studentName}
-                                  photoURL={chat.studentPhotoURL || stuPresence?.photoURL}
-                                  size="sm"
-                                />
-                                <span
-                                  className={`absolute -bottom-0.5 -left-0.5 inline-block h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
-                                    stuOnline ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                                  }`}
-                                />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
-                                    {chat.studentName}
-                                  </span>
-                                  <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
-                                    {getGradeShort(chat.gradeId)}
-                                  </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedStudentUid(chat.studentUid);
+                              setPendingDirectTarget(null);
+                            }}
+                            className="min-w-0 flex-1 px-3 py-2.5 text-right cursor-pointer"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex min-w-0 flex-1 items-start gap-2">
+                                <div className="relative shrink-0 mt-0.5">
+                                  <UserAvatar
+                                    name={chat.studentName}
+                                    photoURL={chat.studentPhotoURL || stuPresence?.photoURL}
+                                    size="sm"
+                                  />
+                                  <span
+                                    className={`absolute -bottom-0.5 -left-0.5 inline-block h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
+                                      stuOnline ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                                    }`}
+                                  />
                                 </div>
-                                <div
-                                  className={`mt-0.5 truncate text-[10px] ${
-                                    stuOnline
-                                      ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                                      : 'text-slate-400 dark:text-slate-500'
-                                  }`}
-                                >
-                                  {stuOnline
-                                    ? 'متصل الآن'
-                                    : stuPresence?.lastSeenAt
-                                      ? formatLastSeenArabic(stuPresence.lastSeenAt, nowTick)
-                                      : 'غير متصل'}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                                      {chat.studentName}
+                                    </span>
+                                    <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
+                                      {getGradeShort(chat.gradeId)}
+                                    </span>
+                                  </div>
+                                  <div
+                                    className={`mt-0.5 truncate text-[10px] ${
+                                      stuOnline
+                                        ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                        : 'text-slate-400 dark:text-slate-500'
+                                    }`}
+                                  >
+                                    {stuOnline
+                                      ? 'متصل الآن'
+                                      : stuPresence?.lastSeenAt
+                                        ? formatLastSeenArabic(stuPresence.lastSeenAt, nowTick)
+                                        : 'غير متصل'}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                            <span className="shrink-0 text-[10px] text-slate-400">
-                              {formatTimeShort(chat.lastMessageAt)}
-                            </span>
-                          </div>
-                          <p className="mt-1 flex items-center gap-1 truncate text-[11px] text-slate-600 dark:text-slate-400">
-                            {chat.lastMessageSender === 'admin' &&
-                              (lastAdminReadByStu ? (
-                                <CheckCheck
-                                  className="h-3.5 w-3.5 shrink-0 text-[#0B57D0] dark:text-sky-400"
-                                  strokeWidth={2.5}
-                                  aria-label="تمت القراءة"
-                                />
-                              ) : (
-                                <Check
-                                  className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
-                                  strokeWidth={2.25}
-                                  aria-label="تم الإرسال"
-                                />
-                              ))}
-                            <span className="truncate">{chat.lastMessageText || '—'}</span>
-                          </p>
-                          <div className="mt-1.5 flex items-center justify-between gap-2">
-                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${meta.className}`}>
-                              {meta.label}
-                            </span>
-                            {chat.unreadForAdmin > 0 && (
-                              <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
-                                {chat.unreadForAdmin > 99 ? '99+' : chat.unreadForAdmin}
+                              <span className="shrink-0 text-[10px] text-slate-400">
+                                {formatTimeShort(chat.lastMessageAt)}
                               </span>
-                            )}
-                          </div>
-                        </button>
+                            </div>
+                            <p className="mt-1 flex items-center gap-1 truncate text-[11px] text-slate-600 dark:text-slate-400">
+                              {chat.lastMessageSender === 'admin' &&
+                                (lastAdminReadByStu ? (
+                                  <CheckCheck
+                                    className="h-3.5 w-3.5 shrink-0 text-[#0B57D0] dark:text-sky-400"
+                                    strokeWidth={2.5}
+                                    aria-label="تمت القراءة"
+                                  />
+                                ) : (
+                                  <Check
+                                    className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
+                                    strokeWidth={2.25}
+                                    aria-label="تم الإرسال"
+                                  />
+                                ))}
+                              <span className="truncate">{chat.lastMessageText || '—'}</span>
+                            </p>
+                            <div className="mt-1.5 flex items-center justify-between gap-2">
+                              <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${meta.className}`}>
+                                {meta.label}
+                              </span>
+                              {chat.unreadForAdmin > 0 && (
+                                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                                  {chat.unreadForAdmin > 99 ? '99+' : chat.unreadForAdmin}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+
+                          {isFullAdmin && (
+                            <div className="flex items-start pl-1.5 pt-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setChatToDelete({
+                                    uid: chat.studentUid,
+                                    name: chat.studentName || 'هذا المستخدم',
+                                  });
+                                }}
+                                aria-label={`حذف محادثة ${chat.studentName || ''}`}
+                                title="حذف المحادثة"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-400 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       );
                     })
                   )}
@@ -1846,20 +1896,38 @@ export const FloatingSupportChat: React.FC = () => {
                         </div>
                       </div>
 
-                      {isFullAdmin && selectedAdminChat && selectedAdminChat.status !== 'resolved' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleAdminResolve()}
-                          disabled={resolving}
-                          className="flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
-                        >
-                          {resolving ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <CheckCircle2 className="h-3.5 w-3.5" />
+                      {isFullAdmin && selectedAdminChat && (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {selectedAdminChat.status !== 'resolved' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleAdminResolve()}
+                              disabled={resolving}
+                              className="flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50 cursor-pointer"
+                            >
+                              {resolving ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                              )}
+                              <span className="hidden sm:inline">إنهاء وتفعيل AI</span>
+                            </button>
                           )}
-                          <span>إنهاء وتفعيل AI</span>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setChatToDelete({
+                                uid: selectedAdminChat.studentUid,
+                                name: targetName,
+                              })
+                            }
+                            aria-label="حذف المحادثة"
+                            title="حذف المحادثة نهائيًا"
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-200/80 bg-red-50/70 text-red-600 transition hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/35 dark:text-red-400 dark:hover:bg-red-950/60 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -2124,6 +2192,67 @@ export const FloatingSupportChat: React.FC = () => {
           </span>
         )}
       </button>
+      {/* Delete Support Chat Confirmation Modal */}
+      {chatToDelete && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[1px]"
+          dir="rtl"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-support-chat-title"
+          onClick={() => {
+            if (!deletingChat) setChatToDelete(null);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-400">
+                <Trash2 className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 space-y-1">
+                <h3
+                  id="delete-support-chat-title"
+                  className="text-sm font-extrabold text-slate-900 dark:text-white"
+                >
+                  حذف المحادثة نهائيًا؟
+                </h3>
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  سيتم حذف المحادثة مع{' '}
+                  <span className="font-bold text-slate-900 dark:text-white">{chatToDelete.name}</span>{' '}
+                  وجميع الرسائل بداخلها نهائيًا ولا يمكن التراجع عن ذلك.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingChat}
+                onClick={() => setChatToDelete(null)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={deletingChat}
+                onClick={() => void handleConfirmDeleteChat()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+              >
+                {deletingChat ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>حذف نهائي</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
