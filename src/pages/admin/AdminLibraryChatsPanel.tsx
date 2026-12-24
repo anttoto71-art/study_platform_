@@ -1,5 +1,14 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Check, CheckCheck, Clock, Loader2, MessageCircle, Phone, Send} from 'lucide-react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  ArrowDown,
+  Check,
+  CheckCheck,
+  Clock,
+  Loader2,
+  MessageCircle,
+  Phone,
+  Send,
+} from 'lucide-react';
 import {
   collection,
   doc,
@@ -55,10 +64,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   showToast,
 }) => {
   const sortedThreads = useMemo(
-    () =>
-      [...threads].sort(
-        (a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0),
-      ),
+    () => [...threads].sort((a, b) => tsToMs(b.updatedAt) - tsToMs(a.updatedAt)),
     [threads],
   );
 
@@ -71,20 +77,59 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
       setSelectedThreadId(initialThreadId);
     }
   }, [initialThreadId]);
+
   const [messages, setMessages] = useState<LibraryChatMessage[]>([]);
+  const [optimisticMessages, setOptimisticMessages] = useState<LibraryChatMessage[]>([]);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastMarkedKeyRef = useRef<string>('');
+  const isNearBottomRef = useRef<boolean>(true);
+  const initialScrollPendingRef = useRef<boolean>(true);
+  const prevMsgCountRef = useRef<number>(0);
 
   const selectedThread = useMemo(
     () => sortedThreads.find((t) => t.threadId === selectedThreadId) ?? sortedThreads[0] ?? null,
     [sortedThreads, selectedThreadId],
   );
 
+  // Scroll ONLY the internal messages container (never calls scrollIntoView so the page never jumps)
+  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTo({top: el.scrollHeight, behavior});
+    setShowJumpToBottom(false);
+    isNearBottomRef.current = true;
+  }, []);
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 120;
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) setShowJumpToBottom(false);
+  }, []);
+
+  // Merge confirmed Firestore messages with still-pending local optimistic replies
+  const displayMessages = useMemo(() => {
+    const seenIds = new Set(messages.map((m) => m.id));
+    const pending = optimisticMessages.filter((m) => !seenIds.has(m.id));
+    return pending.length > 0 ? [...messages, ...pending] : messages;
+  }, [messages, optimisticMessages]);
+
   useEffect(() => {
     lastMarkedKeyRef.current = '';
+    setOptimisticMessages([]);
+    setShowJumpToBottom(false);
+    isNearBottomRef.current = true;
+    initialScrollPendingRef.current = true;
+    prevMsgCountRef.current = 0;
+
     if (!selectedThread) {
       setMessages([]);
       return;
@@ -94,9 +139,16 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     const unsub = onSnapshot(
       query(collection(db, 'libraryChatThreads', tId, 'messages'), orderBy('createdAt', 'asc'), limit(120)),
       (snap) => {
-        setMessages(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryChatMessage, 'id'>)})));
+        const serverList = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<LibraryChatMessage, 'id'>),
+        }));
+        setMessages(serverList);
+        const confirmedIds = new Set(serverList.map((m) => m.id));
+        setOptimisticMessages((prev) =>
+          prev.some((m) => confirmedIds.has(m.id)) ? prev.filter((m) => !confirmedIds.has(m.id)) : prev,
+        );
         setLoadingMsgs(false);
-        window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
       },
       () => {
         setMessages([]);
@@ -106,6 +158,45 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
 
     return unsub;
   }, [selectedThread?.threadId]);
+
+  // Perform container-only auto-scroll cleanly when messages load or a new message arrives
+  useEffect(() => {
+    if (loadingMsgs) return;
+    const count = displayMessages.length;
+
+    if (initialScrollPendingRef.current) {
+      if (count > 0) {
+        const raf = window.requestAnimationFrame(() => {
+          scrollMessagesToBottom('auto');
+          initialScrollPendingRef.current = false;
+        });
+        prevMsgCountRef.current = count;
+        return () => window.cancelAnimationFrame(raf);
+      }
+      prevMsgCountRef.current = 0;
+      return;
+    }
+
+    if (count > prevMsgCountRef.current) {
+      const latest = displayMessages[count - 1];
+      const sentByMe = latest && selectedThread && latest.senderUid !== selectedThread.userUid;
+      if (sentByMe || isNearBottomRef.current) {
+        const raf = window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
+        prevMsgCountRef.current = count;
+        return () => window.cancelAnimationFrame(raf);
+      }
+      setShowJumpToBottom(true);
+    }
+    prevMsgCountRef.current = count;
+  }, [displayMessages, loadingMsgs, selectedThread, scrollMessagesToBottom]);
+
+  // Auto-grow reply textarea cleanly up to 4 lines
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+  }, [replyText]);
 
   // Mark incoming user messages as read (updates unreadForLibrary & libraryLastReadAt only when needed)
   useEffect(() => {
@@ -137,23 +228,40 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
 
   const lastOutgoingMsgId = useMemo(() => {
     if (!selectedThread) return null;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].senderUid !== selectedThread.userUid) return messages[i].id;
+    for (let i = displayMessages.length - 1; i >= 0; i--) {
+      if (displayMessages[i].senderUid !== selectedThread.userUid) return displayMessages[i].id;
     }
     return null;
-  }, [messages, selectedThread]);
+  }, [displayMessages, selectedThread]);
 
-  const handleSendReply = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitReply = async () => {
     const clean = replyText.trim().slice(0, 1000);
     if (!clean || !selectedThread || !canReply || sending) return;
-    setSending(true);
-    try {
-      const tId = selectedThread.threadId;
-      const safeName = (actorName || (isFullAdmin ? 'الإدارة' : 'المكتبة')).trim().slice(0, 120);
-      const role = isFullAdmin ? 'admin' : 'librarian';
 
-      await setDoc(doc(collection(db, 'libraryChatThreads', tId, 'messages')), {
+    const tId = selectedThread.threadId;
+    const safeName = (actorName || (isFullAdmin ? 'الإدارة' : 'المكتبة')).trim().slice(0, 120);
+    const role = isFullAdmin ? 'admin' : 'librarian';
+    const msgRef = doc(collection(db, 'libraryChatThreads', tId, 'messages'));
+
+    const optimisticMsg: LibraryChatMessage = {
+      id: msgRef.id,
+      senderUid: actorUid,
+      senderName: safeName,
+      senderRole: role,
+      text: clean,
+      createdAt: null,
+    };
+
+    setSending(true);
+    setReplyText('');
+    setOptimisticMessages((prev) => [...prev, optimisticMsg]);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.focus({preventScroll: true});
+    }
+
+    try {
+      await setDoc(msgRef, {
         senderUid: actorUid,
         senderName: safeName,
         senderRole: role,
@@ -179,14 +287,25 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
         url: `/print/${encodeURIComponent(selectedThread.libraryUid)}`,
         tag: `lib-chat-reply-${tId}`,
       });
-
-      setReplyText('');
-      window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
     } catch (err) {
       console.error('Library chat reply error:', err);
+      setOptimisticMessages((prev) => prev.filter((m) => m.id !== msgRef.id));
+      setReplyText(clean);
       showToast('تعذر إرسال الرد.', 'error');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleSendReply = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitReply();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submitReply();
     }
   };
 
@@ -230,74 +349,84 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   const userReadMs = tsToMs(selectedThread?.userLastReadAt);
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
       {/* Threads list */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800 max-h-[540px] overflow-y-auto">
-        {sortedThreads.map((t) => {
-          const active = selectedThread?.threadId === t.threadId;
-          const roleLabel =
-            t.userRole === 'student'
-              ? 'طالب'
-              : ADMIN_ROLE_LABELS[t.userRole as AdminRole] || 'مستخدم';
-          const lastFromLibrary = t.lastSenderUid !== t.userUid;
-          const lastReadByUser = lastFromLibrary && (t.unreadForUser || 0) === 0;
-          return (
-            <button
-              key={t.threadId}
-              type="button"
-              onClick={() => setSelectedThreadId(t.threadId)}
-              className={`w-full text-right p-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
-                active ? 'bg-blue-50/80 dark:bg-blue-950/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-              }`}
-            >
-              <UserAvatar name={t.userName} size="sm" />
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-xs text-slate-900 dark:text-white truncate">
-                    {t.userName}
-                  </span>
-                  {t.unreadForLibrary > 0 && (
-                    <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white shrink-0">
-                      {t.unreadForLibrary}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col max-h-[260px] lg:max-h-[580px] lg:h-[580px] overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0 bg-slate-50/70 dark:bg-slate-950/40">
+          <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+            المحادثات ({sortedThreads.length})
+          </span>
+        </div>
+        <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-slate-100 dark:divide-slate-800">
+          {sortedThreads.map((t) => {
+            const active = selectedThread?.threadId === t.threadId;
+            const roleLabel =
+              t.userRole === 'student'
+                ? 'طالب'
+                : ADMIN_ROLE_LABELS[t.userRole as AdminRole] || 'مستخدم';
+            const lastFromLibrary = t.lastSenderUid !== t.userUid;
+            const lastReadByUser = lastFromLibrary && (t.unreadForUser || 0) === 0;
+            return (
+              <button
+                key={t.threadId}
+                type="button"
+                onClick={() => setSelectedThreadId(t.threadId)}
+                className={`w-full text-right p-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-blue-50/90 dark:bg-blue-950/35 border-r-2 border-r-[#0B57D0]'
+                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 border-r-2 border-r-transparent'
+                }`}
+              >
+                <UserAvatar name={t.userName} size="sm" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                      {t.userName}
                     </span>
-                  )}
+                    {t.unreadForLibrary > 0 && (
+                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white shrink-0">
+                        {t.unreadForLibrary}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] font-semibold text-[#0B57D0] dark:text-blue-400">
+                    {roleLabel} · {t.libraryName}
+                  </div>
+                  <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+                    {lastFromLibrary &&
+                      (lastReadByUser ? (
+                        <CheckCheck
+                          className="h-3.5 w-3.5 shrink-0 text-[#0B57D0] dark:text-sky-400"
+                          strokeWidth={2.5}
+                        />
+                      ) : (
+                        <Check
+                          className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                          strokeWidth={2.25}
+                        />
+                      ))}
+                    <span className="truncate">{t.lastMessageText}</span>
+                  </div>
                 </div>
-                <div className="text-[10px] font-semibold text-[#0B57D0] dark:text-blue-400">
-                  {roleLabel} · {t.libraryName}
-                </div>
-                <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 min-w-0">
-                  {lastFromLibrary &&
-                    (lastReadByUser ? (
-                      <CheckCheck
-                        className="h-3.5 w-3.5 shrink-0 text-[#0B57D0] dark:text-sky-400"
-                        strokeWidth={2.5}
-                      />
-                    ) : (
-                      <Check
-                        className="h-3.5 w-3.5 shrink-0 text-slate-400"
-                        strokeWidth={2.25}
-                      />
-                    ))}
-                  <span className="truncate">{t.lastMessageText}</span>
-                </div>
-              </div>
-            </button>
-          );
-        })}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Active thread messages */}
-      <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col h-[540px] overflow-hidden">
+      <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col h-[520px] lg:h-[580px] overflow-hidden shadow-xs">
         {selectedThread && (
           <>
-            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            {/* Thread header */}
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <UserAvatar name={selectedThread.userName} size="sm" />
                 <div className="min-w-0">
                   <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
                     {selectedThread.userName}
                   </div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     إلى: {selectedThread.libraryName}
                   </div>
                 </div>
@@ -306,7 +435,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                 <a
                   href={`tel:${selectedThread.userPhone.replace(/\s+/g, '')}`}
                   dir="ltr"
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-mono font-semibold text-[#0B57D0] dark:text-blue-400"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-2.5 py-1.5 text-xs font-mono font-semibold text-[#0B57D0] dark:text-blue-400 transition-colors"
                 >
                   <Phone className="w-3.5 h-3.5" />
                   {selectedThread.userPhone}
@@ -314,73 +443,106 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40 dark:bg-slate-950/30">
-              {loadingMsgs ? (
-                <div className="flex items-center justify-center py-12 text-xs text-slate-500 gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  جاري تحميل الرسائل...
-                </div>
-              ) : (
-                messages.map((m) => {
-                  const isMine = m.senderUid !== selectedThread.userUid;
-                  const msgMs = tsToMs(m.createdAt);
-                  const seenByUser = isMine && msgMs > 0 && userReadMs >= msgMs;
-                  return (
-                    <div
-                      key={m.id}
-                      className={`flex flex-col ${isMine ? 'items-start' : 'items-end'}`}
-                    >
+            {/* Messages scroll area */}
+            <div className="relative flex-1 min-h-0">
+              <div
+                ref={scrollContainerRef}
+                onScroll={handleMessagesScroll}
+                className="h-full overflow-y-auto overscroll-contain p-4 space-y-2.5 bg-slate-50/50 dark:bg-slate-950/30"
+              >
+                {loadingMsgs && displayMessages.length === 0 ? (
+                  <div className="flex items-center justify-center py-12 text-xs text-slate-500 gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    جاري تحميل الرسائل...
+                  </div>
+                ) : displayMessages.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-12 text-center space-y-2">
+                    <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-700" />
+                    <div className="text-xs font-semibold text-slate-500">لا توجد رسائل في هذه المحادثة بعد</div>
+                  </div>
+                ) : (
+                  displayMessages.map((m, idx) => {
+                    const isMine = m.senderUid !== selectedThread.userUid;
+                    const msgMs = tsToMs(m.createdAt);
+                    const seenByUser = isMine && msgMs > 0 && userReadMs >= msgMs;
+                    const prev = idx > 0 ? displayMessages[idx - 1] : null;
+                    const sameSenderAsPrev = prev && prev.senderUid === m.senderUid;
+                    return (
                       <div
-                        className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                          isMine
-                            ? 'bg-[#0B57D0] text-white rounded-br-sm'
-                            : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-sm'
+                        key={m.id}
+                        className={`flex flex-col ${isMine ? 'items-start' : 'items-end'} ${
+                          sameSenderAsPrev ? 'mt-1' : 'mt-2.5'
                         }`}
                       >
                         <div
-                          className={`text-[10px] font-bold mb-0.5 ${
-                            isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                          className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-2xs ${
+                            isMine
+                              ? `bg-[#0B57D0] text-white ${sameSenderAsPrev ? 'rounded-tr-md' : 'rounded-br-sm'}`
+                              : `bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 ${
+                                  sameSenderAsPrev ? 'rounded-tl-md' : 'rounded-bl-sm'
+                                }`
                           }`}
                         >
-                          {m.senderName}
-                        </div>
-                        <p>{m.text}</p>
-                        <div
-                          className={`mt-1 flex items-center gap-1.5 text-[10px] ${
-                            isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
-                          }`}
-                        >
-                          <span>{formatArabicDate(m.createdAt)}</span>
-                          {isMine && renderReceipt(msgMs, seenByUser, m.id === lastOutgoingMsgId)}
+                          {!sameSenderAsPrev && (
+                            <div
+                              className={`text-[10px] font-bold mb-0.5 ${
+                                isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {m.senderName}
+                            </div>
+                          )}
+                          <p>{m.text}</p>
+                          <div
+                            className={`mt-1 flex items-center gap-1.5 text-[10px] ${
+                              isMine ? 'text-blue-100/90' : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            <span>{m.createdAt ? formatArabicDate(m.createdAt) : 'الآن'}</span>
+                            {isMine && renderReceipt(msgMs, seenByUser, m.id === lastOutgoingMsgId)}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })
+                    );
+                  })
+                )}
+              </div>
+
+              {showJumpToBottom && (
+                <button
+                  type="button"
+                  onClick={() => scrollMessagesToBottom('smooth')}
+                  className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full bg-[#0B57D0] text-white px-3.5 py-1.5 text-xs font-bold shadow-lg hover:bg-[#0842A0] cursor-pointer transition-transform active:scale-95"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                  رسائل جديدة
+                </button>
               )}
-              <div ref={bottomRef} />
             </div>
 
+            {/* Composer */}
             {canReply && (
               <form
-                onSubmit={(e) => void handleSendReply(e)}
-                className="p-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 shrink-0"
+                onSubmit={handleSendReply}
+                className="p-3 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-2 shrink-0"
               >
-                <input
-                  type="text"
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
                   maxLength={1000}
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
-                  placeholder="اكتب رد المكتبة..."
-                  className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm focus:border-[#0B57D0] focus:outline-none"
+                  onKeyDown={handleKeyDown}
+                  placeholder="اكتب رد المكتبة... (Enter للإرسال)"
+                  className="flex-1 min-w-0 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm leading-5 focus:border-[#0B57D0] focus:ring-2 focus:ring-[#0B57D0]/15 focus:outline-none max-h-28 overflow-y-auto"
                 />
                 <button
                   type="submit"
                   disabled={sending || !replyText.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B57D0] px-4 py-2 text-xs font-bold text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer shrink-0"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#0B57D0] px-4 text-xs font-bold text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
                 >
-                  {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                  إرسال
+                  {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  <span className="hidden sm:inline">إرسال</span>
                 </button>
               </form>
             )}

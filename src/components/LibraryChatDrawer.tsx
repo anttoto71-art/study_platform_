@@ -1,5 +1,5 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Check, CheckCheck, Clock, Loader2, MessageCircle, Send, X} from 'lucide-react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {ArrowDown, Check, CheckCheck, Clock, Loader2, MessageCircle, Send, X} from 'lucide-react';
 import {
   collection,
   doc,
@@ -50,8 +50,29 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lastMarkedKeyRef = useRef<string>('');
+  const isNearBottomRef = useRef<boolean>(true);
+  const initialScrollPendingRef = useRef<boolean>(true);
+  const prevMsgCountRef = useRef<number>(0);
+
+  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTo({top: el.scrollHeight, behavior});
+    setShowJumpToBottom(false);
+    isNearBottomRef.current = true;
+  }, []);
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 120;
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) setShowJumpToBottom(false);
+  }, []);
 
   const threadId = library && user ? makeSafeId(`${library.uid}__${user.uid}`) : null;
 
@@ -83,6 +104,10 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
   useEffect(() => {
     lastMarkedKeyRef.current = '';
     setOptimisticMessages([]);
+    setShowJumpToBottom(false);
+    isNearBottomRef.current = true;
+    initialScrollPendingRef.current = true;
+    prevMsgCountRef.current = 0;
     if (!threadId || !user || !library) {
       setThreadData(null);
       setMessages([]);
@@ -128,7 +153,6 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
             prev.some((m) => confirmedIds.has(m.id)) ? prev.filter((m) => !confirmedIds.has(m.id)) : prev,
           );
           setLoading(false);
-          window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
         },
         () => {
           if (!active) return;
@@ -184,6 +208,36 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
       detachMsgs();
     };
   }, [threadId, user, library]);
+
+  useEffect(() => {
+    if (loading) return;
+    const count = displayMessages.length;
+
+    if (initialScrollPendingRef.current) {
+      if (count > 0) {
+        const raf = window.requestAnimationFrame(() => {
+          scrollMessagesToBottom('auto');
+          initialScrollPendingRef.current = false;
+        });
+        prevMsgCountRef.current = count;
+        return () => window.cancelAnimationFrame(raf);
+      }
+      prevMsgCountRef.current = 0;
+      return;
+    }
+
+    if (count > prevMsgCountRef.current) {
+      const latest = displayMessages[count - 1];
+      const sentByMe = latest && user && latest.senderUid === user.uid;
+      if (sentByMe || isNearBottomRef.current) {
+        const raf = window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
+        prevMsgCountRef.current = count;
+        return () => window.cancelAnimationFrame(raf);
+      }
+      setShowJumpToBottom(true);
+    }
+    prevMsgCountRef.current = count;
+  }, [displayMessages, loading, user, scrollMessagesToBottom]);
 
   // Mark incoming library messages as read (updates unreadForUser & userLastReadAt only when needed)
   useEffect(() => {
@@ -247,7 +301,6 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
     setSending(true);
     setText('');
     setOptimisticMessages((prev) => [...prev, optimisticMsg]);
-    window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 30);
 
     try {
       const threadRef = doc(db, 'libraryChatThreads', threadId);
@@ -301,8 +354,6 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
         url: '/admin?tab=print',
         tag: `lib-chat-${threadId}`,
       });
-
-      window.setTimeout(() => bottomRef.current?.scrollIntoView({behavior: 'smooth'}), 40);
     } catch (err) {
       console.error('Library chat send error:', err);
       setOptimisticMessages((prev) => prev.filter((m) => m.id !== msgRef.id));
@@ -390,56 +441,71 @@ export const LibraryChatDrawer: React.FC<Props> = ({library, onClose}) => {
           </div>
         ) : (
           <>
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40 dark:bg-slate-950/30">
-              {loading && displayMessages.length === 0 ? (
-                <div className="flex items-center justify-center py-12 text-xs text-slate-500 gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  جاري تحميل المحادثة...
-                </div>
-              ) : displayMessages.length === 0 ? (
-                <div className="text-center py-12 space-y-2">
-                  <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
-                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                    ابدأ المحادثة الآن مع {library.name}
+            <div className="relative flex-1 min-h-0">
+              <div
+                ref={scrollContainerRef}
+                onScroll={handleMessagesScroll}
+                className="h-full overflow-y-auto overscroll-contain p-4 space-y-3 bg-slate-50/40 dark:bg-slate-950/30"
+              >
+                {loading && displayMessages.length === 0 ? (
+                  <div className="flex items-center justify-center py-12 text-xs text-slate-500 gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    جاري تحميل المحادثة...
                   </div>
-                </div>
-              ) : (
-                displayMessages.map((m) => {
-                  const isMine = m.senderUid === user.uid;
-                  const msgMs = tsToMs(m.createdAt);
-                  const seenByLibrary = isMine && msgMs > 0 && libraryReadMs >= msgMs;
-                  return (
-                    <div
-                      key={m.id}
-                      className={`flex flex-col ${isMine ? 'items-start' : 'items-end'}`}
-                    >
+                ) : displayMessages.length === 0 ? (
+                  <div className="text-center py-12 space-y-2">
+                    <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                    <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                      ابدأ المحادثة الآن مع {library.name}
+                    </div>
+                  </div>
+                ) : (
+                  displayMessages.map((m) => {
+                    const isMine = m.senderUid === user.uid;
+                    const msgMs = tsToMs(m.createdAt);
+                    const seenByLibrary = isMine && msgMs > 0 && libraryReadMs >= msgMs;
+                    return (
                       <div
-                        className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                          isMine
-                            ? 'bg-[#0B57D0] text-white rounded-br-sm'
-                            : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-sm'
-                        }`}
+                        key={m.id}
+                        className={`flex flex-col ${isMine ? 'items-start' : 'items-end'}`}
                       >
-                        {!isMine && (
-                          <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 mb-0.5">
-                            {m.senderName}
-                          </div>
-                        )}
-                        <p>{m.text}</p>
                         <div
-                          className={`mt-1 flex items-center gap-1.5 text-[10px] ${
-                            isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+                          className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                            isMine
+                              ? 'bg-[#0B57D0] text-white rounded-br-sm'
+                              : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-sm'
                           }`}
                         >
-                          <span>{m.createdAt ? formatArabicDate(m.createdAt) : 'الآن'}</span>
-                          {isMine && renderReceipt(msgMs, seenByLibrary, m.id === lastOutgoingMsgId)}
+                          {!isMine && (
+                            <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 mb-0.5">
+                              {m.senderName}
+                            </div>
+                          )}
+                          <p>{m.text}</p>
+                          <div
+                            className={`mt-1 flex items-center gap-1.5 text-[10px] ${
+                              isMine ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            <span>{m.createdAt ? formatArabicDate(m.createdAt) : 'الآن'}</span>
+                            {isMine && renderReceipt(msgMs, seenByLibrary, m.id === lastOutgoingMsgId)}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })
+                    );
+                  })
+                )}
+              </div>
+              {showJumpToBottom && (
+                <button
+                  type="button"
+                  onClick={() => scrollMessagesToBottom('smooth')}
+                  className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full bg-[#0B57D0] text-white px-3.5 py-1.5 text-xs font-bold shadow-lg hover:bg-[#0842A0] cursor-pointer"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                  رسائل جديدة
+                </button>
               )}
-              <div ref={bottomRef} />
             </div>
 
             <form
