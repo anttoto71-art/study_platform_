@@ -1,12 +1,14 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowDown,
+  ArrowRight,
   Check,
   CheckCheck,
   Clock,
   Loader2,
   MessageCircle,
   Phone,
+  Search,
   Send,
 } from 'lucide-react';
 import {
@@ -39,6 +41,7 @@ interface Props {
   isFullAdmin: boolean;
   canReply: boolean;
   initialThreadId?: string | null;
+  layout?: 'page' | 'floating';
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -54,6 +57,21 @@ function tsToMs(ts?: TimestampLike | null): number {
   return 0;
 }
 
+function formatThreadTime(ts?: TimestampLike | null): string {
+  const ms = tsToMs(ts);
+  if (!ms) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString('ar-EG', {hour: '2-digit', minute: '2-digit'});
+  }
+  return d.toLocaleDateString('ar-EG', {day: 'numeric', month: 'short'});
+}
+
 export const AdminLibraryChatsPanel: React.FC<Props> = ({
   threads,
   actorUid,
@@ -61,8 +79,11 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   isFullAdmin,
   canReply,
   initialThreadId,
+  layout = 'page',
   showToast,
 }) => {
+  const isFloating = layout === 'floating';
+
   const sortedThreads = useMemo(
     () => [...threads].sort((a, b) => tsToMs(b.updatedAt) - tsToMs(a.updatedAt)),
     [threads],
@@ -71,12 +92,27 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(
     () => initialThreadId ?? sortedThreads[0]?.threadId ?? null,
   );
+  // On small screens, toggle between thread list and active conversation (WhatsApp-style master/detail)
+  const [mobileShowChat, setMobileShowChat] = useState<boolean>(() => Boolean(initialThreadId));
+  const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
     if (initialThreadId) {
       setSelectedThreadId(initialThreadId);
+      setMobileShowChat(true);
     }
   }, [initialThreadId]);
+
+  const filteredThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sortedThreads;
+    return sortedThreads.filter(
+      (t) =>
+        (t.userName || '').toLowerCase().includes(q) ||
+        (t.libraryName || '').toLowerCase().includes(q) ||
+        (t.lastMessageText || '').toLowerCase().includes(q),
+    );
+  }, [sortedThreads, searchQuery]);
 
   const [messages, setMessages] = useState<LibraryChatMessage[]>([]);
   const [optimisticMessages, setOptimisticMessages] = useState<LibraryChatMessage[]>([]);
@@ -97,7 +133,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     [sortedThreads, selectedThreadId],
   );
 
-  // Scroll ONLY the internal messages container (never calls scrollIntoView so the page never jumps)
+  // Scroll ONLY the internal messages container (never calls scrollIntoView so the outer page never jumps)
   const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -159,7 +195,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     return unsub;
   }, [selectedThread?.threadId]);
 
-  // Perform container-only auto-scroll cleanly when messages load or a new message arrives
+  // Container-only auto-scroll on thread open or new incoming/outgoing messages
   useEffect(() => {
     if (loadingMsgs) return;
     const count = displayMessages.length;
@@ -195,10 +231,10 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 108)}px`;
   }, [replyText]);
 
-  // Mark incoming user messages as read (updates unreadForLibrary & libraryLastReadAt only when needed)
+  // Mark incoming user messages as read only when needed
   useEffect(() => {
     if (!selectedThread || !canReply) return;
     let latestIncomingMs = 0;
@@ -309,10 +345,15 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     }
   };
 
+  const handleSelectThread = (threadId: string) => {
+    setSelectedThreadId(threadId);
+    setMobileShowChat(true);
+  };
+
   const renderReceipt = (msgMs: number, seen: boolean, isLatest: boolean) => {
     if (!msgMs) {
       return (
-        <span className="inline-flex items-center gap-0.5 text-white/65" title="جاري الإرسال">
+        <span className="inline-flex items-center gap-0.5 text-white/70" title="جاري الإرسال">
           <Clock className="h-3 w-3" />
           {isLatest && <span className="text-[10px]">جاري الإرسال</span>}
         </span>
@@ -320,7 +361,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
     }
     if (seen) {
       return (
-        <span className="inline-flex items-center gap-0.5 text-[#7DD3FC] font-semibold" title="تمت القراءة">
+        <span className="inline-flex items-center gap-0.5 text-sky-200 font-semibold" title="تمت القراءة">
           <CheckCheck className="h-3.5 w-3.5" strokeWidth={2.5} />
           {isLatest && <span className="text-[10px]">تمت القراءة</span>}
         </span>
@@ -336,10 +377,18 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
 
   if (sortedThreads.length === 0) {
     return (
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
-        <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-        <div className="font-bold text-slate-800 dark:text-slate-100">لا توجد محادثات بعد</div>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
+      <div
+        className={`flex flex-col items-center justify-center p-10 text-center space-y-2 ${
+          isFloating
+            ? 'h-full bg-white dark:bg-slate-900'
+            : 'rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-[320px]'
+        }`}
+      >
+        <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400">
+          <MessageCircle className="w-6 h-6" />
+        </span>
+        <div className="font-bold text-sm text-slate-800 dark:text-slate-100">لا توجد محادثات بعد</div>
+        <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs leading-relaxed">
           عندما يراسل الطلاب أو المعلمون أو الإدارة المكتبة من صفحة «المنتجات والطباعة» ستظهر الرسائل هنا مباشرة.
         </p>
       </div>
@@ -347,87 +396,159 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   }
 
   const userReadMs = tsToMs(selectedThread?.userLastReadAt);
+  const selectedRoleLabel = selectedThread
+    ? selectedThread.userRole === 'student'
+      ? 'طالب'
+      : ADMIN_ROLE_LABELS[selectedThread.userRole as AdminRole] || 'مستخدم'
+    : '';
+
+  const shellClass = isFloating
+    ? 'h-full w-full flex overflow-hidden bg-white dark:bg-slate-900'
+    : 'h-[min(660px,calc(100dvh-13rem))] min-h-[500px] w-full flex overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs';
+
+  const sidebarVisibilityClass = isFloating
+    ? `${mobileShowChat ? 'hidden sm:flex' : 'flex'} w-full sm:w-[250px] shrink-0`
+    : `${mobileShowChat ? 'hidden md:flex' : 'flex'} w-full md:w-[300px] shrink-0`;
+
+  const chatVisibilityClass = isFloating
+    ? `${mobileShowChat ? 'flex' : 'hidden sm:flex'} flex-1 min-w-0`
+    : `${mobileShowChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0`;
+
+  const backBtnVisibility = isFloating ? 'sm:hidden' : 'md:hidden';
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
-      {/* Threads list */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col max-h-[260px] lg:max-h-[580px] lg:h-[580px] overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0 bg-slate-50/70 dark:bg-slate-950/40">
-          <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
-            المحادثات ({sortedThreads.length})
-          </span>
+    <div className={shellClass}>
+      {/* Sidebar: Threads List */}
+      <aside
+        className={`${sidebarVisibilityClass} flex-col h-full min-h-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900`}
+      >
+        {/* Search header */}
+        <div className="p-2.5 border-b border-slate-100 dark:border-slate-800 shrink-0 space-y-2">
+          {!isFloating && (
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                المحادثات ({sortedThreads.length})
+              </span>
+            </div>
+          )}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="بحث في المحادثات..."
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-8 pl-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:border-[#0B57D0] focus:outline-none"
+            />
+          </div>
         </div>
-        <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-slate-100 dark:divide-slate-800">
-          {sortedThreads.map((t) => {
-            const active = selectedThread?.threadId === t.threadId;
-            const roleLabel =
-              t.userRole === 'student'
-                ? 'طالب'
-                : ADMIN_ROLE_LABELS[t.userRole as AdminRole] || 'مستخدم';
-            const lastFromLibrary = t.lastSenderUid !== t.userUid;
-            const lastReadByUser = lastFromLibrary && (t.unreadForUser || 0) === 0;
-            return (
-              <button
-                key={t.threadId}
-                type="button"
-                onClick={() => setSelectedThreadId(t.threadId)}
-                className={`w-full text-right p-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-blue-50/90 dark:bg-blue-950/35 border-r-2 border-r-[#0B57D0]'
-                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 border-r-2 border-r-transparent'
-                }`}
-              >
-                <UserAvatar name={t.userName} size="sm" />
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-xs text-slate-900 dark:text-white truncate">
-                      {t.userName}
-                    </span>
+
+        {/* Scrollable thread items */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100 dark:divide-slate-800/70">
+          {filteredThreads.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-400">لا توجد نتائج مطابقة</div>
+          ) : (
+            filteredThreads.map((t) => {
+              const active = selectedThread?.threadId === t.threadId;
+              const roleLabel =
+                t.userRole === 'student'
+                  ? 'طالب'
+                  : ADMIN_ROLE_LABELS[t.userRole as AdminRole] || 'مستخدم';
+              const lastFromLibrary = t.lastSenderUid !== t.userUid;
+              const lastReadByUser = lastFromLibrary && (t.unreadForUser || 0) === 0;
+              const timeStr = formatThreadTime(t.updatedAt);
+              return (
+                <button
+                  key={t.threadId}
+                  type="button"
+                  onClick={() => handleSelectThread(t.threadId)}
+                  className={`w-full text-right px-3 py-2.5 flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-50/90 dark:bg-blue-950/40'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                  }`}
+                >
+                  <div className="relative shrink-0">
+                    <UserAvatar name={t.userName} size="md" />
                     {t.unreadForLibrary > 0 && (
-                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white shrink-0">
-                        {t.unreadForLibrary}
-                      </span>
+                      <span className="absolute -top-0.5 -left-0.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900" />
                     )}
                   </div>
-                  <div className="text-[10px] font-semibold text-[#0B57D0] dark:text-blue-400">
-                    {roleLabel} · {t.libraryName}
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-xs truncate ${
+                          t.unreadForLibrary > 0
+                            ? 'font-extrabold text-slate-950 dark:text-white'
+                            : 'font-bold text-slate-800 dark:text-slate-100'
+                        }`}
+                      >
+                        {t.userName}
+                      </span>
+                      {timeStr && (
+                        <span
+                          className={`text-[10px] shrink-0 tabular-nums ${
+                            t.unreadForLibrary > 0
+                              ? 'font-bold text-[#0B57D0] dark:text-blue-400'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {timeStr}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 min-w-0 flex-1">
+                        {lastFromLibrary &&
+                          (lastReadByUser ? (
+                            <CheckCheck className="h-3 w-3 shrink-0 text-[#0B57D0] dark:text-sky-400" strokeWidth={2.5} />
+                          ) : (
+                            <Check className="h-3 w-3 shrink-0 text-slate-400" strokeWidth={2.25} />
+                          ))}
+                        <span className="truncate">{t.lastMessageText || `${roleLabel} · محادثة جديدة`}</span>
+                      </div>
+                      {t.unreadForLibrary > 0 && (
+                        <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[#0B57D0] px-1 text-[10px] font-bold font-mono text-white shrink-0">
+                          {t.unreadForLibrary > 99 ? '99+' : t.unreadForLibrary}
+                        </span>
+                      )}
+                    </div>
+                    {isFullAdmin && (
+                      <div className="text-[10px] font-medium text-slate-400 truncate">
+                        {roleLabel} · {t.libraryName}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 min-w-0">
-                    {lastFromLibrary &&
-                      (lastReadByUser ? (
-                        <CheckCheck
-                          className="h-3.5 w-3.5 shrink-0 text-[#0B57D0] dark:text-sky-400"
-                          strokeWidth={2.5}
-                        />
-                      ) : (
-                        <Check
-                          className="h-3.5 w-3.5 shrink-0 text-slate-400"
-                          strokeWidth={2.25}
-                        />
-                      ))}
-                    <span className="truncate">{t.lastMessageText}</span>
-                  </div>
-                </div>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })
+          )}
         </div>
-      </div>
+      </aside>
 
-      {/* Active thread messages */}
-      <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col h-[520px] lg:h-[580px] overflow-hidden shadow-xs">
-        {selectedThread && (
+      {/* Main Pane: Active Conversation */}
+      <section className={`${chatVisibilityClass} flex-col h-full min-h-0 bg-slate-50/60 dark:bg-slate-950/40`}>
+        {selectedThread ? (
           <>
-            {/* Thread header */}
-            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            {/* Conversation Header */}
+            <header className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileShowChat(false)}
+                  className={`${backBtnVisibility} inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0`}
+                  aria-label="العودة للمحادثات"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                </button>
                 <UserAvatar name={selectedThread.userName} size="sm" />
                 <div className="min-w-0">
-                  <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                  <div className="font-bold text-sm text-slate-900 dark:text-white truncate leading-tight">
                     {selectedThread.userName}
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    إلى: {selectedThread.libraryName}
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">
+                    {selectedRoleLabel}
+                    {isFullAdmin ? ` · ${selectedThread.libraryName}` : ''}
                   </div>
                 </div>
               </div>
@@ -435,30 +556,32 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                 <a
                   href={`tel:${selectedThread.userPhone.replace(/\s+/g, '')}`}
                   dir="ltr"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-2.5 py-1.5 text-xs font-mono font-semibold text-[#0B57D0] dark:text-blue-400 transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/40 px-2.5 py-1.5 text-[11px] font-mono font-semibold text-[#0B57D0] dark:text-blue-400 transition-colors shrink-0"
                 >
                   <Phone className="w-3.5 h-3.5" />
-                  {selectedThread.userPhone}
+                  <span className="hidden sm:inline">{selectedThread.userPhone}</span>
                 </a>
               )}
-            </div>
+            </header>
 
-            {/* Messages scroll area */}
+            {/* Messages Scroll Area */}
             <div className="relative flex-1 min-h-0">
               <div
                 ref={scrollContainerRef}
                 onScroll={handleMessagesScroll}
-                className="h-full overflow-y-auto overscroll-contain p-4 space-y-2.5 bg-slate-50/50 dark:bg-slate-950/30"
+                className="h-full overflow-y-auto overscroll-contain px-3.5 py-3 space-y-1.5"
               >
                 {loadingMsgs && displayMessages.length === 0 ? (
-                  <div className="flex items-center justify-center py-12 text-xs text-slate-500 gap-2">
+                  <div className="flex h-full items-center justify-center text-xs text-slate-500 gap-2">
                     <Loader2 className="w-4 h-4 animate-spin" />
                     جاري تحميل الرسائل...
                   </div>
                 ) : displayMessages.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-12 text-center space-y-2">
+                  <div className="flex h-full flex-col items-center justify-center text-center space-y-2 px-4">
                     <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-700" />
-                    <div className="text-xs font-semibold text-slate-500">لا توجد رسائل في هذه المحادثة بعد</div>
+                    <div className="text-xs font-semibold text-slate-500">
+                      ابدأ المحادثة مع {selectedThread.userName}
+                    </div>
                   </div>
                 ) : (
                   displayMessages.map((m, idx) => {
@@ -471,30 +594,26 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                       <div
                         key={m.id}
                         className={`flex flex-col ${isMine ? 'items-start' : 'items-end'} ${
-                          sameSenderAsPrev ? 'mt-1' : 'mt-2.5'
+                          sameSenderAsPrev ? 'pt-0.5' : 'pt-2'
                         }`}
                       >
                         <div
-                          className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-2xs ${
+                          className={`max-w-[80%] rounded-2xl px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
                             isMine
                               ? `bg-[#0B57D0] text-white ${sameSenderAsPrev ? 'rounded-tr-md' : 'rounded-br-sm'}`
-                              : `bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 ${
+                              : `bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 ${
                                   sameSenderAsPrev ? 'rounded-tl-md' : 'rounded-bl-sm'
                                 }`
                           }`}
                         >
-                          {!sameSenderAsPrev && (
-                            <div
-                              className={`text-[10px] font-bold mb-0.5 ${
-                                isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
+                          {!sameSenderAsPrev && !isMine && (
+                            <div className="text-[10px] font-bold text-[#0B57D0] dark:text-blue-400 mb-0.5">
                               {m.senderName}
                             </div>
                           )}
                           <p>{m.text}</p>
                           <div
-                            className={`mt-1 flex items-center gap-1.5 text-[10px] ${
+                            className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
                               isMine ? 'text-blue-100/90' : 'text-slate-400 dark:text-slate-500'
                             }`}
                           >
@@ -512,7 +631,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => scrollMessagesToBottom('smooth')}
-                  className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full bg-[#0B57D0] text-white px-3.5 py-1.5 text-xs font-bold shadow-lg hover:bg-[#0842A0] cursor-pointer transition-transform active:scale-95"
+                  className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full bg-[#0B57D0] text-white px-3 py-1.5 text-[11px] font-bold shadow-lg hover:bg-[#0842A0] cursor-pointer"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                   رسائل جديدة
@@ -520,11 +639,11 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Composer */}
+            {/* Pinned Bottom Composer */}
             {canReply && (
               <form
                 onSubmit={handleSendReply}
-                className="p-3 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-2 shrink-0"
+                className="px-3 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-2 shrink-0"
               >
                 <textarea
                   ref={textareaRef}
@@ -533,13 +652,14 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="اكتب رد المكتبة... (Enter للإرسال)"
-                  className="flex-1 min-w-0 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm leading-5 focus:border-[#0B57D0] focus:ring-2 focus:ring-[#0B57D0]/15 focus:outline-none max-h-28 overflow-y-auto"
+                  placeholder="اكتب رسالتك... (Enter للإرسال)"
+                  className="flex-1 min-w-0 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm leading-5 text-slate-900 dark:text-white focus:border-[#0B57D0] focus:ring-2 focus:ring-[#0B57D0]/15 focus:outline-none max-h-[108px] overflow-y-auto"
                 />
                 <button
                   type="submit"
                   disabled={sending || !replyText.trim()}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#0B57D0] px-4 text-xs font-bold text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
+                  className="inline-flex h-10 w-10 sm:w-auto sm:px-4 items-center justify-center gap-1.5 rounded-xl bg-[#0B57D0] text-xs font-bold text-white hover:bg-[#0842A0] disabled:opacity-45 cursor-pointer shrink-0 transition-colors"
+                  aria-label="إرسال"
                 >
                   {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                   <span className="hidden sm:inline">إرسال</span>
@@ -547,8 +667,13 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
               </form>
             )}
           </>
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-2">
+            <MessageCircle className="w-9 h-9 text-slate-300 dark:text-slate-700" />
+            <div className="text-xs font-semibold text-slate-500">اختر محادثة من القائمة لبدء الرد</div>
+          </div>
         )}
-      </div>
+      </section>
     </div>
   );
 };

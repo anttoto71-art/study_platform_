@@ -82,7 +82,7 @@ export const FloatingLibraryChat: React.FC = () => {
   return (
     <>
       {open && (
-        <div className="fixed inset-0 sm:inset-auto sm:bottom-24 sm:left-5 z-50 sm:w-[760px] sm:max-w-[calc(100vw-2.5rem)] flex flex-col bg-white dark:bg-slate-900 sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden h-[100dvh] sm:h-[600px] sm:max-h-[calc(100vh-8rem)]">
+        <div className="fixed inset-0 sm:inset-auto sm:bottom-24 sm:left-5 z-50 w-full sm:w-[820px] sm:max-w-[calc(100vw-2.5rem)] flex flex-col bg-white dark:bg-slate-900 sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden h-[100dvh] sm:h-[min(620px,calc(100dvh-8rem))]">
           {/* Header */}
           <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -108,8 +108,8 @@ export const FloatingLibraryChat: React.FC = () => {
             </button>
           </div>
 
-          {/* Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 bg-slate-50/50 dark:bg-slate-950/30">
+          {/* Body: full-bleed chat inbox with zero nested outer scrollbar */}
+          <div className="flex-1 min-h-0 overflow-hidden">
             <AdminLibraryChatsPanel
               threads={threads}
               actorUid={user.uid}
@@ -117,6 +117,7 @@ export const FloatingLibraryChat: React.FC = () => {
               isFullAdmin={false}
               canReply={true}
               initialThreadId={activeThreadId}
+              layout="floating"
               showToast={showToast}
             />
           </div>
