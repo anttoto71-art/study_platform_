@@ -668,20 +668,32 @@ export const UserLibraryChatsPanel: React.FC<Props> = ({
             {/* Composer */}
             <form
               onSubmit={(e) => void handleSend(e)}
-              className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 flex items-center gap-2 shrink-0"
+              className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-end gap-2 shrink-0"
             >
-              <input
-                type="text"
+              <textarea
+                rows={1}
+                enterKeyHint="send"
                 value={text}
                 onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    const isTouch =
+                      typeof window !== 'undefined' &&
+                      window.matchMedia?.('(pointer: coarse)').matches;
+                    if (!isTouch) {
+                      e.preventDefault();
+                      void handleSend(e);
+                    }
+                  }
+                }}
                 placeholder={`اكتب رسالة إلى ${activeTarget.name}...`}
                 maxLength={1000}
-                className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white dark:focus:bg-slate-900 focus:outline-none"
+                className="flex-1 min-w-0 max-h-[108px] min-h-[40px] resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2 text-base sm:text-sm leading-5 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white dark:focus:bg-slate-900 focus:outline-none overflow-y-auto"
               />
               <button
                 type="submit"
                 disabled={sending || !text.trim()}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B57D0] text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B57D0] text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer"
                 aria-label="إرسال الرسالة"
               >
                 {sending ? (

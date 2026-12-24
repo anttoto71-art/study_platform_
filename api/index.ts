@@ -199,8 +199,287 @@ let pinnedAiKeyIndex: number | null = null;
 let lastActiveAiKeyIndex: number | null = null;
 let lastActiveAiKeyFingerprint: string | null = null;
 
+let lastTelemetrySyncAtMs = 0;
+let lastPersistedTelemetryUpdatedAtMs = 0;
+
 function getCurrentDayKey(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback below
+  }
   return new Date().toISOString().slice(0, 10);
+}
+
+function getAiTelemetryDocUrl(): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID,
+  )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/settings/aiTelemetry`;
+}
+
+async function resolveTelemetryAuthToken(bearerOverride?: string): Promise<string | null> {
+  const saToken = await getServiceAccountAccessToken();
+  if (saToken) return saToken;
+  return bearerOverride || null;
+}
+
+async function hydrateAiTelemetryFromFirestore(
+  bearerOverride?: string,
+  force = false,
+): Promise<void> {
+  const now = Date.now();
+  if (!force && lastTelemetrySyncAtMs > 0 && now - lastTelemetrySyncAtMs < 8_000) {
+    return;
+  }
+  const token = await resolveTelemetryAuthToken(bearerOverride);
+  if (!token) return;
+
+  try {
+    const resp = await fetch(getAiTelemetryDocUrl(), {
+      headers: {Authorization: `Bearer ${token}`},
+      signal: AbortSignal.timeout(4_500),
+    });
+    lastTelemetrySyncAtMs = Date.now();
+    if (!resp.ok) return;
+
+    const json = (await resp.json()) as {
+      fields?: {
+        dayKey?: {stringValue?: string};
+        updatedAtMs?: {integerValue?: string; doubleValue?: number};
+        globalTodayCalls?: {integerValue?: string; doubleValue?: number};
+        pinnedKeyIndex?: {integerValue?: string; nullValue?: null};
+        lastActiveKeyIndex?: {integerValue?: string; nullValue?: null};
+        lastActiveKeyFingerprint?: {stringValue?: string; nullValue?: null};
+        roundRobinCursor?: {integerValue?: string; doubleValue?: number};
+        keysJson?: {stringValue?: string};
+        cooldownsJson?: {stringValue?: string};
+        recentEventsJson?: {stringValue?: string};
+        studentTodayJson?: {stringValue?: string};
+      };
+    };
+    const f = json.fields;
+    if (!f) return;
+
+    const remoteUpdatedMs = Number(f.updatedAtMs?.integerValue ?? f.updatedAtMs?.doubleValue ?? 0) || 0;
+    // If local memory already wrote newer data than Firestore snapshot, do not regress
+    if (!force && remoteUpdatedMs > 0 && remoteUpdatedMs < lastPersistedTelemetryUpdatedAtMs) {
+      return;
+    }
+    if (remoteUpdatedMs > 0) {
+      lastPersistedTelemetryUpdatedAtMs = Math.max(lastPersistedTelemetryUpdatedAtMs, remoteUpdatedMs);
+    }
+
+    const today = getCurrentDayKey();
+    const remoteDayKey = f.dayKey?.stringValue || '';
+    const isSameDay = remoteDayKey === today;
+
+    if (isSameDay) {
+      const remoteGlobal = Number(f.globalTodayCalls?.integerValue ?? f.globalTodayCalls?.doubleValue ?? 0) || 0;
+      dailyAiDate = today;
+      dailyAiCount = Math.max(0, Math.min(1_000_000, Math.round(remoteGlobal)));
+
+      if (f.studentTodayJson?.stringValue) {
+        try {
+          const parsedMap = JSON.parse(f.studentTodayJson.stringValue) as Record<string, number>;
+          if (parsedMap && typeof parsedMap === 'object') {
+            dailyAiByUid.clear();
+            for (const [uid, cnt] of Object.entries(parsedMap)) {
+              const n = Number(cnt);
+              if (uid && Number.isFinite(n) && n > 0) dailyAiByUid.set(uid, Math.round(n));
+            }
+          }
+        } catch {
+          // ignore malformed map
+        }
+      }
+    } else if (dailyAiDate !== today) {
+      dailyAiDate = today;
+      dailyAiCount = 0;
+      dailyAiByUid.clear();
+    }
+
+    if (f.roundRobinCursor) {
+      const rr = Number(f.roundRobinCursor.integerValue ?? f.roundRobinCursor.doubleValue ?? 0);
+      if (Number.isFinite(rr) && rr >= 0) aiKeyRoundRobinCursor = Math.round(rr);
+    }
+
+    if (f.pinnedKeyIndex) {
+      const p = f.pinnedKeyIndex.integerValue !== undefined ? Number(f.pinnedKeyIndex.integerValue) : null;
+      pinnedAiKeyIndex = p !== null && Number.isInteger(p) && p >= 1 && p <= 200 ? p : null;
+    }
+    if (f.lastActiveKeyIndex) {
+      const la = f.lastActiveKeyIndex.integerValue !== undefined ? Number(f.lastActiveKeyIndex.integerValue) : null;
+      lastActiveAiKeyIndex = la !== null && Number.isInteger(la) && la >= 1 && la <= 200 ? la : null;
+    }
+    if (f.lastActiveKeyFingerprint) {
+      lastActiveAiKeyFingerprint = f.lastActiveKeyFingerprint.stringValue || null;
+    }
+
+    if (f.keysJson?.stringValue) {
+      try {
+        const parsedKeys = JSON.parse(f.keysJson.stringValue) as Record<string, Partial<AiKeyTelemetry>>;
+        if (parsedKeys && typeof parsedKeys === 'object') {
+          for (const [fp, raw] of Object.entries(parsedKeys)) {
+            if (!fp || typeof raw !== 'object' || !raw) continue;
+            const entryDay = typeof raw.todayKey === 'string' ? raw.todayKey : remoteDayKey;
+            const keepToday = entryDay === today;
+            aiKeyTelemetryMap.set(fp, {
+              totalCalls: Math.max(0, Number(raw.totalCalls) || 0),
+              successCalls: Math.max(0, Number(raw.successCalls) || 0),
+              failedCalls: Math.max(0, Number(raw.failedCalls) || 0),
+              promptTokens: Math.max(0, Number(raw.promptTokens) || 0),
+              completionTokens: Math.max(0, Number(raw.completionTokens) || 0),
+              totalTokens: Math.max(0, Number(raw.totalTokens) || 0),
+              todayKey: today,
+              todayCalls: keepToday ? Math.max(0, Number(raw.todayCalls) || 0) : 0,
+              todayTokens: keepToday ? Math.max(0, Number(raw.todayTokens) || 0) : 0,
+              latencySumMs: Math.max(0, Number(raw.latencySumMs) || 0),
+              latencyCount: Math.max(0, Number(raw.latencyCount) || 0),
+              lastLatencyMs: typeof raw.lastLatencyMs === 'number' ? raw.lastLatencyMs : null,
+              lastUsedAt: typeof raw.lastUsedAt === 'number' ? raw.lastUsedAt : null,
+              lastSuccessAt: typeof raw.lastSuccessAt === 'number' ? raw.lastSuccessAt : null,
+              lastErrorAt: typeof raw.lastErrorAt === 'number' ? raw.lastErrorAt : null,
+              lastStatus: raw.lastStatus ?? null,
+              lastError: typeof raw.lastError === 'string' ? raw.lastError.slice(0, 200) : null,
+              manuallyDisabled: Boolean(raw.manuallyDisabled),
+              rateLimits: raw.rateLimits && typeof raw.rateLimits === 'object' ? raw.rateLimits : null,
+            });
+          }
+        }
+      } catch {
+        // ignore malformed keys map
+      }
+    }
+
+    if (f.cooldownsJson?.stringValue) {
+      try {
+        const parsedCd = JSON.parse(f.cooldownsJson.stringValue) as Record<string, number>;
+        if (parsedCd && typeof parsedCd === 'object') {
+          aiKeyCooldowns.clear();
+          for (const [fp, until] of Object.entries(parsedCd)) {
+            const ms = Number(until);
+            if (fp && Number.isFinite(ms) && ms > Date.now()) {
+              aiKeyCooldowns.set(fp, ms);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed cooldowns
+      }
+    }
+
+    if (f.recentEventsJson?.stringValue) {
+      try {
+        const parsedEvents = JSON.parse(f.recentEventsJson.stringValue) as AiKeyEvent[];
+        if (Array.isArray(parsedEvents)) {
+          aiKeyEvents.length = 0;
+          for (const ev of parsedEvents.slice(0, 40)) {
+            if (ev && typeof ev === 'object' && typeof ev.detail === 'string') {
+              aiKeyEvents.push(ev);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed events
+      }
+    }
+  } catch {
+    // stay resilient with in-memory fallback
+  }
+}
+
+async function persistAiTelemetryToFirestore(bearerOverride?: string): Promise<void> {
+  const token = await resolveTelemetryAuthToken(bearerOverride);
+  if (!token) return;
+
+  const today = getCurrentDayKey();
+  getTodayAiCount();
+  const now = Date.now();
+
+  const keysObj: Record<string, AiKeyTelemetry> = {};
+  for (const [fp, val] of aiKeyTelemetryMap.entries()) {
+    keysObj[fp] = {
+      ...val,
+      todayKey: val.todayKey === today ? today : today,
+      todayCalls: val.todayKey === today ? val.todayCalls : 0,
+      todayTokens: val.todayKey === today ? val.todayTokens : 0,
+      lastError: val.lastError ? val.lastError.slice(0, 200) : null,
+    };
+  }
+
+  const cooldownObj: Record<string, number> = {};
+  for (const [fp, until] of aiKeyCooldowns.entries()) {
+    if (until > now) cooldownObj[fp] = Math.round(until);
+  }
+
+  const studentObj: Record<string, number> = {};
+  let sCount = 0;
+  for (const [uid, cnt] of dailyAiByUid.entries()) {
+    if (sCount >= 300) break;
+    if (cnt > 0) {
+      studentObj[uid] = Math.round(cnt);
+      sCount += 1;
+    }
+  }
+
+  let keysJson = JSON.stringify(keysObj);
+  if (keysJson.length > 118_000) keysJson = '{}';
+  let cooldownsJson = JSON.stringify(cooldownObj);
+  if (cooldownsJson.length > 19_000) cooldownsJson = '{}';
+  let recentEventsJson = JSON.stringify(aiKeyEvents.slice(0, 40));
+  if (recentEventsJson.length > 39_000) recentEventsJson = JSON.stringify(aiKeyEvents.slice(0, 15));
+  let studentTodayJson = JSON.stringify(studentObj);
+  if (studentTodayJson.length > 39_000) studentTodayJson = '{}';
+
+  const fields: Record<string, unknown> = {
+    schemaVersion: {integerValue: '1'},
+    dayKey: {stringValue: today},
+    updatedAtMs: {integerValue: String(now)},
+    globalTodayCalls: {integerValue: String(Math.max(0, Math.min(1_000_000, Math.round(dailyAiCount))))},
+    pinnedKeyIndex:
+      pinnedAiKeyIndex !== null && pinnedAiKeyIndex >= 1 && pinnedAiKeyIndex <= 200
+        ? {integerValue: String(pinnedAiKeyIndex)}
+        : {nullValue: null},
+    lastActiveKeyIndex:
+      lastActiveAiKeyIndex !== null && lastActiveAiKeyIndex >= 1 && lastActiveAiKeyIndex <= 200
+        ? {integerValue: String(lastActiveAiKeyIndex)}
+        : {nullValue: null},
+    lastActiveKeyFingerprint: lastActiveAiKeyFingerprint
+      ? {stringValue: lastActiveAiKeyFingerprint.slice(0, 32)}
+      : {nullValue: null},
+    roundRobinCursor: {integerValue: String(Math.max(0, Math.min(1_000_000, Math.round(aiKeyRoundRobinCursor))))},
+    keysJson: {stringValue: keysJson},
+    cooldownsJson: {stringValue: cooldownsJson},
+    recentEventsJson: {stringValue: recentEventsJson},
+    studentTodayJson: {stringValue: studentTodayJson},
+  };
+
+  try {
+    const resp = await fetch(getAiTelemetryDocUrl(), {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({fields}),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (resp.ok) {
+      lastPersistedTelemetryUpdatedAtMs = now;
+      lastTelemetrySyncAtMs = now;
+    }
+  } catch {
+    // non-fatal; will retry on next AI call or admin action
+  }
 }
 
 function getAiKeyFingerprint(apiKey: string): string {
@@ -630,8 +909,18 @@ async function callSingleAiEntry(params: {
     if (!resp.ok) {
       let errDetail = '';
       try {
-        const errJson = (await resp.json()) as {error?: {message?: string}};
-        errDetail = errJson?.error?.message || '';
+        const rawErrBody = await resp.text();
+        if (rawErrBody) {
+          try {
+            const errJson = JSON.parse(rawErrBody) as {error?: {message?: string} | string; message?: string};
+            errDetail =
+              (typeof errJson?.error === 'object' ? errJson.error?.message : errJson?.error) ||
+              errJson?.message ||
+              rawErrBody;
+          } catch {
+            errDetail = rawErrBody;
+          }
+        }
       } catch {
         errDetail = '';
       }
@@ -713,6 +1002,8 @@ async function callAiChatWithMeta(params: {
     messages.push({role: 'system', content: systemInstruction});
   }
   messages.push({role: 'user', content: userInput});
+
+  await hydrateAiTelemetryFromFirestore();
 
   const envEntries = getAiKeyEntries();
   const candidates =
@@ -809,6 +1100,7 @@ async function callAiChatWithMeta(params: {
             : `نجح الطلب عبر المفتاح #${entry.index} (${res.meta.totalTokens} توكن)`,
       });
 
+      await persistAiTelemetryToFirestore();
       return res;
     } catch (err) {
       lastErr = err;
@@ -833,6 +1125,7 @@ async function callAiChatWithMeta(params: {
           status: String(telemetry.lastStatus),
           detail: telemetry.lastError || 'خطأ في صيغة الطلب',
         });
+        await persistAiTelemetryToFirestore();
         throw err;
       }
 
@@ -848,6 +1141,7 @@ async function callAiChatWithMeta(params: {
     }
   }
 
+  await persistAiTelemetryToFirestore();
   if (attemptsMade > 1 && lastErr instanceof Error) {
     throw new Error(`${lastErr.message} (all ${attemptsMade} attempted AI keys failed)`);
   }
@@ -993,7 +1287,10 @@ function buildAiAdminStatusSnapshot(platformSettings: CachedPlatformSettings) {
     },
     keys,
     recentEvents: aiKeyEvents,
-    note: 'إحصائيات المفاتيح والكوتا الحية والتثبيت والإيقاف المؤقت محفوظة في ذاكرة الخادم وتُعاد عند إعادة التشغيل البارد (Serverless).',
+    dayKey: getCurrentDayKey(),
+    updatedAtMs: lastPersistedTelemetryUpdatedAtMs || Date.now(),
+    persisted: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()),
+    note: 'القيم محفوظة في قاعدة البيانات على مدار 24 ساعة (بتوقيت القاهرة) وتتحدث لحظياً مع أي تغيير.',
   };
 }
 
@@ -1029,11 +1326,11 @@ if (process.env.VERCEL !== '1') {
 }
 
 let dailyAiCount = 0;
-let dailyAiDate = new Date().toISOString().slice(0, 10);
+let dailyAiDate = getCurrentDayKey();
 const dailyAiByUid = new Map<string, number>();
 
 function getTodayAiCount(): number {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getCurrentDayKey();
   if (today !== dailyAiDate) {
     dailyAiDate = today;
     dailyAiCount = 0;
@@ -1555,6 +1852,7 @@ export function createApiApp(): express.Express {
   // Admin AI Command Center: full safe status snapshot per key
   app.get('/api/admin/ai/status', requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
     const rawToken = req.rawIdToken!;
+    await hydrateAiTelemetryFromFirestore(rawToken, true);
     const platformSettings = await fetchPlatformSettings(rawToken);
     res.json(buildAiAdminStatusSnapshot(platformSettings));
   });
@@ -1569,6 +1867,7 @@ export function createApiApp(): express.Express {
 
     const baseUrl = resolveAiBaseUrl();
     const entries = getAiKeyEntries();
+    await hydrateAiTelemetryFromFirestore(req.rawIdToken!, true);
     if (!baseUrl || entries.length === 0) {
       res.status(503).json({ok: false, error: 'لم يتم ضبط مفاتيح الذكاء الاصطناعي أو AI_BASE_URL على الخادم.'});
       return;
@@ -1676,6 +1975,7 @@ export function createApiApp(): express.Express {
       }
     }
 
+    await persistAiTelemetryToFirestore(req.rawIdToken!);
     const platformSettings = await fetchPlatformSettings(req.rawIdToken!);
     res.json({
       ok: true,
@@ -1686,6 +1986,7 @@ export function createApiApp(): express.Express {
 
   // Admin AI Command Center: pause/resume/pin/unpin/clear_cooldown/reset_stats
   app.post('/api/admin/ai/keys/control', sameOriginGuard, requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
+    await hydrateAiTelemetryFromFirestore(req.rawIdToken!, true);
     const entries = getAiKeyEntries();
     const body = (req.body || {}) as {action?: unknown; keyIndex?: unknown};
     const action = typeof body.action === 'string' ? body.action.trim() : '';
@@ -1848,6 +2149,7 @@ export function createApiApp(): express.Express {
       }
     }
 
+    await persistAiTelemetryToFirestore(req.rawIdToken!);
     const platformSettings = await fetchPlatformSettings(req.rawIdToken!);
     res.json(buildAiAdminStatusSnapshot(platformSettings));
   });
@@ -2351,6 +2653,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    await hydrateAiTelemetryFromFirestore();
     if (platformSettings.aiDailyLimit > 0 && getTodayAiCount() >= platformSettings.aiDailyLimit) {
       res.status(429).json({
         ok: false,
@@ -2735,6 +3038,7 @@ export function createApiApp(): express.Express {
     }
 
     const platformSettings = await fetchPlatformSettings(rawToken);
+    await hydrateAiTelemetryFromFirestore();
     if (platformSettings.aiDailyLimit > 0 && getTodayAiCount() >= platformSettings.aiDailyLimit) {
       res.json({
         ok: true,

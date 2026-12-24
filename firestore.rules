@@ -1560,10 +1560,32 @@ service cloud.firestore {
       allow delete: if isFullAdmin() || isActiveLibrarian();
     }
 
+    function isValidAiTelemetry(data) {
+      return data.keys().hasAll(['schemaVersion', 'dayKey', 'updatedAtMs', 'globalTodayCalls', 'roundRobinCursor', 'keysJson', 'cooldownsJson', 'recentEventsJson', 'studentTodayJson']) &&
+        data.keys().hasOnly(['schemaVersion', 'dayKey', 'updatedAtMs', 'globalTodayCalls', 'pinnedKeyIndex', 'lastActiveKeyIndex', 'lastActiveKeyFingerprint', 'roundRobinCursor', 'keysJson', 'cooldownsJson', 'recentEventsJson', 'studentTodayJson']) &&
+        data.schemaVersion == 1 &&
+        data.dayKey is string && data.dayKey.size() == 10 && data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+        data.globalTodayCalls is int && data.globalTodayCalls >= 0 && data.globalTodayCalls <= 1000000 &&
+        data.roundRobinCursor is int && data.roundRobinCursor >= 0 && data.roundRobinCursor <= 1000000 &&
+        (!('pinnedKeyIndex' in data) || data.pinnedKeyIndex == null || (data.pinnedKeyIndex is int && data.pinnedKeyIndex >= 1 && data.pinnedKeyIndex <= 200)) &&
+        (!('lastActiveKeyIndex' in data) || data.lastActiveKeyIndex == null || (data.lastActiveKeyIndex is int && data.lastActiveKeyIndex >= 1 && data.lastActiveKeyIndex <= 200)) &&
+        (!('lastActiveKeyFingerprint' in data) || data.lastActiveKeyFingerprint == null || isOptString(data.lastActiveKeyFingerprint, 32)) &&
+        isOptString(data.keysJson, 120000) &&
+        isOptString(data.cooldownsJson, 20000) &&
+        isOptString(data.recentEventsJson, 40000) &&
+        isOptString(data.studentTodayJson, 40000);
+    }
+
+    match /settings/aiTelemetry {
+      allow get: if isFullAdmin();
+      allow create, update: if isFullAdmin() && isValidAiTelemetry(incoming());
+    }
+
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']);
-      allow create: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'aiPerStudentDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']);
+      allow get: if isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo', 'aiTelemetry']);
+      allow create: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo', 'aiTelemetry']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isFullAdmin() && isValidId(settingId) && !(settingId in ['liveProviders', 'libraryInfo', 'libraryLogo', 'aiTelemetry']) && isValidPlatformSettings(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['showModelAnswers', 'aiGradingEnabled', 'aiDailyLimit', 'aiPerStudentDailyLimit', 'pdfProtection', 'activityRetentionDays', 'alertPendingThreshold', 'updatedBy', 'updatedAt']);
     }
 
     match /liveProviderUsage/{periodId} {

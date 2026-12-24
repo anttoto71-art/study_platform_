@@ -492,7 +492,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
 
   const shellClass = isFloating
     ? 'h-full w-full flex overflow-hidden bg-white dark:bg-slate-900'
-    : 'h-[min(660px,calc(100dvh-13rem))] min-h-[500px] w-full flex overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs';
+    : 'h-[min(660px,calc(100dvh-11rem))] min-h-[360px] sm:min-h-[500px] w-full flex overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs';
 
   const sidebarVisibilityClass = isFloating
     ? `${mobileShowChat ? 'hidden sm:flex' : 'flex'} w-full sm:w-[250px] shrink-0`
@@ -750,17 +750,18 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
             {canReply && (
               <form
                 onSubmit={handleSendReply}
-                className="px-3 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-2 shrink-0"
+                className="px-2.5 sm:px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-2 shrink-0"
               >
                 <textarea
                   ref={textareaRef}
                   rows={1}
+                  enterKeyHint="send"
                   maxLength={1000}
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="اكتب رسالتك... (Enter للإرسال)"
-                  className="flex-1 min-w-0 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm leading-5 text-slate-900 dark:text-white focus:border-[#0B57D0] focus:ring-2 focus:ring-[#0B57D0]/15 focus:outline-none max-h-[108px] overflow-y-auto"
+                  placeholder="اكتب رسالتك..."
+                  className="flex-1 min-w-0 min-h-[40px] resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-base sm:text-sm leading-5 text-slate-900 dark:text-white focus:border-[#0B57D0] focus:ring-2 focus:ring-[#0B57D0]/15 focus:outline-none max-h-[108px] overflow-y-auto"
                 />
                 <button
                   type="submit"
@@ -768,7 +769,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                   className="inline-flex h-10 w-10 sm:w-auto sm:px-4 items-center justify-center gap-1.5 rounded-xl bg-[#0B57D0] text-xs font-bold text-white hover:bg-[#0842A0] disabled:opacity-45 cursor-pointer shrink-0 transition-colors"
                   aria-label="إرسال"
                 >
-                  {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 rotate-180 sm:rotate-0" />}
                   <span className="hidden sm:inline">إرسال</span>
                 </button>
               </form>

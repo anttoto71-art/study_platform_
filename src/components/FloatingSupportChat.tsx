@@ -222,6 +222,39 @@ export const FloatingSupportChat: React.FC = () => {
     selectedStudentUidRef.current = selectedStudentUid;
   }, [selectedStudentUid]);
 
+  const [mobileViewportStyle, setMobileViewportStyle] = useState<React.CSSProperties | undefined>(undefined);
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') {
+      setMobileViewportStyle(undefined);
+      return;
+    }
+    const update = () => {
+      if (window.innerWidth >= 640) {
+        setMobileViewportStyle(undefined);
+        return;
+      }
+      const vv = window.visualViewport;
+      if (!vv) {
+        setMobileViewportStyle(undefined);
+        return;
+      }
+      setMobileViewportStyle({
+        height: `${Math.round(vv.height)}px`,
+        top: `${Math.round(vv.offsetTop)}px`,
+        bottom: 'auto',
+      });
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('scroll', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('scroll', update);
+    };
+  }, [isOpen]);
+
   const isOnActiveExam = /^\/exams\/[^/]+$/.test(location.pathname);
   const userUid = user?.uid ?? null;
   const studentGradeId = isSupportedGrade(profile?.gradeId ?? 0) ? profile!.gradeId : 4;
@@ -1359,13 +1392,21 @@ export const FloatingSupportChat: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-4 lg:bottom-5 right-3 sm:right-5 z-40 flex flex-col items-end gap-3 max-w-[calc(100vw-1.5rem)]" dir="rtl">
+    <div
+      className={`fixed z-40 flex flex-col items-end gap-3 ${
+        isOpen
+          ? 'inset-0 z-50 sm:inset-auto sm:bottom-4 lg:bottom-5 sm:right-5 sm:max-w-[calc(100vw-1.5rem)]'
+          : 'bottom-4 lg:bottom-5 right-3 sm:right-5 max-w-[calc(100vw-1.5rem)]'
+      }`}
+      dir="rtl"
+    >
       {isOpen && (
         <div
-          className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-w-[calc(100vw-1.5rem)] ${
+          style={mobileViewportStyle}
+          className={`fixed inset-0 z-50 flex flex-col overflow-hidden bg-white shadow-2xl dark:bg-slate-900 h-[100dvh] w-full rounded-none border-0 sm:static sm:z-auto sm:rounded-2xl sm:border sm:border-slate-200 dark:sm:border-slate-800 sm:max-w-[calc(100vw-1.5rem)] ${
             isAdmin || chatSection === 'libraries'
-              ? 'h-[590px] max-h-[82vh] w-[calc(100vw-1.5rem)] sm:w-[760px]'
-              : 'h-[540px] max-h-[80vh] w-[calc(100vw-1.5rem)] sm:w-[400px]'
+              ? 'sm:h-[590px] sm:max-h-[82vh] sm:w-[760px]'
+              : 'sm:h-[540px] sm:max-h-[80vh] sm:w-[400px]'
           }`}
         >
           {/* Header */}
@@ -1928,20 +1969,21 @@ export const FloatingSupportChat: React.FC = () => {
                           </div>
                         )}
 
-                        <div className="flex items-end gap-2">
+                        <div className="flex items-end gap-2 pb-[env(safe-area-inset-bottom)]">
                           <textarea
                             rows={1}
+                            enterKeyHint="send"
                             value={draft}
                             onChange={(e) => setDraft(e.target.value)}
                             onKeyDown={handleKeyDown}
                             placeholder="اكتب رسالتك هنا..."
-                            className="max-h-24 min-h-[38px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
+                            className="max-h-24 min-h-[40px] min-w-0 flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
                           />
                           <button
                             type="button"
                             onClick={() => void handleAdminSend()}
                             disabled={sending || !draft.trim()}
-                            className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white transition hover:bg-emerald-800 disabled:opacity-50"
+                            className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white transition hover:bg-emerald-800 disabled:opacity-50"
                             aria-label="إرسال الرد"
                           >
                             {sending ? (
@@ -2035,21 +2077,22 @@ export const FloatingSupportChat: React.FC = () => {
               </div>
 
               {/* Student Composer */}
-              <div className="border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="border-t border-slate-200 bg-white px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900 shrink-0">
                 <div className="flex items-end gap-2">
                   <textarea
                     rows={1}
+                    enterKeyHint="send"
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={handleKeyDown}
                     placeholder="اكتب سؤالك عن المنصة أو رسالة للإدارة..."
-                    className="max-h-24 min-h-[38px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
+                    className="max-h-24 min-h-[40px] min-w-0 flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
                   />
                   <button
                     type="button"
                     onClick={() => void handleStudentSend()}
                     disabled={sending || !draft.trim()}
-                    className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl bg-[#0B57D0] text-white transition hover:bg-[#0846ab] disabled:opacity-50"
+                    className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-[#0B57D0] text-white transition hover:bg-[#0846ab] disabled:opacity-50"
                     aria-label="إرسال الرسالة"
                   >
                     {sending ? (
@@ -2069,7 +2112,9 @@ export const FloatingSupportChat: React.FC = () => {
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        className="relative flex h-14 w-14 items-center justify-center rounded-full bg-[#0B57D0] text-white shadow-xl transition hover:scale-105 hover:bg-[#0846ab] active:scale-95"
+        className={`relative h-14 w-14 items-center justify-center rounded-full bg-[#0B57D0] text-white shadow-xl transition hover:scale-105 hover:bg-[#0846ab] active:scale-95 ${
+          isOpen ? 'hidden sm:flex' : 'flex'
+        }`}
         aria-label={isOpen ? 'إغلاق المحادثة' : isAdmin ? 'فتح محادثات الطلاب' : 'فتح مساعد المنصة'}
       >
         {isOpen ? <X className="h-6 w-6" /> : <MessageCircle className="h-6 w-6" />}

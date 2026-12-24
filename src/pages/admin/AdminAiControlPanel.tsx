@@ -15,7 +15,7 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react';
-import {doc, serverTimestamp, setDoc} from 'firebase/firestore';
+import {doc, onSnapshot, serverTimestamp, setDoc} from 'firebase/firestore';
 import {authedFetch, db} from '../../lib/firebase';
 import type {AiUsageLog, PlatformSettings} from '../../types';
 import {formatArabicDate} from '../../utils/arabic';
@@ -102,6 +102,9 @@ interface AiAdminStatusResponse {
   };
   keys: AiKeyStatusItem[];
   recentEvents: AiKeyEventItem[];
+  dayKey?: string;
+  updatedAtMs?: number;
+  persisted?: boolean;
   note: string;
 }
 
@@ -199,7 +202,8 @@ export const AdminAiControlPanel: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [testingAll, setTestingAll] = useState(false);
   const [busyKey, setBusyKey] = useState<number | null>(null);
-  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(0);
+  const [autoRefreshSec] = useState<number>(0);
+  const [liveConnected, setLiveConnected] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [aiGradingEnabled, setAiGradingEnabled] = useState(settings.aiGradingEnabled);
@@ -239,11 +243,45 @@ export const AdminAiControlPanel: React.FC<Props> = ({
     void fetchStatus(false);
   }, [fetchStatus]);
 
+  // Real-time sync with Firestore settings/aiTelemetry (fires immediately on any AI call, failover, test, or control)
   useEffect(() => {
-    if (!autoRefreshSec || !isFullAdmin) return;
-    const id = window.setInterval(() => void fetchStatus(true), autoRefreshSec * 1000);
+    if (!isFullAdmin || !userUid) {
+      setLiveConnected(false);
+      return;
+    }
+    let debounceTimer: number | null = null;
+    let firstSnap = true;
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'aiTelemetry'),
+      () => {
+        setLiveConnected(true);
+        if (firstSnap) {
+          firstSnap = false;
+          return;
+        }
+        if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+        debounceTimer = window.setTimeout(() => {
+          debounceTimer = null;
+          void fetchStatus(true);
+        }, 250);
+      },
+      () => {
+        setLiveConnected(false);
+      },
+    );
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      unsub();
+    };
+  }, [isFullAdmin, userUid, fetchStatus]);
+
+  // Keep countdown timers fresh every 30s if a key is cooling down
+  useEffect(() => {
+    if (!isFullAdmin || (!autoRefreshSec && !status?.pool.coolingDown)) return;
+    const sec = autoRefreshSec || 30;
+    const id = window.setInterval(() => void fetchStatus(true), sec * 1000);
     return () => window.clearInterval(id);
-  }, [autoRefreshSec, isFullAdmin, fetchStatus]);
+  }, [autoRefreshSec, isFullAdmin, status?.pool.coolingDown, fetchStatus]);
 
   const handleControl = async (
     action: 'pause' | 'resume' | 'clear_cooldown' | 'pin' | 'unpin' | 'reset_stats',
@@ -381,16 +419,16 @@ export const AdminAiControlPanel: React.FC<Props> = ({
 
         {isFullAdmin && (
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={autoRefreshSec}
-              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
-              aria-label="التحديث التلقائي"
-              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs text-slate-700 dark:text-slate-200"
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-semibold ${
+                liveConnected
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                  : 'border-slate-200 bg-white text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400'
+              }`}
             >
-              <option value={0}>تحديث يدوي</option>
-              <option value={15}>كل 15ث</option>
-              <option value={30}>كل 30ث</option>
-            </select>
+              <span className={`h-1.5 w-1.5 rounded-full ${liveConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+              {liveConnected ? 'تحديث لحظي' : 'جاري المزامنة'}
+            </span>
             <button
               type="button"
               onClick={() => void fetchStatus(false)}
@@ -718,7 +756,8 @@ export const AdminAiControlPanel: React.FC<Props> = ({
               {/* Quiet helper footer + bulk actions */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 px-4 py-3 text-[11px] text-slate-600 dark:text-slate-400">
                 <span>
-                  النظام يبدّل تلقائياً بين المفاتيح المتاحة عند نفاد الكوتا أو حدوث خطأ. يتم حماية المفاتيح ولا تظهر قيمها السرية أبداً.
+                  {status.note || 'محفوظ على مدار 24 ساعة بتوقيت القاهرة ويتحدث لحظياً.'}
+                  {status.dayKey ? ` · اليوم: ${status.dayKey}` : ''}
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   {status.pool.pinnedKeyIndex && (
@@ -748,7 +787,7 @@ export const AdminAiControlPanel: React.FC<Props> = ({
                     className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    تصفير عدادات الجلسة
+                    تصفير العدادات يدوياً
                   </button>
                 </div>
               </div>

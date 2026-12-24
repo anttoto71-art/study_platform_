@@ -16,6 +16,39 @@ export const FloatingLibraryChat: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [threads, setThreads] = useState<LibraryChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [mobileViewportStyle, setMobileViewportStyle] = useState<React.CSSProperties | undefined>(undefined);
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      setMobileViewportStyle(undefined);
+      return;
+    }
+    const update = () => {
+      if (window.innerWidth >= 640) {
+        setMobileViewportStyle(undefined);
+        return;
+      }
+      const vv = window.visualViewport;
+      if (!vv) {
+        setMobileViewportStyle(undefined);
+        return;
+      }
+      setMobileViewportStyle({
+        height: `${Math.round(vv.height)}px`,
+        top: `${Math.round(vv.offsetTop)}px`,
+        bottom: 'auto',
+      });
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('scroll', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('scroll', update);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!user || !isLibrarian || isFullAdmin) {
@@ -101,7 +134,10 @@ export const FloatingLibraryChat: React.FC = () => {
   return (
     <>
       {open && (
-        <div className="fixed inset-0 sm:inset-auto sm:bottom-24 sm:left-5 z-50 w-full sm:w-[820px] sm:max-w-[calc(100vw-2.5rem)] flex flex-col bg-white dark:bg-slate-900 sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden h-[100dvh] sm:h-[min(620px,calc(100dvh-8rem))]">
+        <div
+          style={mobileViewportStyle}
+          className="fixed inset-0 sm:inset-auto sm:bottom-24 sm:left-5 z-50 w-full sm:w-[820px] sm:max-w-[calc(100vw-2.5rem)] flex flex-col bg-white dark:bg-slate-900 sm:rounded-2xl border-0 sm:border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden h-[100dvh] sm:h-[min(620px,calc(100dvh-8rem))]"
+        >
           {/* Header */}
           <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">

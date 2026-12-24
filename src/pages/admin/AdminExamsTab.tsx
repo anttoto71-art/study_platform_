@@ -40,7 +40,7 @@ import {
   type QuestionDifficulty,
   type QuestionType,
 } from '../../types';
-import {parseDocxExam} from '../../utils/docxParser';
+import {detectGradeIdFromArabic, parseDocxExam, type ParsedDocxExam} from '../../utils/docxParser';
 import {normalizeArabicSearch} from '../../utils/arabic';
 import {matchesSubjectName, matchKnownSubject} from '../../components/SubjectBar';
 import {triggerPushToStudents} from '../../utils/browserNotifications';
@@ -115,15 +115,33 @@ function stripExamFileExtension(fileName: string): string {
 }
 
 function detectGradeFromText(raw: string): number | null {
-  const n = normalizeArabicSearch(raw);
-  if (!n) return null;
-  if (/(?:رابع|رابعه|\bب\s*4\b|\bb_4\b|\bg_4\b|صف\s*4|\b4\s*ابتدا)/.test(n)) return 4;
-  if (/(?:خامس|خامسه|\bب\s*5\b|\bb_5\b|\bg_5\b|صف\s*5|\b5\s*ابتدا)/.test(n)) return 5;
-  if (/(?:سادس|سادسه|\bب\s*6\b|\bb_6\b|\bg_6\b|صف\s*6|\b6\s*ابتدا)/.test(n)) return 6;
-  if (/(?:(?:اول|اولي)\s*اعداد|\b1\s*اعداد|\ba_1\b|\bg_7\b)/.test(n)) return 7;
-  if (/(?:(?:ثاني|ثانيه|تاني|تانيه)\s*اعداد|\b2\s*اعداد|\ba_2\b|\bg_8\b)/.test(n)) return 8;
-  if (/(?:(?:ثالث|ثالثه|تالت|تالته)\s*اعداد|\b3\s*اعداد|\ba_3\b|\bg_9\b)/.test(n)) return 9;
-  return null;
+  return detectGradeIdFromArabic(raw);
+}
+
+function buildAutoExamTitle(parsed: ParsedDocxExam, fallbackFileName: string, resolvedSubject: string): string {
+  const baseTitle = (parsed.title || '').trim() || stripExamFileExtension(fallbackFileName).replace(/[_-]+/g, ' ').trim();
+  const normBase = normalizeArabicSearch(baseTitle);
+  const parts: string[] = [baseTitle];
+
+  if (resolvedSubject) {
+    const normSubj = normalizeArabicSearch(resolvedSubject).replace(/^ال/, '');
+    if (normSubj.length >= 2 && !normBase.includes(normSubj)) {
+      parts.push(resolvedSubject);
+    }
+  }
+
+  const termYearParts: string[] = [];
+  if (parsed.term && !normBase.includes(normalizeArabicSearch(parsed.term))) {
+    termYearParts.push(parsed.term);
+  }
+  if (parsed.academicYear && !baseTitle.includes(parsed.academicYear)) {
+    termYearParts.push(parsed.academicYear);
+  }
+  if (termYearParts.length > 0) {
+    parts.push(termYearParts.join(' '));
+  }
+
+  return parts.join(' – ').slice(0, 140);
 }
 
 function detectExamTypeFromText(raw: string): ExamType | null {
@@ -271,6 +289,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [parsingDocx, setParsingDocx] = useState(false);
   const [parsedBy, setParsedBy] = useState<'ai' | 'local' | null>(null);
+  const [autoMetaSummary, setAutoMetaSummary] = useState<string>('');
   const [questions, setQuestions] = useState<ExamQuestion[]>([emptyQuestion('q_1')]);
 
   // Question Bank pull modal
@@ -349,6 +368,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setSyncTeacherUnmatched(false);
     setDriveUploadFailedConfirm(null);
     setDurationMinutes(30);
+    setAutoMetaSummary('');
     setAvailableFromStr('');
     setAvailableUntilStr('');
     setPublishAtStr('');
@@ -516,6 +536,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setQuestions([emptyQuestion('q_1')]);
     setWarnings([]);
     setParsedBy(null);
+    setAutoMetaSummary('');
 
     const isPdf = item.name.toLowerCase().endsWith('.pdf') || item.mimeType === 'application/pdf';
     if (isPdf) {
@@ -551,10 +572,31 @@ export const AdminExamsTab: React.FC<Props> = ({
       setWarnings(parsed.warnings || []);
       setParsedBy(parsed.parsedBy || 'local');
       if (parsed.durationMinutes > 0) setDurationMinutes(parsed.durationMinutes);
-      if (!matchedSubj && !item.subject && parsed.subject) {
-        const detectedMatch = detectSubjectExact(parsed.subject, activeSubjectNames);
-        if (detectedMatch) setSubject(detectedMatch);
+      const hintText = `${stripExamFileExtension(item.name)} ${parsed.title || ''} ${parsed.headerText || ''}`;
+      const detectedSubj =
+        (!matchedSubj && !item.subject && parsed.subject
+          ? detectSubjectExact(parsed.subject, activeSubjectNames) || matchKnownSubject(parsed.subject, activeSubjectNames)
+          : null) ||
+        matchedSubj ||
+        item.subject;
+      if (detectedSubj && !matchedSubj && !item.subject) {
+        setSubject(detectedSubj);
       }
+      const detectedGrade = parsed.gradeId ?? detectGradeFromText(hintText);
+      if (detectedGrade !== null && availableGrades.some((g) => g.id === detectedGrade)) {
+        setGradeId(detectedGrade);
+      }
+      const detectedType = parsed.examType ?? detectExamTypeFromText(hintText);
+      if (detectedType !== null) setExamType(detectedType);
+      setTitle(buildAutoExamTitle(parsed, item.name, detectedSubj || parsed.subject || ''));
+      const metaBits = [
+        detectedSubj || parsed.subject,
+        detectedGrade !== null ? getGradeName(detectedGrade) : '',
+        parsed.term || '',
+        parsed.academicYear || '',
+        parsed.durationMinutes > 0 ? `${parsed.durationMinutes} دقيقة` : '',
+      ].filter(Boolean);
+      setAutoMetaSummary(metaBits.join(' · '));
       if (parsed.warnings?.length) {
         showToast(`تم قراءة «${item.name}» مع ${parsed.warnings.length} تنبيهات — راجع قبل الموافقة`, 'info');
       }
@@ -702,18 +744,24 @@ export const AdminExamsTab: React.FC<Props> = ({
     try {
       const parsed = await parseDocxExam(file);
       const cleanFileTitle = stripExamFileExtension(file.name);
-      const hintText = `${cleanFileTitle} ${parsed.title || ''}`;
-      const detectedGrade = detectGradeFromText(hintText);
-      const detectedType = detectExamTypeFromText(hintText);
+      const hintText = `${cleanFileTitle} ${parsed.title || ''} ${parsed.headerText || ''}`;
+      const detectedGrade = parsed.gradeId ?? detectGradeFromText(hintText);
+      const detectedType = parsed.examType ?? detectExamTypeFromText(hintText);
       const detectedSubj =
         detectSubjectExact(parsed.subject, activeSubjectNames) ||
         detectSubjectExact(hintText, activeSubjectNames) ||
-        matchKnownSubject(parsed.subject, activeSubjectNames);
+        matchKnownSubject(parsed.subject, activeSubjectNames) ||
+        parsed.subject ||
+        availableSubjects[0] ||
+        '';
+      const autoTitle = buildAutoExamTitle(parsed, file.name, detectedSubj);
 
       setEditingExamId(null);
-      setTitle(cleanFileTitle);
+      setTitle(autoTitle);
       setSubject(detectedSubj);
-      if (detectedGrade !== null) setGradeId(detectedGrade);
+      if (detectedGrade !== null && availableGrades.some((g) => g.id === detectedGrade)) {
+        setGradeId(detectedGrade);
+      }
       if (detectedType !== null) setExamType(detectedType);
       setDurationMinutes(
         parsed.durationMinutes > 0
@@ -729,16 +777,61 @@ export const AdminExamsTab: React.FC<Props> = ({
       setPendingDocxFile(file);
       setWarnings(parsed.warnings);
       setParsedBy(parsed.parsedBy || 'local');
+      const metaBits = [
+        detectedSubj,
+        detectedGrade !== null ? getGradeName(detectedGrade) : '',
+        parsed.term || '',
+        parsed.academicYear || '',
+        parsed.durationMinutes > 0 ? `${parsed.durationMinutes} دقيقة` : '',
+      ].filter(Boolean);
+      setAutoMetaSummary(metaBits.join(' · '));
       if (parsed.questions.length > 0) setQuestions(parsed.questions);
       setShowCreator(true);
       scrollToForm();
       const answeredCount = parsed.questions.filter((q) => q.correctAnswer.trim().length > 0).length;
       showToast(
-        `تم استخراج ${parsed.questions.length} سؤال (${answeredCount} بإجابة جاهزة) وتعبئة بيانات الامتحان تلقائيًا — راجع ثم أكد الحفظ`,
+        `تم استخراج ${parsed.questions.length} سؤال (${answeredCount} بإجابة جاهزة) وتعبئة بيانات الملف تلقائيًا بدون AI — راجع ثم أكد الحفظ`,
         answeredCount === parsed.questions.length && parsed.questions.length > 0 ? 'success' : 'info',
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'تعذر قراءة ملف Word', 'error');
+    } finally {
+      setParsingDocx(false);
+    }
+  };
+
+  const handleReparseWithAi = async () => {
+    if (!pendingDocxFile || parsingDocx) return;
+    setParsingDocx(true);
+    try {
+      const parsed = await parseDocxExam(pendingDocxFile, {forceAi: true});
+      const cleanFileTitle = stripExamFileExtension(pendingDocxFile.name);
+      const hintText = `${cleanFileTitle} ${parsed.title || ''} ${parsed.headerText || ''}`;
+      const detectedSubj =
+        detectSubjectExact(parsed.subject, activeSubjectNames) ||
+        detectSubjectExact(hintText, activeSubjectNames) ||
+        matchKnownSubject(parsed.subject, activeSubjectNames) ||
+        parsed.subject ||
+        subject;
+      const detectedGrade = parsed.gradeId ?? detectGradeFromText(hintText);
+      const detectedType = parsed.examType ?? detectExamTypeFromText(hintText);
+      if (parsed.questions.length > 0) setQuestions(parsed.questions);
+      if (parsed.durationMinutes > 0) setDurationMinutes(parsed.durationMinutes);
+      if (detectedSubj) setSubject(detectedSubj);
+      if (detectedGrade !== null && availableGrades.some((g) => g.id === detectedGrade)) {
+        setGradeId(detectedGrade);
+      }
+      if (detectedType !== null) setExamType(detectedType);
+      setTitle(buildAutoExamTitle(parsed, pendingDocxFile.name, detectedSubj));
+      setWarnings(parsed.warnings || []);
+      setParsedBy(parsed.parsedBy || 'local');
+      if (parsed.parsedBy === 'ai') {
+        showToast(`تمت إعادة استخراج ${parsed.questions.length} سؤال بالذكاء الاصطناعي`, 'success');
+      } else {
+        showToast('تعذر التحليل بالذكاء الاصطناعي — تم الاحتفاظ بالتحليل المحلي', 'info');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر إعادة التحليل بالذكاء الاصطناعي', 'error');
     } finally {
       setParsingDocx(false);
     }
@@ -1373,7 +1466,7 @@ export const AdminExamsTab: React.FC<Props> = ({
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">إدارة الامتحانات</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            ارفع أي ملف Word (.docx) يحتوي على الأسئلة وإجاباتها ليُقرأ تلقائيًا، أو أنشئ وعدّل الامتحانات مباشرة.
+            ارفع ملف Word (.docx) ليُقرأ محليًا فورًا بدون استهلاك كوتا الذكاء الاصطناعي، مع إمكانية التحليل الذكي الاختياري عند الحاجة.
           </p>
         </div>
 
@@ -1659,22 +1752,39 @@ export const AdminExamsTab: React.FC<Props> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                 {questions.length} سؤال · إجمالي الدرجات: {liveMarksTotal}
                 {missingAnswersCount > 0 ? ` · ${missingAnswersCount} سؤال بدون إجابة` : ' · جميع الإجابات جاهزة'}
-                {parsedBy ? (parsedBy === 'ai' ? ' · استخراج ذكي تلقائي' : ' · استخراج محلي') : ''}
+                {parsedBy ? (parsedBy === 'ai' ? ' · استخراج ذكي (AI)' : ' · استخراج محلي (بدون AI)') : ''}
               </p>
+              {autoMetaSummary && (
+                <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 mt-1">
+                  تمت التعبئة التلقائية من الملف: {autoMetaSummary}
+                </p>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setShowCreator(false);
-                resetForm();
-                if (activeDriveSyncFile) {
-                  stopDriveExamSync({approved: driveSyncApproved, skipped: driveSyncSkipped});
-                }
-              }}
-              className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-            >
-              {activeDriveSyncFile ? 'إيقاف المزامنة' : 'إلغاء'}
-            </button>
+            <div className="flex items-center gap-3">
+              {canManage && pendingDocxFile && (
+                <button
+                  type="button"
+                  disabled={parsingDocx}
+                  onClick={() => void handleReparseWithAi()}
+                  className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline disabled:opacity-50 cursor-pointer"
+                >
+                  {parsingDocx ? 'جاري التحليل بالـ AI...' : 'إعادة التحليل بالـ AI'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreator(false);
+                  resetForm();
+                  if (activeDriveSyncFile) {
+                    stopDriveExamSync({approved: driveSyncApproved, skipped: driveSyncSkipped});
+                  }
+                }}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                {activeDriveSyncFile ? 'إيقاف المزامنة' : 'إلغاء'}
+              </button>
+            </div>
           </div>
 
           {warnings.length > 0 && (
