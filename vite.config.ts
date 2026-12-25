@@ -122,10 +122,25 @@ export default defineConfig(() => {
       },
     ],
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'react-router-dom', 'recharts'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'lucide-react',
+        'react-router-dom',
+        'recharts',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        'firebase/storage',
+        'livekit-client',
+        'mammoth',
+      ],
     },
     resolve: {
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'react-router-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
