@@ -1,16 +1,20 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  AlignJustify,
+  Camera,
   ChevronLeft,
   ChevronRight,
   Eraser,
+  FileText,
   Grid3x3,
   ImagePlus,
+  Loader2,
   PenTool,
   Square,
   Trash2,
   Undo2,
-  AlignJustify,
 } from 'lucide-react';
+import {openPdfForWhiteboard, type LoadedPdfSession} from '../utils/pdfRender';
 
 type BoardBg = 'blank' | 'lined' | 'grid';
 type BoardTool = 'pen' | 'eraser';
@@ -28,7 +32,11 @@ interface Stroke {
 }
 
 interface PageState {
-  image: HTMLImageElement | null;
+  image: CanvasImageSource | null;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  pdfSession?: LoadedPdfSession;
+  pdfPageNumber?: number;
   strokes: Stroke[];
 }
 
@@ -56,7 +64,7 @@ export interface MeetingWhiteboardProps {
   onStop: () => void;
 }
 
-function drawBackground(ctx: CanvasRenderingContext2D, bg: BoardBg, image: HTMLImageElement | null) {
+function drawBackground(ctx: CanvasRenderingContext2D, bg: BoardBg, page: PageState) {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
@@ -91,13 +99,13 @@ function drawBackground(ctx: CanvasRenderingContext2D, bg: BoardBg, image: HTMLI
     }
   }
 
-  if (image) {
-    const scale = Math.min(CANVAS_W / image.naturalWidth, CANVAS_H / image.naturalHeight);
-    const w = image.naturalWidth * scale;
-    const h = image.naturalHeight * scale;
+  if (page.image && page.naturalWidth && page.naturalHeight) {
+    const scale = Math.min(CANVAS_W / page.naturalWidth, CANVAS_H / page.naturalHeight);
+    const w = page.naturalWidth * scale;
+    const h = page.naturalHeight * scale;
     const x = (CANVAS_W - w) / 2;
     const y = (CANVAS_H - h) / 2;
-    ctx.drawImage(image, x, y, w, h);
+    ctx.drawImage(page.image, x, y, w, h);
   }
 }
 
@@ -129,11 +137,15 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const pagesRef = useRef<PageState[]>([{image: null, strokes: []}]);
+  const pdfSessionsRef = useRef<LoadedPdfSession[]>([]);
   const activeStrokeRef = useRef<Stroke | null>(null);
   const bgRef = useRef<BoardBg>('blank');
   const pageIndexRef = useRef(0);
   const readyCalledRef = useRef(false);
+  const heartbeatToggleRef = useRef(false);
 
   const [tool, setTool] = useState<BoardTool>('pen');
   const [color, setColor] = useState<string>(PEN_COLORS[1].value);
@@ -141,6 +153,8 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
   const [bg, setBg] = useState<BoardBg>('blank');
   const [pageIndex, setPageIndex] = useState(0);
   const [pageCount, setPageCount] = useState(1);
+  const [loadingPdf, setLoadingPdf] = useState(false);
+  const [boardError, setBoardError] = useState<string | null>(null);
 
   bgRef.current = bg;
   pageIndexRef.current = pageIndex;
@@ -151,7 +165,7 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const page = pagesRef.current[pageIndexRef.current] || {image: null, strokes: []};
-    drawBackground(ctx, bgRef.current, page.image);
+    drawBackground(ctx, bgRef.current, page);
     for (const s of page.strokes) {
       drawStroke(ctx, s);
     }
@@ -160,9 +174,58 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
     }
   }, []);
 
+  // Ensure the active PDF page image is rendered on demand before drawing
+  const ensureCurrentPdfPageRendered = useCallback(async (idx: number) => {
+    const page = pagesRef.current[idx];
+    if (!page || !page.pdfSession || !page.pdfPageNumber || page.image) return;
+    setLoadingPdf(true);
+    setBoardError(null);
+    try {
+      const rendered = await page.pdfSession.renderPageToCanvas(page.pdfPageNumber, CANVAS_W);
+      page.image = rendered;
+      page.naturalWidth = rendered.width;
+      page.naturalHeight = rendered.height;
+      if (pageIndexRef.current === idx) {
+        redraw();
+      }
+    } catch {
+      setBoardError('تعذر عرض صفحة ملف الـ PDF. جرّب ملفًا آخر أو حوّله لصور.');
+    } finally {
+      setLoadingPdf(false);
+    }
+  }, [redraw]);
+
   useEffect(() => {
     redraw();
-  }, [bg, pageIndex, pageCount, redraw]);
+    void ensureCurrentPdfPageRendered(pageIndex);
+  }, [bg, pageIndex, pageCount, redraw, ensureCurrentPdfPageRendered]);
+
+  // Continuous invisible pixel heartbeat so canvas.captureStream keeps emitting frames
+  // on Android Chrome & iOS Safari even when the presenter lifts their finger and stops drawing.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      heartbeatToggleRef.current = !heartbeatToggleRef.current;
+      ctx.save();
+      ctx.fillStyle = heartbeatToggleRef.current ? '#fefefe' : '#ffffff';
+      ctx.fillRect(CANVAS_W - 2, CANVAS_H - 2, 2, 2);
+      ctx.restore();
+    }, 350);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Cleanup any open PDF document proxies on unmount
+  useEffect(() => {
+    return () => {
+      for (const s of pdfSessionsRef.current) {
+        s.destroy();
+      }
+      pdfSessionsRef.current = [];
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -174,10 +237,18 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
 
   const loadFiles = useCallback(
     async (files: FileList | File[]) => {
-      const list = Array.from(files).filter((f) => f.type.startsWith('image/')).slice(0, 20);
-      if (list.length === 0) return;
-      const loaded: HTMLImageElement[] = [];
-      for (const file of list) {
+      const all = Array.from(files);
+      const pdfFiles = all.filter(
+        (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
+      );
+      const imageFiles = all.filter((f) => f.type.startsWith('image/')).slice(0, 20);
+      if (pdfFiles.length === 0 && imageFiles.length === 0) return;
+
+      setBoardError(null);
+      const newPages: PageState[] = [];
+
+      // Load images
+      for (const file of imageFiles) {
         const img = await new Promise<HTMLImageElement | null>((resolve) => {
           const url = URL.createObjectURL(file);
           const el = new Image();
@@ -191,26 +262,63 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
           };
           el.src = url;
         });
-        if (img) loaded.push(img);
+        if (img) {
+          newPages.push({
+            image: img,
+            naturalWidth: img.naturalWidth,
+            naturalHeight: img.naturalHeight,
+            strokes: [],
+          });
+        }
       }
-      if (loaded.length === 0) return;
+
+      // Load PDFs lazily (on-demand page rendering to protect mobile memory)
+      if (pdfFiles.length > 0) {
+        setLoadingPdf(true);
+        try {
+          for (const pdfFile of pdfFiles.slice(0, 3)) {
+            const session = await openPdfForWhiteboard(pdfFile);
+            pdfSessionsRef.current.push(session);
+            const count = Math.min(80, Math.max(1, session.numPages));
+            for (let p = 1; p <= count; p += 1) {
+              newPages.push({
+                image: null,
+                pdfSession: session,
+                pdfPageNumber: p,
+                strokes: [],
+              });
+            }
+          }
+        } catch (err) {
+          console.warn('PDF load for whiteboard failed:', err);
+          setBoardError('تعذر فتح ملف الـ PDF. تأكد أنه غير محمي بكلمة سر أو اختر صور الصفحات.');
+        } finally {
+          setLoadingPdf(false);
+        }
+      }
+
+      if (newPages.length === 0) return;
+
       const isSingleEmpty =
         pagesRef.current.length === 1 &&
         !pagesRef.current[0].image &&
+        !pagesRef.current[0].pdfSession &&
         pagesRef.current[0].strokes.length === 0;
-      const newPages: PageState[] = loaded.map((image) => ({image, strokes: []}));
+
+      let targetIdx = 0;
       if (isSingleEmpty) {
         pagesRef.current = newPages;
-        setPageIndex(0);
+        targetIdx = 0;
       } else {
-        const startIdx = pagesRef.current.length;
+        targetIdx = pagesRef.current.length;
         pagesRef.current = [...pagesRef.current, ...newPages];
-        setPageIndex(startIdx);
       }
       setPageCount(pagesRef.current.length);
+      setPageIndex(targetIdx);
+      await ensureCurrentPdfPageRendered(targetIdx);
       requestAnimationFrame(redraw);
     },
-    [redraw],
+    [ensureCurrentPdfPageRendered, redraw],
   );
 
   useEffect(() => {
@@ -375,7 +483,7 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            title="عرض صورة أو صفحة كتاب"
+            title="عرض صورة أو صور متعددة"
             className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-600 px-2 text-[10px] font-bold text-white cursor-pointer"
           >
             <ImagePlus className="w-3.5 h-3.5" />
@@ -386,6 +494,47 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
             type="file"
             accept="image/*"
             multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) void loadFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => pdfInputRef.current?.click()}
+            title="عرض ملف PDF أو ملزمة"
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-600 px-2 text-[10px] font-bold text-white cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">PDF</span>
+          </button>
+          <input
+            ref={pdfInputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) void loadFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => cameraInputRef.current?.click()}
+            title="تصوير صفحة كتاب بالكاميرا"
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-amber-600/90 hover:bg-amber-600 px-2 text-[10px] font-bold text-white cursor-pointer"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">تصوير</span>
+          </button>
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
             className="hidden"
             onChange={(e) => {
               if (e.target.files) void loadFiles(e.target.files);
@@ -411,8 +560,15 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
           </button>
         </div>
 
-        {/* Page navigation + Stop */}
+        {/* Page navigation + Live badge + Stop */}
         <div className="flex items-center gap-1 shrink-0">
+          <span
+            title="البث مستمر ولن يختفي عند رفع اليد"
+            className="hidden sm:inline-flex items-center gap-1 rounded-md bg-emerald-500/15 border border-emerald-500/35 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-300 ml-1"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            بث مستمر
+          </span>
           <button
             type="button"
             disabled={pageIndex <= 0}
@@ -446,8 +602,27 @@ export const MeetingWhiteboard: React.FC<MeetingWhiteboardProps> = ({
         </div>
       </div>
 
+      {boardError && (
+        <div className="bg-amber-950/90 border-b border-amber-700/70 px-3 py-1 text-[11px] font-semibold text-amber-200 flex items-center justify-between gap-2 shrink-0">
+          <span>{boardError}</span>
+          <button
+            type="button"
+            onClick={() => setBoardError(null)}
+            className="underline cursor-pointer shrink-0"
+          >
+            إخفاء
+          </button>
+        </div>
+      )}
+
       {/* Live Canvas Stage */}
-      <div className="flex-1 min-h-0 w-full flex items-center justify-center bg-slate-950 p-1.5 sm:p-2 overflow-hidden">
+      <div className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-slate-950 p-1.5 sm:p-2 overflow-hidden">
+        {loadingPdf && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/75 text-white gap-2 text-xs font-bold">
+            <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
+            جاري تجهيز صفحة الـ PDF...
+          </div>
+        )}
         <canvas
           ref={canvasRef}
           width={CANVAS_W}

@@ -208,6 +208,8 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
             enableWelcomePage: false,
             startWithAudioMuted: !isHost,
             startWithVideoMuted: true,
+            enableLayerSuspension: false,
+            disableSuspendVideo: true,
             enableNoAudioDetection: true,
             enableNoisyMicDetection: true,
             requireDisplayName: false,

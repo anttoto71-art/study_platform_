@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   Camera,
   ExternalLink,
+  FileText,
   Hand,
   ImagePlus,
   Maximize2,
@@ -15,6 +16,7 @@ import {
   PhoneOff,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Users,
   Video,
   VideoOff,
@@ -71,6 +73,7 @@ interface ParticipantTileData {
   isLocal: boolean;
   isMirrored?: boolean;
   isScreenShare: boolean;
+  isTrackMuted?: boolean;
   isSpeaking: boolean;
   videoTrack: Track | null;
   audioTrack: Track | null;
@@ -112,10 +115,25 @@ const MediaTile: React.FC<{tile: ParticipantTileData; compact?: boolean}> = ({ti
     const track = tile.videoTrack;
     if (!el || !track) return;
     track.attach(el);
+    const tryPlay = () => {
+      void el.play().catch(() => {});
+    };
+    tryPlay();
+    el.addEventListener('loadedmetadata', tryPlay);
     return () => {
+      el.removeEventListener('loadedmetadata', tryPlay);
       track.detach(el);
     };
   }, [tile.videoTrack]);
+
+  // Keep remote screen share video playing smoothly whenever it unmutes or resumes frames
+  useEffect(() => {
+    if (!tile.isScreenShare || tile.isTrackMuted) return;
+    const el = videoRef.current;
+    if (el && el.paused) {
+      void el.play().catch(() => {});
+    }
+  }, [tile.isScreenShare, tile.isTrackMuted]);
 
   useEffect(() => {
     if (tile.isLocal) return;
@@ -224,7 +242,10 @@ function buildRoomSnapshot(
 
     const camTrack = camPub?.track && !camPub.isMuted ? camPub.track : null;
     const micTrack = micPub?.track && !micPub.isMuted ? micPub.track : null;
-    const screenTrack = screenPub?.track && !screenPub.isMuted ? screenPub.track : null;
+    // CRITICAL: Never hide an active screen share just because isMuted flips true when a mobile
+    // presenter stops touching/moving the screen for a few seconds. Keep it visible until ended/unpublished.
+    const screenEnded = screenPub?.track?.mediaStreamTrack?.readyState === 'ended';
+    const screenTrack = screenPub?.track && !screenEnded ? screenPub.track : null;
     const screenAudioTrack = screenAudioPub?.track && !screenAudioPub.isMuted ? screenAudioPub.track : null;
 
     participants.push({
@@ -247,6 +268,7 @@ function buildRoomSnapshot(
         isLocal,
         isMirrored: false,
         isScreenShare: true,
+        isTrackMuted: Boolean(screenPub?.isMuted),
         isSpeaking: false,
         videoTrack: screenTrack,
         audioTrack: screenAudioTrack,
@@ -294,15 +316,25 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const roomRef = useRef<Room | null>(null);
   const rawScreenTrackRef = useRef<LocalVideoTrack | null>(null);
+  const rearCamScreenTrackRef = useRef<LocalVideoTrack | null>(null);
   const whiteboardTrackRef = useRef<LocalVideoTrack | null>(null);
   const whiteboardKeepAliveRef = useRef<number | null>(null);
+  const wakeLockRef = useRef<{release: () => Promise<void>} | null>(null);
   const imagePickerRef = useRef<HTMLInputElement | null>(null);
+  const pdfPickerRef = useRef<HTMLInputElement | null>(null);
+  const cameraSnapRef = useRef<HTMLInputElement | null>(null);
   const camFacingRef = useRef<'user' | 'environment'>('user');
   const onLiveChatDataRef = useRef(onLiveChatData);
   onLiveChatDataRef.current = onLiveChatData;
 
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isIOSDevice =
+    typeof navigator !== 'undefined' &&
+    (/iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+  const isAndroidDevice = /Android/i.test(ua);
+  const isInAppWebView = /FBAN|FBAV|Instagram|Telegram|WhatsApp|Line\/|Twitter|\bwv\b/i.test(ua);
   const isMobileDevice =
-    typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    isIOSDevice || isAndroidDevice || /Mobile/i.test(ua);
   const supportsDisplayMedia =
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices) &&
@@ -328,6 +360,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
   const [camOn, setCamOn] = useState(false);
   const [camFacing, setCamFacing] = useState<'user' | 'environment'>('user');
   const [screenOn, setScreenOn] = useState(false);
+  const [rearCamScreenOn, setRearCamScreenOn] = useState(false);
   const [screenBusy, setScreenBusy] = useState(false);
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
@@ -364,14 +397,64 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     const lp: LocalParticipant = r.localParticipant;
     setMicOn(lp.isMicrophoneEnabled);
     setCamOn(lp.isCameraEnabled);
-    setScreenOn(lp.isScreenShareEnabled);
+    const localScreenPub = lp.getTrackPublication(Track.Source.ScreenShare) as TrackPublication | undefined;
+    const localScreenAlive = Boolean(
+      localScreenPub?.track && localScreenPub.track.mediaStreamTrack?.readyState !== 'ended',
+    );
+    setScreenOn(
+      localScreenAlive ||
+        Boolean(whiteboardTrackRef.current) ||
+        Boolean(rawScreenTrackRef.current) ||
+        Boolean(rearCamScreenTrackRef.current),
+    );
+    setRearCamScreenOn(Boolean(rearCamScreenTrackRef.current));
   }, [isHost, resolvedLocalRole, localAvatarUrl]);
+
+  // Screen Wake Lock while sharing so mobile screens don't dim/lock and drop the share
+  const acquireWakeLock = useCallback(async () => {
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: {request: (type: 'screen') => Promise<{release: () => Promise<void>}>};
+      };
+      if (!nav.wakeLock || wakeLockRef.current) return;
+      wakeLockRef.current = await nav.wakeLock.request('screen');
+    } catch {
+      // Ignored on unsupported browsers or restricted contexts
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    const wl = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (wl) {
+      void wl.release().catch(() => {});
+    }
+  }, []);
+
+  const isAnyLocalShareActive = screenOn || whiteboardOpen || rearCamScreenOn;
+  useEffect(() => {
+    if (!isAnyLocalShareActive) {
+      releaseWakeLock();
+      return;
+    }
+    void acquireWakeLock();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [isAnyLocalShareActive, acquireWakeLock, releaseWakeLock]);
 
   useEffect(() => {
     let disposed = false;
+    // Disable adaptiveStream & dynacast so mobile/static screen shares are never paused or hidden
     const room = new Room({
-      adaptiveStream: true,
-      dynacast: true,
+      adaptiveStream: false,
+      dynacast: false,
     });
     roomRef.current = room;
 
@@ -464,10 +547,67 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
         rawScreenTrackRef.current.stop();
         rawScreenTrackRef.current = null;
       }
+      if (rearCamScreenTrackRef.current) {
+        rearCamScreenTrackRef.current.stop();
+        rearCamScreenTrackRef.current = null;
+      }
+      releaseWakeLock();
       roomRef.current = null;
       void room.disconnect();
     };
-  }, [url, token, isHost, refreshView, onLeave, onError, onRegisterDataSender]);
+  }, [url, token, isHost, refreshView, onLeave, onError, onRegisterDataSender, releaseWakeLock]);
+
+  const publishScreenLocalTrack = useCallback(
+    async (localTrack: LocalVideoTrack) => {
+      const r = roomRef.current;
+      if (!r) throw new Error('الغرفة غير متصلة حاليًا.');
+      try {
+        (localTrack.mediaStreamTrack as MediaStreamTrack & {contentHint?: string}).contentHint = 'detail';
+      } catch {
+        // ignore unsupported contentHint
+      }
+      const pubOptions = {
+        source: Track.Source.ScreenShare,
+        simulcast: false,
+        videoEncoding: {maxBitrate: 1_500_000, maxFramerate: 15},
+        degradationPreference: 'maintain-resolution' as const,
+      };
+      const tryPublish = async () => {
+        await r.localParticipant.publishTrack(localTrack, pubOptions);
+      };
+      try {
+        await tryPublish();
+      } catch (pubErr) {
+        const pubMsg = pubErr instanceof Error ? pubErr.message.toLowerCase() : String(pubErr || '').toLowerCase();
+        if (sessionId && (pubMsg.includes('permission') || pubMsg.includes('publish') || pubMsg.includes('allowed'))) {
+          await authedFetch('/api/live/sync-permissions', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({sessionId}),
+          }).catch(() => {});
+          await new Promise((res) => window.setTimeout(res, 350));
+          await tryPublish();
+        } else {
+          throw pubErr;
+        }
+      }
+    },
+    [sessionId],
+  );
+
+  const stopRearCamScreenShare = useCallback(async () => {
+    const track = rearCamScreenTrackRef.current;
+    rearCamScreenTrackRef.current = null;
+    const r = roomRef.current;
+    if (track) {
+      if (r) {
+        await r.localParticipant.unpublishTrack(track, true).catch(() => {});
+      }
+      track.stop();
+    }
+    setRearCamScreenOn(false);
+    refreshView();
+  }, [refreshView]);
 
   const stopWhiteboardShare = useCallback(async () => {
     if (whiteboardKeepAliveRef.current !== null) {
@@ -498,6 +638,19 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
           setWhiteboardOpen(false);
           return;
         }
+        // Stop any existing screen share track cleanly before publishing whiteboard
+        if (rawScreenTrackRef.current) {
+          await r.localParticipant.unpublishTrack(rawScreenTrackRef.current, true).catch(() => {});
+          rawScreenTrackRef.current.stop();
+          rawScreenTrackRef.current = null;
+        }
+        if (rearCamScreenTrackRef.current) {
+          await stopRearCamScreenShare();
+        }
+        if (r.localParticipant.isScreenShareEnabled) {
+          await r.localParticipant.setScreenShareEnabled(false).catch(() => {});
+        }
+
         const stream = canvas.captureStream(15);
         const videoTrack = stream.getVideoTracks()[0];
         if (!videoTrack) {
@@ -506,29 +659,10 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
 
         const localTrack = new LocalVideoTrack(videoTrack, undefined, false);
         localTrack.source = Track.Source.ScreenShare;
-
-        const tryPublish = async () => {
-          await r.localParticipant.publishTrack(localTrack, {source: Track.Source.ScreenShare});
-        };
-        try {
-          await tryPublish();
-        } catch (pubErr) {
-          const pubMsg = pubErr instanceof Error ? pubErr.message.toLowerCase() : String(pubErr || '').toLowerCase();
-          if (sessionId && (pubMsg.includes('permission') || pubMsg.includes('publish') || pubMsg.includes('allowed'))) {
-            await authedFetch('/api/live/sync-permissions', {
-              method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({sessionId}),
-            }).catch(() => {});
-            await new Promise((res) => window.setTimeout(res, 350));
-            await tryPublish();
-          } else {
-            throw pubErr;
-          }
-        }
+        await publishScreenLocalTrack(localTrack);
 
         whiteboardTrackRef.current = localTrack;
-        // Keep-alive frame request so WebKit/Android WebRTC streams don't stall on static drawings
+        // Keep-alive requestFrame alongside MeetingWhiteboard's invisible pixel heartbeat
         if (whiteboardKeepAliveRef.current !== null) {
           window.clearInterval(whiteboardKeepAliveRef.current);
         }
@@ -541,7 +675,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
               // ignore
             }
           }
-        }, 300);
+        }, 350);
 
         refreshView();
       } catch (err) {
@@ -549,11 +683,11 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
         setWhiteboardOpen(false);
         setInitialBoardFiles(null);
         setPermNotice(
-          'تعذر بث السبورة حاليًا — تأكد من تفعيل صلاحية مشاركة الشاشة من المضيف أو استخدم «مشاركة الكاميرا الخلفية».',
+          'تعذر بث السبورة حاليًا — تأكد من تفعيل صلاحية مشاركة الشاشة من المضيف أو استخدم «بث الكاميرا الخلفية كشاشة رئيسية».',
         );
       }
     },
-    [canScreen, refreshView, sessionId],
+    [canScreen, publishScreenLocalTrack, refreshView, stopRearCamScreenShare],
   );
 
   // Enforce real-time host permission toggles on students
@@ -569,9 +703,17 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       void lp.setCameraEnabled(false).then(refreshView).catch(() => {});
       setPermNotice('قام مضيف الحصة بإغلاق الكاميرا للطلاب حاليًا.');
     }
-    if (!allowStudentScreenShare && (lp.isScreenShareEnabled || whiteboardOpen)) {
+    if (!allowStudentScreenShare && (lp.isScreenShareEnabled || whiteboardOpen || rearCamScreenOn || rawScreenTrackRef.current)) {
       if (whiteboardOpen) {
         void stopWhiteboardShare();
+      } else if (rearCamScreenTrackRef.current) {
+        void stopRearCamScreenShare();
+      } else if (rawScreenTrackRef.current) {
+        const raw = rawScreenTrackRef.current;
+        rawScreenTrackRef.current = null;
+        void lp.unpublishTrack(raw, true).catch(() => {});
+        raw.stop();
+        refreshView();
       } else {
         void lp.setScreenShareEnabled(false).then(refreshView).catch(() => {});
       }
@@ -584,7 +726,19 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
         body: JSON.stringify({sessionId}),
       }).catch(() => {});
     }
-  }, [sessionId, allowStudentMic, allowStudentCamera, allowStudentScreenShare, isHost, connState, refreshView]);
+  }, [
+    sessionId,
+    allowStudentMic,
+    allowStudentCamera,
+    allowStudentScreenShare,
+    isHost,
+    connState,
+    whiteboardOpen,
+    rearCamScreenOn,
+    stopWhiteboardShare,
+    stopRearCamScreenShare,
+    refreshView,
+  ]);
 
   const toggleMic = async () => {
     const r = roomRef.current;
@@ -701,6 +855,71 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       : 'تعذر مشاركة الشاشة. تأكد من السماح للمتصفح بمشاركة الشاشة أو افتح المنصة من متصفح كمبيوتر حديث.';
   };
 
+  const startRearCameraScreenShare = async () => {
+    const r = roomRef.current;
+    if (!r || screenBusy) return;
+    setShareMenuOpen(false);
+    setPermNotice(null);
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setPermNotice('تعذر الوصول للكاميرا من هذا المتصفح.');
+      return;
+    }
+
+    setScreenBusy(true);
+    let capturedTrack: MediaStreamTrack | null = null;
+    try {
+      // Stop conflicting shares and free single-camera hardware on phones if needed
+      if (whiteboardOpen) await stopWhiteboardShare();
+      if (rawScreenTrackRef.current) {
+        await r.localParticipant.unpublishTrack(rawScreenTrackRef.current, true).catch(() => {});
+        rawScreenTrackRef.current.stop();
+        rawScreenTrackRef.current = null;
+      }
+      if (rearCamScreenTrackRef.current) {
+        await stopRearCamScreenShare();
+      }
+      if (r.localParticipant.isCameraEnabled) {
+        await r.localParticipant.setCameraEnabled(false).catch(() => {});
+      }
+
+      const stream = await navigator.mediaDevices
+        .getUserMedia({
+          video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720}},
+          audio: false,
+        })
+        .catch(() => navigator.mediaDevices.getUserMedia({video: true, audio: false}));
+
+      capturedTrack = stream.getVideoTracks()[0] || null;
+      if (!capturedTrack) {
+        throw new Error('لم يتم التقاط صورة من الكاميرا الخلفية.');
+      }
+
+      const localTrack = new LocalVideoTrack(capturedTrack, undefined, false);
+      localTrack.source = Track.Source.ScreenShare;
+      await publishScreenLocalTrack(localTrack);
+
+      rearCamScreenTrackRef.current = localTrack;
+      setRearCamScreenOn(true);
+      capturedTrack.onended = () => {
+        if (rearCamScreenTrackRef.current === localTrack) {
+          rearCamScreenTrackRef.current = null;
+        }
+        setRearCamScreenOn(false);
+        void r.localParticipant.unpublishTrack(localTrack, true).catch(() => {});
+        localTrack.stop();
+        refreshView();
+      };
+      refreshView();
+    } catch (err) {
+      if (capturedTrack) capturedTrack.stop();
+      console.warn('Rear camera screen share failed:', err);
+      setPermNotice('تعذر بث الكاميرا الخلفية — تأكد من منح المتصفح إذن الكاميرا وحاول مرة أخرى.');
+    } finally {
+      setScreenBusy(false);
+    }
+  };
+
   const startNativeScreenShare = async () => {
     const r = roomRef.current;
     if (!r || screenBusy) return;
@@ -719,70 +938,54 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     }
 
     setScreenBusy(true);
+    let capturedTrack: MediaStreamTrack | null = null;
     try {
-      await r.localParticipant.setScreenShareEnabled(true, {audio: false});
+      if (whiteboardOpen) await stopWhiteboardShare();
+      if (rearCamScreenTrackRef.current) await stopRearCamScreenShare();
+
+      // Use direct minimal getDisplayMedia constraints (avoids desktop-only OverconstrainedError on Android Chrome)
+      // and publish with simulcast: false + maintain-resolution so static mobile screens never drop.
+      let stream: MediaStream;
+      if (isMobileDevice) {
+        stream = await navigator.mediaDevices
+          .getDisplayMedia({video: {frameRate: {ideal: 15, max: 24}}, audio: false})
+          .catch((e) => {
+            const name = e && typeof e === 'object' && 'name' in e ? String((e as {name?: unknown}).name) : '';
+            if (name === 'OverconstrainedError' || name === 'TypeError') {
+              return navigator.mediaDevices.getDisplayMedia({video: true, audio: false});
+            }
+            throw e;
+          });
+      } else {
+        stream = await navigator.mediaDevices.getDisplayMedia({video: true, audio: false});
+      }
+
+      capturedTrack = stream.getVideoTracks()[0] || null;
+      if (!capturedTrack) {
+        throw new Error('لم يتم التقاط مسار فيديو للشاشة.');
+      }
+
+      const localTrack = new LocalVideoTrack(capturedTrack, undefined, false);
+      localTrack.source = Track.Source.ScreenShare;
+      await publishScreenLocalTrack(localTrack);
+
+      rawScreenTrackRef.current = localTrack;
+      capturedTrack.onended = () => {
+        if (rawScreenTrackRef.current === localTrack) {
+          rawScreenTrackRef.current = null;
+        }
+        void r.localParticipant.unpublishTrack(localTrack, true).catch(() => {});
+        localTrack.stop();
+        refreshView();
+      };
       refreshView();
       return;
     } catch (firstErr) {
+      if (capturedTrack) capturedTrack.stop();
       const firstName =
         firstErr && typeof firstErr === 'object' && 'name' in firstErr
           ? String((firstErr as {name?: unknown}).name || '')
           : '';
-      const firstMsg = firstErr instanceof Error ? firstErr.message.toLowerCase() : String(firstErr || '').toLowerCase();
-      const isHardBlock =
-        firstName === 'AbortError' ||
-        firstMsg.includes('permissions policy') ||
-        firstMsg.includes('disallowed');
-
-      // Fallback directly to raw getDisplayMedia({video: true, audio: false}) to bypass LiveKit constraint quirks
-      if (!isHardBlock && (firstName === 'OverconstrainedError' || firstName === 'TypeError' || firstName === 'NotSupportedError' || firstMsg.includes('permission') || firstMsg.includes('publish'))) {
-        let capturedTrack: MediaStreamTrack | null = null;
-        try {
-          const stream = await navigator.mediaDevices.getDisplayMedia({video: true, audio: false});
-          capturedTrack = stream.getVideoTracks()[0] || null;
-          if (!capturedTrack) {
-            throw new Error('لم يتم التقاط مسار فيديو للشاشة.');
-          }
-          const localTrack = new LocalVideoTrack(capturedTrack, undefined, false);
-          localTrack.source = Track.Source.ScreenShare;
-          const tryPublish = async () => {
-            await r.localParticipant.publishTrack(localTrack, {source: Track.Source.ScreenShare});
-          };
-          try {
-            await tryPublish();
-          } catch (pubErr) {
-            const pubMsg = pubErr instanceof Error ? pubErr.message.toLowerCase() : String(pubErr || '').toLowerCase();
-            if (sessionId && (pubMsg.includes('permission') || pubMsg.includes('publish') || pubMsg.includes('allowed'))) {
-              await authedFetch('/api/live/sync-permissions', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({sessionId}),
-              }).catch(() => {});
-              await new Promise((res) => window.setTimeout(res, 350));
-              await tryPublish();
-            } else {
-              throw pubErr;
-            }
-          }
-          rawScreenTrackRef.current = localTrack;
-          capturedTrack.onended = () => {
-            if (rawScreenTrackRef.current === localTrack) {
-              rawScreenTrackRef.current = null;
-            }
-            void r.localParticipant.unpublishTrack(localTrack, true).catch(() => {});
-            localTrack.stop();
-            refreshView();
-          };
-          refreshView();
-          return;
-        } catch (fallbackErr) {
-          if (capturedTrack) capturedTrack.stop();
-          console.warn('Screen share fallback failed:', fallbackErr);
-          setPermNotice(explainScreenShareError(fallbackErr));
-          return;
-        }
-      }
-
       console.warn('Screen share failed:', firstErr);
       if (isInIframe && firstName === 'NotAllowedError') {
         setShowOpenStandalone(true);
@@ -803,11 +1006,14 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     setPermNotice(null);
     setShowOpenStandalone(false);
 
-    if (whiteboardOpen || screenOn) {
+    if (whiteboardOpen || screenOn || rearCamScreenOn) {
       setScreenBusy(true);
       try {
         if (whiteboardOpen) {
           await stopWhiteboardShare();
+        }
+        if (rearCamScreenTrackRef.current) {
+          await stopRearCamScreenShare();
         }
         if (rawScreenTrackRef.current) {
           await r.localParticipant.unpublishTrack(rawScreenTrackRef.current, true).catch(() => {});
@@ -825,7 +1031,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       return;
     }
 
-    // On phones (where browsers block getDisplayMedia) or unsupported browsers, show working alternatives directly
+    // On phones (Android/iOS) or browsers without getDisplayMedia, show the complete share menu
     if (isMobileDevice || !supportsDisplayMedia) {
       setShareMenuOpen((prev) => !prev);
       return;
@@ -1061,7 +1267,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
           )}
         </div>
 
-        {/* Hidden multi-image picker for "عرض صورة أو صفحة كتاب" */}
+        {/* Hidden file pickers for images, PDF, and direct camera snapshot */}
         <input
           ref={imagePickerRef}
           type="file"
@@ -1077,16 +1283,47 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
             setWhiteboardOpen(true);
           }}
         />
+        <input
+          ref={pdfPickerRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          className="hidden"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (files.length === 0) return;
+            setInitialBoardFiles(files);
+            setShareMenuOpen(false);
+            setWhiteboardOpen(true);
+          }}
+        />
+        <input
+          ref={cameraSnapRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (files.length === 0) return;
+            setInitialBoardFiles(files);
+            setShareMenuOpen(false);
+            setWhiteboardOpen(true);
+          }}
+        />
 
         {/* Mobile / Unsupported-Browser Share Options Overlay */}
         {shareMenuOpen && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-4">
-            <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 text-white shadow-2xl p-4 space-y-3">
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-3 sm:p-4 overflow-y-auto">
+            <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 text-white shadow-2xl p-4 space-y-2.5 max-h-full overflow-y-auto">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-extrabold">خيارات المشاركة من الهاتف</h3>
                   <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                    متصفحات الهواتف تمنع مشاركة شاشة الجهاز كاملة، لكن يمكنك مشاركة شرحك مباشرة بهذه الطرق:
+                    {supportsDisplayMedia && !isIOSDevice
+                      ? 'يمكنك مشاركة شاشة هاتفك مباشرة أو اختيار طريقة شرح تفاعلية لا تتوقف عند رفع اليد:'
+                      : 'اختر أي طريقة لمشاركة شرحك مباشرة وتبقى ظاهرة للجميع بشكل مستمر:'}
                   </p>
                 </div>
                 <button
@@ -1100,6 +1337,36 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
               </div>
 
               <div className="space-y-2">
+                {supportsDisplayMedia && !isInIframe && (
+                  <button
+                    type="button"
+                    onClick={() => void startNativeScreenShare()}
+                    className="w-full flex items-center gap-3 rounded-xl border border-blue-400/60 bg-[#0B57D0] hover:bg-[#0842A0] px-3 py-2.5 text-right cursor-pointer transition-colors"
+                  >
+                    <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15 text-white">
+                      <Smartphone className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white">مشاركة شاشة الهاتف مباشرة</div>
+                      <div className="text-[11px] text-blue-100">يعرض شاشتك الكاملة للجميع (Android Chrome/Edge)</div>
+                    </div>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => pdfPickerRef.current?.click()}
+                  className="w-full flex items-center gap-3 rounded-xl border border-indigo-500/45 bg-indigo-500/15 hover:bg-indigo-500/25 px-3 py-2.5 text-right cursor-pointer transition-colors"
+                >
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                    <FileText className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">عرض ملف PDF أو ملزمة</div>
+                    <div className="text-[11px] text-slate-300">افتح أي ملف PDF واقلب الصفحات واكتب عليه مباشرة</div>
+                  </div>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -1114,7 +1381,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
                   </span>
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-white">السبورة التفاعلية</div>
-                    <div className="text-[11px] text-slate-300">ارسم واكتب مباشرة وتظهر للجميع</div>
+                    <div className="text-[11px] text-slate-300">ارسم واكتب مباشرة وتبقى ظاهرة باستمرار</div>
                   </div>
                 </button>
 
@@ -1127,40 +1394,67 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
                     <ImagePlus className="w-4 h-4" />
                   </span>
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-white">عرض صورة أو صفحة كتاب</div>
-                    <div className="text-[11px] text-slate-300">اختر صورًا من الهاتف واكتب عليها مباشرة</div>
+                    <div className="text-xs font-bold text-white">عرض صور أو صفحات كتاب</div>
+                    <div className="text-[11px] text-slate-300">اختر صورًا متعددة من الهاتف واكتب عليها</div>
                   </div>
                 </button>
 
                 <button
                   type="button"
-                  disabled={!canCam}
-                  onClick={() => {
-                    setShareMenuOpen(false);
-                    void toggleCam('environment');
-                  }}
-                  className="w-full flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-2.5 text-right cursor-pointer transition-colors disabled:opacity-40"
+                  onClick={() => cameraSnapRef.current?.click()}
+                  className="w-full flex items-center gap-3 rounded-xl border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 px-3 py-2.5 text-right cursor-pointer transition-colors"
                 >
-                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-slate-950">
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-cyan-600 text-white">
                     <Camera className="w-4 h-4" />
                   </span>
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-white">مشاركة الكاميرا الخلفية</div>
-                    <div className="text-[11px] text-slate-300">
-                      {canCam ? 'لتصوير الدفتر أو الكتاب بوضوح (بدون عكس)' : 'الكاميرا مغلقة للطلاب حاليًا'}
-                    </div>
+                    <div className="text-xs font-bold text-white">تصوير صفحة كتاب بالكاميرا</div>
+                    <div className="text-[11px] text-slate-300">صوّر الصفحة فورًا واشرح واكتب فوقها مباشرة</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void startRearCameraScreenShare()}
+                  className="w-full flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-2.5 text-right cursor-pointer transition-colors"
+                >
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-slate-950">
+                    <Video className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">بث الكاميرا الخلفية كشاشة رئيسية</div>
+                    <div className="text-[11px] text-slate-300">تظهر كبيرة للجميع لتصوير الدفتر أو الكتاب (بدون عكس)</div>
                   </div>
                 </button>
               </div>
 
-              {supportsDisplayMedia && (
-                <button
-                  type="button"
-                  onClick={() => void startNativeScreenShare()}
-                  className="w-full pt-1 text-center text-[11px] font-semibold text-slate-400 hover:text-white underline cursor-pointer"
-                >
-                  تجربة مشاركة شاشة المتصفح مباشرة
-                </button>
+              {(isIOSDevice || !supportsDisplayMedia || isInAppWebView || isInIframe) && (
+                <div className="rounded-xl border border-slate-700/80 bg-slate-800/70 px-3 py-2 text-[10.5px] leading-relaxed text-slate-300 space-y-1.5">
+                  {isInIframe && typeof window !== 'undefined' && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-amber-300"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      فتح في نافذة مستقلة لمشاركة الشاشة الكاملة
+                    </a>
+                  )}
+                  {isIOSDevice ? (
+                    <p>
+                      ملاحظة iPhone/iPad: يمنع نظام Apple التقاط شاشة الجهاز الكاملة من المتصفح، لذلك تعمل خيارات الـ PDF والسبورة والصور وبث الكاميرا الخلفية كشاشة رئيسية فورًا وبثبات كامل.
+                    </p>
+                  ) : isInAppWebView ? (
+                    <p>
+                      أنت داخل متصفح تطبيق داخلي (مثل واتساب/فيسبوك) الذي يمنع مشاركة الشاشة. افتح الرابط في Chrome لمشاركة الشاشة الكاملة، أو استخدم الخيارات بالأعلى الآن.
+                    </p>
+                  ) : !supportsDisplayMedia ? (
+                    <p>
+                      هذا المتصفح لا يدعم التقاط شاشة الجهاز مباشرة. افتح الرابط في Chrome أو Edge لمشاركة الشاشة الكاملة، أو استخدم الخيارات بالأعلى فورًا.
+                    </p>
+                  ) : null}
+                </div>
               )}
             </div>
           </div>
@@ -1231,23 +1525,29 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
           className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 ${
             !canScreen
               ? 'bg-slate-800 text-slate-500'
-              : whiteboardOpen || screenOn
+              : whiteboardOpen || screenOn || rearCamScreenOn
                 ? 'bg-[#0B57D0] hover:bg-[#0842A0] text-white'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
           }`}
         >
-          {whiteboardOpen || screenOn ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
+          {whiteboardOpen || screenOn || rearCamScreenOn ? (
+            <MonitorOff className="w-4 h-4" />
+          ) : (
+            <Monitor className="w-4 h-4" />
+          )}
           {screenBusy
             ? 'جاري التحضير...'
             : whiteboardOpen
               ? 'إيقاف السبورة'
-              : screenOn
-                ? 'إيقاف المشاركة'
-                : canScreen
-                  ? isMobileDevice || !supportsDisplayMedia
-                    ? 'مشاركة (سبورة / صور)'
-                    : 'مشاركة الشاشة'
-                  : 'للمضيف فقط'}
+              : rearCamScreenOn
+                ? 'إيقاف بث الكاميرا'
+                : screenOn
+                  ? 'إيقاف المشاركة'
+                  : canScreen
+                    ? isMobileDevice || !supportsDisplayMedia
+                      ? 'مشاركة من الهاتف'
+                      : 'مشاركة الشاشة'
+                    : 'للمضيف فقط'}
         </button>
 
         <button
