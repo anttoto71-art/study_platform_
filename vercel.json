@@ -56,6 +56,8 @@
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
-    { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
+    { "source": "/__/auth/(.*)", "destination": "https://gen-lang-client-0491724109.firebaseapp.com/__/auth/$1" },
+    { "source": "/__/firebase/(.*)", "destination": "https://gen-lang-client-0491724109.firebaseapp.com/__/firebase/$1" },
+    { "source": "/((?!api/|assets/|__/).*)", "destination": "/index.html" }
   ]
 }

@@ -9,7 +9,15 @@ import {doc, getDocFromServer, getFirestore} from 'firebase/firestore';
 import {getStorage} from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const customAuthDomain =
+  typeof import.meta.env.VITE_AUTH_DOMAIN === 'string'
+    ? import.meta.env.VITE_AUTH_DOMAIN.trim()
+    : '';
+const app = initializeApp(
+  customAuthDomain
+    ? {...firebaseConfig, authDomain: customAuthDomain}
+    : firebaseConfig,
+);
 
 // CRITICAL: pass explicit firestoreDatabaseId for Enterprise database instance
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);

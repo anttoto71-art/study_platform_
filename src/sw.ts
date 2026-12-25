@@ -53,7 +53,7 @@ registerRoute(
       }
     },
     {
-      denylist: [/^\/api\//, /^\/assets\//],
+      denylist: [/^\/api\//, /^\/assets\//, /^\/__\//],
     },
   ),
 );
