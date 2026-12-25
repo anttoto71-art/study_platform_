@@ -60,12 +60,8 @@ export default defineConfig(() => {
             'apple-touch-icon.png',
             'assets/index-*.{js,css}',
             'assets/rolldown-runtime-*.js',
-            'assets/react-vendor-*.js',
-            'assets/lucide-vendor-*.js',
-            'assets/firebase-vendor-*.js',
-            'assets/arabic-*.js',
+            'assets/jsx-*.js',
             'assets/studyEnhancements-*.js',
-            'assets/recharts-vendor-*.js',
           ],
           globIgnores: [
             '**/src/assets/images/**',
@@ -80,6 +76,21 @@ export default defineConfig(() => {
           enabled: false,
         },
       }),
+      {
+        name: 'strip-same-origin-crossorigin',
+        apply: 'build' as const,
+        transformIndexHtml: {
+          order: 'post' as const,
+          handler(html: string) {
+            return html.replace(/<(?:script|link)\b[^>]*>/gi, (tag) => {
+              if (!/\b(?:src|href)="\/assets\/[^"]+"/i.test(tag)) {
+                return tag;
+              }
+              return tag.replace(/\s+crossorigin(?:="[^"]*")?/gi, '');
+            });
+          },
+        },
+      },
       {
         name: 'disable-vite-ws-client',
         apply: 'serve' as const,
@@ -149,23 +160,11 @@ export default defineConfig(() => {
       target: ['es2019', 'chrome79', 'edge88', 'firefox78', 'safari13.1'],
       cssTarget: ['chrome79', 'safari13.1'],
       minify: 'esbuild' as const,
-      chunkSizeWarningLimit: 1000,
+      chunkSizeWarningLimit: 2500,
       rollupOptions: {
         output: {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) return undefined;
-            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/react-router')) {
-              return 'react-vendor';
-            }
-            if (id.includes('/firebase/') || id.includes('/@firebase/')) {
-              return 'firebase-vendor';
-            }
-            if (id.includes('/recharts/') || id.includes('/d3-')) {
-              return 'recharts-vendor';
-            }
-            if (id.includes('/lucide-react/')) {
-              return 'lucide-vendor';
-            }
             if (id.includes('/livekit-client/')) {
               return 'livekit-vendor';
             }

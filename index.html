@@ -35,9 +35,6 @@
       href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-  </head>
-  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-100 selection:text-blue-900">
-    <div id="root"></div>
     <script>
       (function () {
         // Safe ES5 compatibility shims for older Android Chrome / WebView / Huawei / older iOS
@@ -121,22 +118,78 @@
           });
         } catch (_e) {}
 
-        var RECOVERY_KEY = 'manasa_sw_recovered_v2';
+        var RECOVERY_KEY = 'manasa_sw_recovered_v3';
         var lastBootError = '';
         var recovering = false;
         var shownFallback = false;
+        var pendingFallback = false;
+        var triedCacheBustImport = false;
 
-        function clearCachesAndReload(withBust) {
-          var finish = function () {
+        function getBootUrls(failedSrc) {
+          var seen = {};
+          var urls = [];
+          function add(u) {
+            if (!u || seen[u]) return;
             try {
-              if (withBust) {
-                var url = window.location.pathname + window.location.search;
-                var sep = url.indexOf('?') >= 0 ? '&' : '?';
-                window.location.replace(url.replace(/[?&]_r=\d+/g, '') + sep + '_r=' + Date.now() + window.location.hash);
-                return;
+              if (String(u).indexOf(window.location.origin) === 0) {
+                seen[u] = true;
+                urls.push(u);
               }
             } catch (_e) {}
-            window.location.reload();
+          }
+          add(failedSrc);
+          try {
+            var links = document.querySelectorAll('link[rel="modulepreload"]');
+            for (var i = 0; i < links.length; i++) {
+              add(links[i].href);
+            }
+          } catch (_e) {}
+          return urls;
+        }
+
+        function flushHttpCache(urls, done) {
+          if (typeof fetch !== 'function' || !urls || !urls.length) {
+            done();
+            return;
+          }
+          var pending = urls.length;
+          var finished = false;
+          function tick() {
+            if (finished) return;
+            pending--;
+            if (pending <= 0) {
+              finished = true;
+              done();
+            }
+          }
+          setTimeout(function () {
+            if (!finished) {
+              finished = true;
+              done();
+            }
+          }, 4000);
+          for (var i = 0; i < urls.length; i++) {
+            try {
+              fetch(urls[i], {cache: 'reload', credentials: 'same-origin'}).then(tick, tick);
+            } catch (_e) {
+              tick();
+            }
+          }
+        }
+
+        function clearCachesAndReload(withBust, extraUrls) {
+          var finish = function () {
+            flushHttpCache(extraUrls || getBootUrls(), function () {
+              try {
+                if (withBust) {
+                  var url = window.location.pathname + window.location.search;
+                  var sep = url.indexOf('?') >= 0 ? '&' : '?';
+                  window.location.replace(url.replace(/[?&]_r=\d+/g, '') + sep + '_r=' + Date.now() + window.location.hash);
+                  return;
+                }
+              } catch (_e) {}
+              window.location.reload();
+            });
           };
           try {
             if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
@@ -164,7 +217,7 @@
           finish();
         }
 
-        function attemptAutoRecoveryOnce() {
+        function attemptAutoRecoveryOnce(failedSrc) {
           if (recovering) return false;
           try {
             if (window.sessionStorage && sessionStorage.getItem(RECOVERY_KEY) === '1') {
@@ -177,7 +230,7 @@
             return false;
           }
           recovering = true;
-          clearCachesAndReload(true);
+          clearCachesAndReload(true, getBootUrls(failedSrc));
           return true;
         }
 
@@ -187,14 +240,23 @@
           });
         }
 
+        function hasAppMounted() {
+          var root = document.getElementById('root');
+          return Boolean(root && root.children && root.children.length > 0 && !shownFallback);
+        }
+
         function showLegacyFallback(explicitError) {
           if (explicitError) {
             var em = explicitError && explicitError.message ? explicitError.message : String(explicitError);
-            if (em) lastBootError = em.slice(0, 260);
+            if (em) lastBootError = em.slice(0, 320);
           }
           if (shownFallback || recovering) return;
           var root = document.getElementById('root');
-          if (!root || (root.children && root.children.length > 0)) return;
+          if (!root) {
+            pendingFallback = true;
+            return;
+          }
+          if (root.children && root.children.length > 0) return;
           shownFallback = true;
           var isScriptFail = lastBootError.indexOf('Failed to load script') === 0 || lastBootError.indexOf('HTTP ') >= 0;
           var headingText = isScriptFail
@@ -225,7 +287,7 @@
               try {
                 if (window.sessionStorage) sessionStorage.removeItem(RECOVERY_KEY);
               } catch (_e) {}
-              clearCachesAndReload(true);
+              clearCachesAndReload(true, getBootUrls());
             };
           }
           var copyBtn = document.getElementById('manasa-copy-err');
@@ -243,9 +305,39 @@
         }
 
         function updateErrorText(msg) {
-          lastBootError = String(msg || '').slice(0, 260);
+          lastBootError = String(msg || '').slice(0, 320);
           var el = document.getElementById('manasa-err-text');
           if (el) el.textContent = lastBootError;
+        }
+
+        function tryCacheBustDynamicImport(src, swState, fallbackSummary) {
+          if (triedCacheBustImport) {
+            updateErrorText(fallbackSummary);
+            showLegacyFallback();
+            return;
+          }
+          triedCacheBustImport = true;
+          try {
+            var sep = src.indexOf('?') >= 0 ? '&' : '?';
+            var bustedUrl = src + sep + 'cb=' + Date.now();
+            var dynamicImport = new Function('u', 'return import(u)');
+            dynamicImport(bustedUrl).then(function () {
+              // App loaded successfully via cache-busted import
+              try {
+                if (window.sessionStorage) sessionStorage.removeItem(RECOVERY_KEY);
+              } catch (_e) {}
+            }).catch(function (err) {
+              if (hasAppMounted()) return;
+              var reason = err && err.message ? err.message : String(err);
+              var name = err && err.name ? err.name : 'Error';
+              updateErrorText(fallbackSummary + ' | ' + name + ': ' + reason.slice(0, 140));
+              showLegacyFallback();
+            });
+          } catch (syncErr) {
+            var sm = syncErr && syncErr.message ? syncErr.message : String(syncErr);
+            updateErrorText(fallbackSummary + ' | SW:' + swState + ' | ' + sm.slice(0, 120));
+            showLegacyFallback();
+          }
         }
 
         function probeFailedScript(src) {
@@ -255,31 +347,64 @@
               swState = 'yes';
             }
           } catch (_e) {}
+          var urls = getBootUrls(src);
           var shortSrc = String(src || '').replace(window.location.origin, '');
           updateErrorText('Failed to load script: ' + shortSrc + ' | SW:' + swState);
-          if (typeof fetch !== 'function') return;
-          fetch(src, {cache: 'reload', credentials: 'same-origin'})
-            .then(function (res) {
-              var ct = '';
-              try { ct = res.headers.get('content-type') || ''; } catch (_e) {}
-              updateErrorText(
-                'Failed to load script: ' + shortSrc +
-                ' | HTTP ' + res.status +
-                (ct ? ' ' + ct.split(';')[0] : '') +
-                ' | SW:' + swState
+          if (typeof fetch !== 'function') {
+            showLegacyFallback();
+            return;
+          }
+          var jobs = [];
+          for (var i = 0; i < urls.length; i++) {
+            (function (u) {
+              var rel = String(u).replace(window.location.origin, '');
+              jobs.push(
+                fetch(u, {cache: 'reload', credentials: 'same-origin'}).then(
+                  function (res) {
+                    var ct = '';
+                    try { ct = (res.headers.get('content-type') || '').split(';')[0]; } catch (_e) {}
+                    var bad = !res.ok || ct.indexOf('html') >= 0;
+                    return {url: rel, status: res.status, ct: ct, bad: bad, err: ''};
+                  },
+                  function (err) {
+                    var reason = err && err.message ? err.message : String(err);
+                    return {url: rel, status: 0, ct: '', bad: true, err: reason.slice(0, 80)};
+                  }
+                )
               );
-            })
-            .catch(function (err) {
-              var reason = err && err.message ? err.message : String(err);
-              updateErrorText(
-                'Failed to load script: ' + shortSrc +
-                ' | fetch err: ' + reason.slice(0, 80) +
-                ' | SW:' + swState
-              );
-            });
+            })(urls[i]);
+          }
+          Promise.all(jobs).then(function (results) {
+            if (hasAppMounted()) return;
+            var badItem = null;
+            for (var k = 0; k < results.length; k++) {
+              if (results[k].bad) {
+                badItem = results[k];
+                break;
+              }
+            }
+            if (badItem) {
+              var detail = badItem.err
+                ? 'fetch err: ' + badItem.err
+                : 'HTTP ' + badItem.status + (badItem.ct ? ' ' + badItem.ct : '');
+              updateErrorText('Failed to load script: ' + badItem.url + ' | ' + detail + ' | SW:' + swState);
+              showLegacyFallback();
+              return;
+            }
+            var first = results[0] || {url: shortSrc, status: 200, ct: 'js'};
+            var okSummary = 'Failed to load script: ' + first.url + ' | HTTP ' + first.status + (first.ct ? ' ' + first.ct : '') + ' | SW:' + swState + ' | chunks:' + results.length + ' OK';
+            tryCacheBustDynamicImport(src, swState, okSummary);
+          });
         }
 
         window.__manasaShowFallback = showLegacyFallback;
+
+        document.addEventListener('DOMContentLoaded', function () {
+          if (pendingFallback) {
+            pendingFallback = false;
+            showLegacyFallback();
+          }
+        });
 
         function isSameOriginScriptError(t) {
           if (!t || t.tagName !== 'SCRIPT' || !t.src) return false;
@@ -292,19 +417,18 @@
 
         window.addEventListener('error', function (ev) {
           var t = ev && ev.target;
-          var root = document.getElementById('root');
-          if (root && root.children && root.children.length > 0) return;
+          if (hasAppMounted()) return;
           if (isSameOriginScriptError(t)) {
             var failedSrc = String(t.src);
-            if (attemptAutoRecoveryOnce()) return;
+            if (attemptAutoRecoveryOnce(failedSrc)) return;
             probeFailedScript(failedSrc);
-            setTimeout(showLegacyFallback, 1200);
+            setTimeout(showLegacyFallback, 6000);
             return;
           }
           if (!t || t === window) {
             var msg = (ev && ev.message) ? String(ev.message) : '';
             if (msg && msg !== 'Script error.') {
-              lastBootError = msg.slice(0, 260);
+              lastBootError = msg.slice(0, 320);
             }
             if (msg.indexOf('dynamically imported module') >= 0 || msg.indexOf('Importing a module script failed') >= 0) {
               if (attemptAutoRecoveryOnce()) return;
@@ -314,8 +438,7 @@
         }, true);
 
         setTimeout(function () {
-          var root = document.getElementById('root');
-          if (root && root.children && root.children.length > 0) {
+          if (hasAppMounted()) {
             try {
               if (window.sessionStorage) sessionStorage.removeItem(RECOVERY_KEY);
             } catch (_e) {}
@@ -325,6 +448,9 @@
         }, 20000);
       })();
     </script>
+  </head>
+  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-100 selection:text-blue-900">
+    <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
