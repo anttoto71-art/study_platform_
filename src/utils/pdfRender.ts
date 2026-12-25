@@ -8,10 +8,10 @@ export interface LoadedPdfSession {
 let workerInitialized = false;
 
 async function loadPdfJs() {
-  const pdfjs = await import('pdfjs-dist');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   if (!workerInitialized) {
     try {
-      const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+      const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
       pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
       workerInitialized = true;
     } catch {

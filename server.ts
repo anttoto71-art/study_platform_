@@ -20,8 +20,19 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');
+    const noCachePaths = new Set(['/', '/index.html', '/sw.js', '/registerSW.js', '/manifest.webmanifest']);
+    app.use((req, res, next) => {
+      if (noCachePaths.has(req.path)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+      next();
+    });
     app.use(express.static(distPath));
+    app.get('/assets/*', (_req, res) => {
+      res.status(404).type('text/plain').send('Asset not found');
+    });
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
