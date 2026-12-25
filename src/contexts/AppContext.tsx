@@ -934,12 +934,19 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     let hideTimer: number | null = null;
     let lastOnlineWriteAt = 0;
+    let isMarkedOnline = false;
 
     const writePresence = (online: boolean, force = false) => {
       const now = Date.now();
       if (isQuotaExhaustedNow()) return;
-      if (online && !force && now - lastOnlineWriteAt < 30_000) return;
-      if (online) lastOnlineWriteAt = now;
+      if (online && !force && isMarkedOnline && now - lastOnlineWriteAt < 90_000) return;
+      if (!online && !force && !isMarkedOnline) return;
+      if (online) {
+        lastOnlineWriteAt = now;
+        isMarkedOnline = true;
+      } else {
+        isMarkedOnline = false;
+      }
 
       const payload: Record<string, unknown> = {
         uid: userUid,
@@ -985,7 +992,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     writePresence(!document.hidden, true);
 
-    // Optimized hybrid heartbeat: instant on open/focus/hide/offline, slow in background (3m staff / 5m student)
+    // Optimized hybrid heartbeat: instant on open/offline, slow in background (3m staff / 5m student)
     const heartbeatMs = isAnyStaffAccount ? 180_000 : 300_000;
     const intervalId = window.setInterval(() => {
       if (!document.hidden && navigator.onLine !== false && !isQuotaExhaustedNow()) {
@@ -996,14 +1003,14 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const handleVisibility = () => {
       if (document.hidden) {
         clearHideTimer();
-        // Wait 10s before marking offline to avoid flicker during quick tab switches
+        // Wait 60s before marking offline to avoid 4 wasted writes on quick tab switches
         hideTimer = window.setTimeout(() => {
           hideTimer = null;
-          if (document.hidden) writePresence(false, true);
-        }, 10_000);
+          if (document.hidden) writePresence(false);
+        }, 60_000);
       } else {
         clearHideTimer();
-        writePresence(true, true);
+        writePresence(true);
       }
     };
 

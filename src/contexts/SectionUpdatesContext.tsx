@@ -13,7 +13,7 @@ import {
   type PublicStaffMember,
 } from '../types';
 import {getTimestampMs} from '../utils/arabic';
-import {isQuotaErrorMessage, markQuotaExhausted, recordFirestoreUsage} from '../utils/firestoreUsageTracker';
+import {isQuotaErrorMessage, markQuotaExhausted, recordSnapshotUsage} from '../utils/firestoreUsageTracker';
 
 export type TrackedSection = 'library' | 'exams' | 'live' | 'teachers' | 'print';
 export type AlertSection = TrackedSection | 'home';
@@ -215,8 +215,10 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
   }, [authReady, userUid]);
 
   // Bounded live listeners (shared source of truth for badges, TimedExamBanner & HomePage)
+  // Paused on /admin to avoid duplicating AdminPage's own collection listeners
+  const isOnAdminRoute = location.pathname.startsWith('/admin');
   useEffect(() => {
-    if (!authReady || tabSleeping) return;
+    if (!authReady || tabSleeping || isOnAdminRoute) return;
 
     const unsubs: Array<() => void> = [];
 
@@ -224,7 +226,7 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
       onSnapshot(
         query(collection(db, 'libraryItems'), orderBy('createdAt', 'desc'), limit(40)),
         (snap) => {
-          recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'libraryItems_feed');
+          recordSnapshotUsage(snap, 'libraryItems_feed');
           setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
           setLoaded((prev) => (prev.library ? prev : {...prev, library: true}));
         },
@@ -239,7 +241,7 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
       onSnapshot(
         query(collection(db, 'exams'), where('isPublished', '==', true), limit(60)),
         (snap) => {
-          recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'exams_feed');
+          recordSnapshotUsage(snap, 'exams_feed');
           setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
           setLoaded((prev) => (prev.exams ? prev : {...prev, exams: true}));
         },
@@ -254,7 +256,7 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
       onSnapshot(
         query(collection(db, 'libraryProducts'), limit(40)),
         (snap) => {
-          recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'libraryProducts_feed');
+          recordSnapshotUsage(snap, 'libraryProducts_feed');
           setPrintProducts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryProduct, 'id'>)})));
           setLoaded((prev) => (prev.print ? prev : {...prev, print: true}));
         },
@@ -270,7 +272,7 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
         onSnapshot(
           query(collection(db, 'liveSessions'), where('approvalStatus', '==', 'approved'), limit(40)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'liveSessions_feed');
+            recordSnapshotUsage(snap, 'liveSessions_feed');
             setLiveSessions(
               snap.docs
                 .map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}))
@@ -293,7 +295,7 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [authReady, userUid, tabSleeping]);
+  }, [authReady, userUid, tabSleeping, isOnAdminRoute]);
 
   // Compute unseen items per section filtered to what this user can actually access
   const unseenData = useMemo(() => {

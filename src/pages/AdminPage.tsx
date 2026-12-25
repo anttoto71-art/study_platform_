@@ -123,7 +123,7 @@ import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 import {AdminMessageButton} from '../components/AdminMessageButton';
 import {SuggestionsPanel, type SuggestionItem} from '../components/SuggestionsPanel';
-import {isQuotaErrorMessage, markQuotaExhausted, recordFirestoreUsage} from '../utils/firestoreUsageTracker';
+import {isQuotaErrorMessage, markQuotaExhausted, recordSnapshotUsage} from '../utils/firestoreUsageTracker';
 
 const AdminFirestoreUsageTab = lazy(() =>
   import('./admin/AdminFirestoreUsageTab').then((m) => ({default: m.AdminFirestoreUsageTab})),
@@ -494,7 +494,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'students'), limit(150)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_students');
+            recordSnapshotUsage(snap, 'admin_students');
             setRawStudents(snap.docs.map((d) => d.data() as StudentProfile));
             markReady();
           },
@@ -507,7 +507,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(40)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_notifications');
+            recordSnapshotUsage(snap, 'admin_notifications');
             setNotifications(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)})));
           },
           (err) => {
@@ -518,7 +518,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'admins'), limit(40)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_members');
+            recordSnapshotUsage(snap, 'admin_members');
             setAdminMembers(snap.docs.map((d) => d.data() as AdminMember));
           },
           (err) => {
@@ -529,7 +529,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'staffRequests'), limit(40)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_staffRequests');
+            recordSnapshotUsage(snap, 'admin_staffRequests');
             setStaffRequests(snap.docs.map((d) => ({uid: d.id, ...(d.data() as Omit<StaffRequest, 'uid'>)})));
           },
           (err) => {
@@ -540,7 +540,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'exams'), limit(100)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_exams');
+            recordSnapshotUsage(snap, 'admin_exams');
             setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
             markReady();
           },
@@ -767,7 +767,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'pwaDevices'), orderBy('lastSeenAt', 'desc'), limit(150)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_pwaDevices');
+            recordSnapshotUsage(snap, 'admin_pwaDevices');
             setPwaDevices(snap.docs.map((d) => d.data() as PwaDeviceDoc));
           },
           (err) => console.error('Admin live pwaDevices error:', err),
@@ -779,7 +779,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'presence'), limit(150)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_presence');
+            recordSnapshotUsage(snap, 'admin_presence');
             const next: Record<string, PresenceDoc> = {};
             for (const d of snap.docs) {
               if (d.id === 'admin_status') continue;
@@ -796,7 +796,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'attempts'), orderBy('submittedAt', 'desc'), limit(120)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_attempts');
+            recordSnapshotUsage(snap, 'admin_attempts');
             setAttempts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
           },
           (err) => console.error('Admin live attempts error:', err),
@@ -808,7 +808,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'alerts'), limit(60)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_alerts');
+            recordSnapshotUsage(snap, 'admin_alerts');
             setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
           },
           (err) => console.error('Admin live alerts error:', err),
@@ -816,7 +816,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'supportRequests'), limit(60)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_supportRequests');
+            recordSnapshotUsage(snap, 'admin_supportRequests');
             setSupportRequests(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>)})));
           },
           (err) => console.error('Admin live support error:', err),
@@ -824,7 +824,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'questionReports'), orderBy('createdAt', 'desc'), limit(60)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_questionReports');
+            recordSnapshotUsage(snap, 'admin_questionReports');
             setQuestionReports(
               snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<QuestionReport, 'id'>)})),
             );
@@ -838,7 +838,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'libraryItems'), limit(150)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_libraryItems');
+            recordSnapshotUsage(snap, 'admin_libraryItems');
             setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
           },
           (err) => console.error('Admin live library error:', err),
@@ -846,7 +846,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'pendingLibraryUploads'), limit(80)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_pendingUploads');
+            recordSnapshotUsage(snap, 'admin_pendingUploads');
             setPendingLibraryUploads(
               snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PendingLibraryUpload, 'id'>)})),
             );
@@ -860,7 +860,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'liveSessions'), limit(80)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_liveSessions');
+            recordSnapshotUsage(snap, 'admin_liveSessions');
             setLiveSessionsAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
           },
           (err) => console.error('Admin live sessions error:', err),
@@ -872,7 +872,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'libraryProfiles'), limit(60)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_libraryProfiles');
+            recordSnapshotUsage(snap, 'admin_libraryProfiles');
             setLibraryProfilesAdmin(snap.docs.map((d) => d.data() as LibraryProfileDoc));
           },
           (err) => console.error('Admin live libraryProfiles error:', err),
@@ -884,7 +884,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'libraryChatThreads'), limit(80)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_libraryThreads');
+            recordSnapshotUsage(snap, 'admin_libraryThreads');
             setLibraryThreadsAdmin(
               snap.docs.map((d) => ({threadId: d.id, ...(d.data() as Omit<LibraryChatThread, 'threadId'>)})),
             );
@@ -894,7 +894,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'libraryProducts'), limit(100)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_libraryProducts');
+            recordSnapshotUsage(snap, 'admin_libraryProducts');
             setLibraryProductsAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryProduct, 'id'>)})));
           },
           (err) => console.error('Admin live libraryProducts error:', err),
@@ -902,7 +902,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'printOrders'), orderBy('createdAt', 'desc'), limit(100)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_printOrders');
+            recordSnapshotUsage(snap, 'admin_printOrders');
             setPrintOrdersAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)})));
           },
           (err) => console.error('Admin live printOrders error:', err),
@@ -914,7 +914,7 @@ export const AdminPage: React.FC = () => {
         onSnapshot(
           query(collection(db, 'teacherEnrollments'), limit(200)),
           (snap) => {
-            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_teacherEnrollments');
+            recordSnapshotUsage(snap, 'admin_teacherEnrollments');
             setTeacherEnrollments(
               snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<TeacherEnrollment, 'id'>)})),
             );

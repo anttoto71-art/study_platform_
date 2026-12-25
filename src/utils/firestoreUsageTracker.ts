@@ -271,6 +271,19 @@ export function recordFirestoreUsage(
   scheduleSave();
 }
 
+export function recordSnapshotUsage(
+  snap: {metadata?: {fromCache?: boolean}; docChanges: () => unknown[]},
+  source: string,
+): void {
+  const changes = snap.docChanges().length;
+  if (snap.metadata?.fromCache) {
+    recordFirestoreUsage('cacheHits', changes || 1, source);
+  } else {
+    // Only bill real server updates (empty confirmation costs 1 min read in Firestore)
+    recordFirestoreUsage('realtime', changes > 0 ? changes : 1, source);
+  }
+}
+
 export function isQuotaErrorMessage(err: unknown): boolean {
   const text = err instanceof Error ? err.message : String(err || '');
   const lower = text.toLowerCase();
