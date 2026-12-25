@@ -6,6 +6,7 @@ import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
 import {getGradeShort, isSupportedGrade} from '../types';
 import {getTimestampMs} from '../utils/arabic';
 import {playAlertChime, showAppNotification} from '../utils/browserNotifications';
+import {canUserAccessLiveSession} from '../utils/liveAudience';
 
 function formatLiveDiff(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -21,7 +22,7 @@ function formatLiveDiff(ms: number): string {
 }
 
 export const TimedExamBanner: React.FC = () => {
-  const {user, authReady, profile, isAdmin, isStaff} = useApp();
+  const {user, authReady, profile, isAdmin, isTeacher, isLibrarian, isStaff} = useApp();
   const {sharedExams, sharedLiveSessions, sharedExamOpenIds, sharedAttemptByExam} = useSectionUpdates();
   const location = useLocation();
 
@@ -99,7 +100,16 @@ export const TimedExamBanner: React.FC = () => {
         durationMs: Math.max(15, Number(session.durationMinutes) || 60) * 60 * 1000,
       }))
       .filter(({session, scheduledMs, durationMs}) => {
-        if (studentGradeId !== null && Number(session.gradeId) !== 0 && Number(session.gradeId) !== studentGradeId) {
+        if (
+          !canUserAccessLiveSession(session, {
+            userUid,
+            isAdmin,
+            isTeacher,
+            isLibrarian,
+            isStaff,
+            studentGradeId,
+          })
+        ) {
           return false;
         }
         if (session.status === 'live') return true;
@@ -125,7 +135,7 @@ export const TimedExamBanner: React.FC = () => {
     if (liveNow.length > 0) return [liveNow[0]];
     if (upcoming.length > 0) return [upcoming[0]];
     return [];
-  }, [liveSessions, studentGradeId, isAdmin, nowMs]);
+  }, [liveSessions, userUid, isAdmin, isTeacher, isLibrarian, isStaff, studentGradeId, nowMs]);
 
   // Tick every second only when there is at least one future/live timed exam or scheduled class
   const hasRelevantSchedule = useMemo(

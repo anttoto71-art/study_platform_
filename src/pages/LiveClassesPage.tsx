@@ -57,6 +57,12 @@ import {
 } from '../types';
 import {downloadCsv, formatArabicDate, formatCountdown} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
+import {
+  canUserAccessLiveSession,
+  getEffectiveAudienceType,
+  getLiveSessionAudienceLabel,
+  getLiveSessionInvitedSummary,
+} from '../utils/liveAudience';
 import {JitsiMeetRoom} from '../components/JitsiMeetRoom';
 import {LiveKitRoomView, type LiveKitRoomPacket} from '../components/LiveKitRoomView';
 import {type MeetingPanelTab} from '../components/MeetingSidePanel';
@@ -99,12 +105,12 @@ function tsToMs(ts?: TimestampLike | null): number {
 }
 
 export const LiveClassesPage: React.FC = () => {
-  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, isTeacher, isStaff, adminDisplayName, adminMember, loginWithGoogle, showToast} = useApp();
+  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, isTeacher, isLibrarian, isStaff, adminDisplayName, adminMember, loginWithGoogle, showToast} = useApp();
   const canManageLiveNav = isAdmin || (isTeacher && adminMember?.canLive !== false);
 
   const [sessions, setSessions] = useState<LiveSession[]>([]);
   const [loading, setLoading] = useState(true);
-  const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
+  const [gradeFilter, setGradeFilter] = useState<string>('all');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [activeConnection, setActiveConnection] = useState<ActiveLiveConnection | null>(null);
   const [attendanceList, setAttendanceList] = useState<LiveAttendance[]>([]);
@@ -590,23 +596,43 @@ export const LiveClassesPage: React.FC = () => {
       const isPendingOrRejected = s.approvalStatus === 'pending' || s.approvalStatus === 'rejected';
       const isOwn = Boolean(userUid && (s.createdBy === userUid || s.hostUid === userUid));
       if (isPendingOrRejected && !isAdmin && !isOwn) return false;
-      if (isAdmin || isTeacher) {
-        return gradeFilter === 'all' ? true : s.gradeId === gradeFilter;
+      if (isAdmin) {
+        if (gradeFilter === 'all') return true;
+        const eff = getEffectiveAudienceType(s);
+        if (gradeFilter === 'teachers' || gradeFilter === 'libraries' || gradeFilter === 'custom') {
+          return eff === gradeFilter;
+        }
+        if (gradeFilter === '0') {
+          return eff === 'all';
+        }
+        return eff === 'grade' && s.gradeId === Number(gradeFilter);
       }
-      // Assigned host always sees their hosted session even if another grade
-      if (userUid && s.hostUid === userUid) return true;
       if (
-        !canStudentViewItem(
-          {visibility: s.visibility, teacherUid: s.hostUid, createdBy: s.createdBy},
-          approvedTeacherUids,
+        !canUserAccessLiveSession(s, {
+          userUid,
+          isAdmin,
+          isTeacher,
+          isLibrarian,
           isStaff,
-        )
+          studentGradeId,
+          approvedTeacherUids,
+        })
       ) {
         return false;
       }
-      return s.gradeId === 0 || (studentGradeId !== null && s.gradeId === studentGradeId);
+      if (isTeacher && gradeFilter !== 'all') {
+        const eff = getEffectiveAudienceType(s);
+        if (gradeFilter === 'teachers' || gradeFilter === 'libraries' || gradeFilter === 'custom') {
+          return eff === gradeFilter;
+        }
+        if (gradeFilter === '0') {
+          return eff === 'all';
+        }
+        return eff === 'grade' && s.gradeId === Number(gradeFilter);
+      }
+      return true;
     });
-  }, [sessions, isAdmin, isTeacher, isStaff, gradeFilter, studentGradeId, userUid, approvedTeacherUids]);
+  }, [sessions, isAdmin, isTeacher, isLibrarian, isStaff, gradeFilter, studentGradeId, userUid, approvedTeacherUids]);
 
   const liveNow = useMemo(
     () => visibleSessions.filter((s) => s.status === 'live'),
@@ -1153,7 +1179,35 @@ export const LiveClassesPage: React.FC = () => {
               )}
               <span className="font-semibold text-slate-600 dark:text-slate-300">{s.subject}</span>
               <span className="text-slate-400" aria-hidden="true">·</span>
-              <span className="text-slate-500">{s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)}</span>
+              {(() => {
+                const eff = getEffectiveAudienceType(s);
+                const label = getLiveSessionAudienceLabel(s);
+                if (eff === 'teachers') {
+                  return (
+                    <span className="rounded bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                      {label}
+                    </span>
+                  );
+                }
+                if (eff === 'libraries') {
+                  return (
+                    <span className="rounded bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 px-1.5 py-0.5 text-[10px] font-bold text-teal-700 dark:text-teal-300">
+                      {label}
+                    </span>
+                  );
+                }
+                if (eff === 'custom') {
+                  return (
+                    <span
+                      className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300"
+                      title={getLiveSessionInvitedSummary(s, 10) || undefined}
+                    >
+                      {label}
+                    </span>
+                  );
+                }
+                return <span className="text-slate-500">{label}</span>;
+              })()}
               {s.activeProvider && (
                 <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
                   {getProviderLabel(s.activeProvider)}
@@ -1161,6 +1215,11 @@ export const LiveClassesPage: React.FC = () => {
               )}
             </div>
             <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug break-words">{s.title}</h3>
+            {getEffectiveAudienceType(s) === 'custom' && getLiveSessionInvitedSummary(s, 4) && (
+              <p className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 break-words">
+                المدعوون: {getLiveSessionInvitedSummary(s, 4)}
+              </p>
+            )}
             {s.description && (
               <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 break-words">{s.description}</p>
             )}
@@ -1347,14 +1406,17 @@ export const LiveClassesPage: React.FC = () => {
             <>
               <select
                 value={gradeFilter}
-                onChange={(e) => setGradeFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                onChange={(e) => setGradeFilter(e.target.value)}
                 className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
               >
-                <option value="all">كل الصفوف</option>
-                <option value={0}>جميع الصفوف (عام)</option>
+                <option value="all">كل الفئات والصفوف</option>
+                <option value="0">جميع الصفوف (عام)</option>
                 {GRADES.map((g) => (
-                  <option key={g.id} value={g.id}>{g.name}</option>
+                  <option key={g.id} value={String(g.id)}>{g.name}</option>
                 ))}
+                <option value="teachers">المعلمون</option>
+                <option value="libraries">المكتبات</option>
+                <option value="custom">أشخاص محددون (@)</option>
               </select>
               <Link
                 to="/admin?tab=live"

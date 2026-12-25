@@ -3445,6 +3445,29 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const audienceType = sessionFields.audienceType?.stringValue || '';
+    const isLibrarianStaff = Boolean(staffRoleInfo && staffRoleInfo.role === 'librarian' && staffRoleInfo.isActive);
+    const isCreator = (sessionFields.createdBy?.stringValue || '') === uid;
+    if (!isHost && !isCreator) {
+      if (audienceType === 'teachers' && !isTeacherStaff) {
+        res.status(403).json({ok: false, error: 'هذه الجلسة مخصصة للمعلمين فقط.'});
+        return;
+      }
+      if (audienceType === 'libraries' && !isLibrarianStaff) {
+        res.status(403).json({ok: false, error: 'هذه الجلسة مخصصة للمكتبات فقط.'});
+        return;
+      }
+      if (audienceType === 'custom') {
+        const invitedField = sessionFields.invitedUids as {arrayValue?: {values?: Array<{stringValue?: string}>}} | undefined;
+        const invitedValues = invitedField?.arrayValue?.values || [];
+        const isInvited = invitedValues.some((v) => v?.stringValue === uid);
+        if (!isInvited) {
+          res.status(403).json({ok: false, error: 'هذه الجلسة مخصصة لأشخاص مدعوين فقط.'});
+          return;
+        }
+      }
+    }
+
     if (!isHost) {
       if (isLocked) {
         res.status(403).json({ok: false, error: 'الغرفة مقفولة حاليًا من قِبل مضيف الحصة.'});

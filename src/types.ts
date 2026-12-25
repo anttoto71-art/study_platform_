@@ -932,12 +932,23 @@ export interface LiveProviderUsageDoc {
   updatedAt?: TimestampLike | null;
 }
 
+export type LiveSessionAudienceType = 'all' | 'grade' | 'teachers' | 'libraries' | 'custom';
+
+export interface LiveSessionInvitee {
+  uid: string;
+  name: string;
+  role: UserRoleTag;
+}
+
 export interface LiveSession {
   id: string;
   title: string;
   description?: string;
   subject: string;
-  gradeId: number; // 0 = all grades, or supported grade id
+  gradeId: number; // 0 = all grades or non-grade audience, or supported grade id
+  audienceType?: LiveSessionAudienceType;
+  invitedUids?: string[];
+  invitedUsers?: LiveSessionInvitee[];
   teacherName: string;
   hostUid?: string;
   hostName?: string;

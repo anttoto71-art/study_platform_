@@ -32,6 +32,8 @@ import {formatArabicDate} from '../utils/arabic';
 import {triggerPushForPrintOrder} from '../utils/browserNotifications';
 import {formatNameWithRole} from '../utils/printFiles';
 import {UserAvatar} from './UserAvatar';
+import {ChatCallLogBubble, mergeMessagesAndCalls} from './ChatCallLogBubble';
+import {useChatCallLogs} from '../hooks/useChatCallLogs';
 
 export interface PendingLibraryTarget {
   uid: string;
@@ -161,6 +163,20 @@ export const UserLibraryChatsPanel: React.FC<Props> = ({
     const pending = optimisticMessages.filter((m) => !seenIds.has(m.id));
     return pending.length > 0 ? [...messages, ...pending] : messages;
   }, [messages, optimisticMessages]);
+
+  const threadCalls = useChatCallLogs({
+    enabled: Boolean(user?.uid && activeTarget),
+    userUid: user?.uid,
+    isAdminViewer: adminRole === 'admin' || adminRole === 'viewer',
+    threadId: selectedThreadId,
+    context: 'library',
+    peerUid: activeTarget?.uid || null,
+  });
+
+  const timeline = useMemo(
+    () => mergeMessagesAndCalls(displayMessages, threadCalls),
+    [displayMessages, threadCalls],
+  );
 
   useEffect(() => {
     lastMarkedKeyRef.current = '';
@@ -630,25 +646,48 @@ export const UserLibraryChatsPanel: React.FC<Props> = ({
                 onScroll={handleMessagesScroll}
                 className="h-full overflow-y-auto px-3.5 py-3 space-y-2.5 bg-slate-50/50 dark:bg-slate-950/30"
               >
-                {loading ? (
+                {loading && timeline.length === 0 ? (
                   <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
                     <Loader2 className="h-4 w-4 animate-spin" />
                     جاري تحميل المحادثة...
                   </div>
-                ) : displayMessages.length === 0 ? (
+                ) : timeline.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400 gap-1.5">
                     <MessageCircle className="h-7 w-7 opacity-35" />
                     <p>ابدأ محادثتك مع {activeTarget.name} الآن</p>
                   </div>
                 ) : (
-                  displayMessages.map((msg) => {
+                  timeline.map((item) => {
+                    if (item.kind === 'call') {
+                      return (
+                        <ChatCallLogBubble
+                          key={item.id}
+                          call={item.call}
+                          viewerUid={user?.uid || ''}
+                          onCallback={
+                            activeTarget.uid && activeTarget.uid !== 'main'
+                              ? () =>
+                                  void startCall({
+                                    uid: activeTarget.uid,
+                                    name: activeTarget.name || 'المكتبة',
+                                    photoURL: activeTarget.photoURL,
+                                    role: 'librarian',
+                                    context: 'library',
+                                    threadId: selectedThreadId || undefined,
+                                  })
+                              : undefined
+                          }
+                        />
+                      );
+                    }
+                    const msg = item.message;
                     const isMine = Boolean(user && msg.senderUid === user.uid);
                     const msgMs = tsToMs(msg.createdAt);
                     const isSeen = isMine && msgMs > 0 && libraryReadMs >= msgMs;
                     const isLatestMine = isMine && msg.id === lastOutgoingMsgId;
 
                     return (
-                      <div key={msg.id} className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}>
+                      <div key={item.id} className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}>
                         <div
                           className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed shadow-xs ${
                             isMine

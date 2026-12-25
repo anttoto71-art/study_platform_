@@ -40,6 +40,8 @@ import {
   type TeacherStudentThread,
   type UserRoleTag,
 } from '../types';
+import {ChatCallLogBubble, mergeMessagesAndCalls} from './ChatCallLogBubble';
+import {useChatCallLogs} from '../hooks/useChatCallLogs';
 
 export const ADMIN_SUPPORT_THREAD_ID = '__admin_support__';
 
@@ -337,12 +339,27 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
     return () => unsub();
   }, [activeThreadExists, selectedId]);
 
-  // Scroll container to bottom when new messages arrive
+  const activePeerUid = activeEntry ? (isTeacher ? activeEntry.studentUid : activeEntry.teacherUid) : null;
+  const threadCalls = useChatCallLogs({
+    enabled: Boolean(user?.uid && activeEntry),
+    userUid: user?.uid,
+    isAdminViewer: isAdmin,
+    threadId: activeEntry?.threadId || null,
+    context: 'teacher_student',
+    peerUid: activePeerUid,
+  });
+
+  const timeline = useMemo(
+    () => mergeMessagesAndCalls(messages, threadCalls),
+    [messages, threadCalls],
+  );
+
+  // Scroll container to bottom when new messages or call logs arrive
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages.length, selectedId]);
+  }, [timeline.length, selectedId]);
 
   // Mark thread as read when opened by participant
   useEffect(() => {
@@ -613,9 +630,9 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
           </div>
         </div>
 
-        {/* Messages */}
+        {/* Messages + Call logs */}
         <div ref={listRef} className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5 min-h-0">
-          {messages.length === 0 ? (
+          {timeline.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8 text-slate-500 dark:text-slate-400">
               <MessageSquare className="w-8 h-8 mb-2 opacity-40" />
               <p className="text-xs font-bold">
@@ -624,10 +641,31 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
               <p className="text-[11px] mt-0.5">يمكنك إرسال رسالة نصية أو إجراء مكالمة صوتية مباشرة.</p>
             </div>
           ) : (
-            messages.map((m) => {
+            timeline.map((item) => {
+              if (item.kind === 'call') {
+                return (
+                  <ChatCallLogBubble
+                    key={item.id}
+                    call={item.call}
+                    viewerUid={user?.uid || ''}
+                    isObserver={isAdmin}
+                    onCallback={
+                      !isAdmin
+                        ? () =>
+                            void startCall({
+                              ...callTarget,
+                              context: 'teacher_student',
+                              threadId: activeEntry.threadId,
+                            })
+                        : undefined
+                    }
+                  />
+                );
+              }
+              const m = item.message;
               const mine = m.senderUid === user?.uid;
               return (
-                <div key={m.id} className={`flex ${mine ? 'justify-start' : 'justify-end'}`}>
+                <div key={item.id} className={`flex ${mine ? 'justify-start' : 'justify-end'}`}>
                   <div
                     className={`max-w-[82%] rounded-2xl px-3 py-2 text-xs leading-relaxed shadow-xs ${
                       mine

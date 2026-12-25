@@ -89,6 +89,8 @@ import {
   TeacherStudentChatsPanel,
   type AdminSupportSidebarItem,
 } from './TeacherStudentChatsPanel';
+import {ChatCallLogBubble, mergeMessagesAndCalls} from './ChatCallLogBubble';
+import {useChatCallLogs} from '../hooks/useChatCallLogs';
 import {
   OPEN_TEACHER_STUDENT_CHAT_EVENT,
   OPEN_TEACHER_STUDENT_INBOX_EVENT,
@@ -745,6 +747,32 @@ export const FloatingSupportChat: React.FC = () => {
   const selectedAdminChat = useMemo(
     () => adminChats.find((c) => c.studentUid === selectedStudentUid) || null,
     [adminChats, selectedStudentUid],
+  );
+
+  // Live voice call logs scoped to the active Support thread (zero extra writes or rule changes)
+  const supportThreadIdForCalls = isAdmin ? selectedStudentUid : userUid;
+  const supportCalls = useChatCallLogs({
+    enabled: Boolean(
+      isOpen &&
+        userUid &&
+        ((isAdmin && chatSection === 'support' && selectedStudentUid) ||
+          (!isAdmin && chatSection === 'support' && activeUnifiedThreadId === ADMIN_SUPPORT_THREAD_ID)),
+    ),
+    userUid,
+    isAdminViewer: isAdmin,
+    threadId: supportThreadIdForCalls,
+    context: 'support',
+    peerUid: isAdmin ? selectedStudentUid : adminPresence?.adminUid || null,
+  });
+
+  const adminTimeline = useMemo(
+    () => mergeMessagesAndCalls(adminMessages, isAdmin ? supportCalls : []),
+    [adminMessages, isAdmin, supportCalls],
+  );
+
+  const studentTimeline = useMemo(
+    () => mergeMessagesAndCalls(studentMessages, !isAdmin ? supportCalls : []),
+    [isAdmin, studentMessages, supportCalls],
   );
 
   const latestStudentMsgForAdminMs = useMemo(() => {
@@ -2063,9 +2091,9 @@ export const FloatingSupportChat: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Messages */}
+                    {/* Messages + Call logs */}
                     <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
-                      {adminMessages.length === 0 ? (
+                      {adminTimeline.length === 0 ? (
                         <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-xs text-slate-400 px-4">
                           <MessageCircle className="h-7 w-7 opacity-40 mb-1" />
                           <span className="font-semibold text-slate-600 dark:text-slate-300">
@@ -2080,7 +2108,34 @@ export const FloatingSupportChat: React.FC = () => {
                           )}
                         </div>
                       ) : (
-                        adminMessages.map((m, idx) => renderMessageBubble(m, idx, 'admin'))
+                        adminTimeline.map((item, idx) =>
+                          item.kind === 'call' ? (
+                            <ChatCallLogBubble
+                              key={item.id}
+                              call={item.call}
+                              viewerUid={user.uid}
+                              onCallback={
+                                targetUid && targetUid !== user.uid
+                                  ? () =>
+                                      void startCall({
+                                        uid: targetUid,
+                                        name: targetName,
+                                        photoURL: targetPhoto || undefined,
+                                        role: targetRoleLabel?.includes('معلم')
+                                          ? 'teacher'
+                                          : targetRoleLabel?.includes('مكتبة')
+                                            ? 'librarian'
+                                            : 'student',
+                                        context: 'support',
+                                        threadId: targetUid,
+                                      })
+                                  : undefined
+                              }
+                            />
+                          ) : (
+                            renderMessageBubble(item.message, adminMessages.indexOf(item.message), 'admin')
+                          ),
+                        )
                       )}
                       <div ref={messagesEndRef} />
                     </div>
@@ -2323,9 +2378,9 @@ export const FloatingSupportChat: React.FC = () => {
                   )}
                 </div>
 
-                {/* Messages area */}
+                {/* Messages + Call logs area */}
                 <div className="flex-1 space-y-2.5 overflow-y-auto bg-slate-50/40 px-3.5 py-3 dark:bg-slate-900 min-h-0">
-                  {studentMessages.length === 0 ? (
+                  {studentTimeline.length === 0 ? (
                     <div className="flex h-full flex-col items-center justify-center px-4 text-center">
                       <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-[#0B57D0] dark:bg-blue-950 dark:text-blue-400">
                         <Sparkles className="h-6 w-6" />
@@ -2350,7 +2405,26 @@ export const FloatingSupportChat: React.FC = () => {
                       </div>
                     </div>
                   ) : (
-                    studentMessages.map((m, idx) => renderMessageBubble(m, idx, 'student'))
+                    studentTimeline.map((item, idx) =>
+                      item.kind === 'call' ? (
+                        <ChatCallLogBubble
+                          key={item.id}
+                          call={item.call}
+                          viewerUid={user.uid}
+                          onCallback={
+                            adminCallTarget
+                              ? () =>
+                                  void startCall({
+                                    ...adminCallTarget,
+                                    context: 'support',
+                                  })
+                              : undefined
+                          }
+                        />
+                      ) : (
+                        renderMessageBubble(item.message, idx, 'student')
+                      ),
+                    )
                   )}
                   {sending && (
                     <div className="flex justify-end">

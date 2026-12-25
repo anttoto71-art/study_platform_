@@ -35,6 +35,9 @@ import {formatNameWithRole} from '../../utils/printFiles';
 import {UserAvatar} from '../../components/UserAvatar';
 import {deleteChatThreadWithMessages} from '../../utils/chatCleanup';
 import {useVoiceCall} from '../../contexts/VoiceCallContext';
+import {useApp} from '../../contexts/AppContext';
+import {ChatCallLogBubble, mergeMessagesAndCalls} from '../../components/ChatCallLogBubble';
+import {useChatCallLogs} from '../../hooks/useChatCallLogs';
 
 interface Props {
   threads: LibraryChatThread[];
@@ -162,11 +165,31 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   }, []);
 
   // Merge confirmed Firestore messages with still-pending local optimistic replies
+  const {isAdmin} = useApp();
   const displayMessages = useMemo(() => {
     const seenIds = new Set(messages.map((m) => m.id));
     const pending = optimisticMessages.filter((m) => !seenIds.has(m.id));
     return pending.length > 0 ? [...messages, ...pending] : messages;
   }, [messages, optimisticMessages]);
+
+  const selectedCallPeerUid = selectedThread
+    ? isSelfCustomer(selectedThread)
+      ? selectedThread.libraryUid
+      : selectedThread.userUid
+    : null;
+  const threadCalls = useChatCallLogs({
+    enabled: Boolean(actorUid && selectedThread),
+    userUid: actorUid,
+    isAdminViewer: isAdmin,
+    threadId: selectedThread?.threadId || null,
+    context: 'library',
+    peerUid: selectedCallPeerUid,
+  });
+
+  const timeline = useMemo(
+    () => mergeMessagesAndCalls(displayMessages, threadCalls),
+    [displayMessages, threadCalls],
+  );
 
   useEffect(() => {
     lastMarkedKeyRef.current = '';
@@ -770,12 +793,12 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                 onScroll={handleMessagesScroll}
                 className="h-full overflow-y-auto overscroll-contain px-3.5 py-3 space-y-1.5"
               >
-                {loadingMsgs && displayMessages.length === 0 ? (
+                {loadingMsgs && timeline.length === 0 ? (
                   <div className="flex h-full items-center justify-center text-xs text-slate-500 gap-2">
                     <Loader2 className="w-4 h-4 animate-spin" />
                     جاري تحميل الرسائل...
                   </div>
-                ) : displayMessages.length === 0 ? (
+                ) : timeline.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center text-center space-y-2 px-4">
                     <MessageCircle className="w-8 h-8 text-slate-300 dark:text-slate-700" />
                     <div className="text-xs font-semibold text-slate-500">
@@ -784,17 +807,51 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                     </div>
                   </div>
                 ) : (
-                  displayMessages.map((m, idx) => {
+                  timeline.map((item, idx) => {
+                    if (item.kind === 'call') {
+                      const peerUid = selectedAsCustomer
+                        ? selectedThread.libraryUid
+                        : selectedThread.userUid;
+                      const peerName = selectedAsCustomer
+                        ? selectedThread.libraryName || 'المكتبة'
+                        : selectedThread.userName || 'عميل';
+                      const peerRole = selectedAsCustomer
+                        ? 'librarian'
+                        : selectedThread.userRole || 'student';
+                      const canRedial = Boolean(peerUid && peerUid !== 'main' && peerUid !== actorUid);
+                      return (
+                        <ChatCallLogBubble
+                          key={item.id}
+                          call={item.call}
+                          viewerUid={actorUid}
+                          isObserver={isAdmin}
+                          onCallback={
+                            canRedial
+                              ? () =>
+                                  void startCall({
+                                    uid: peerUid,
+                                    name: peerName,
+                                    role: peerRole,
+                                    context: 'library',
+                                    threadId: selectedThread.threadId,
+                                  })
+                              : undefined
+                          }
+                        />
+                      );
+                    }
+                    const m = item.message;
                     const isMine = selectedAsCustomer
                       ? m.senderUid === actorUid
                       : m.senderUid !== selectedThread.userUid;
                     const msgMs = tsToMs(m.createdAt);
                     const seenByOther = isMine && msgMs > 0 && otherPartyReadMs >= msgMs;
-                    const prev = idx > 0 ? displayMessages[idx - 1] : null;
-                    const sameSenderAsPrev = prev && prev.senderUid === m.senderUid;
+                    const prevItem = idx > 0 ? timeline[idx - 1] : null;
+                    const sameSenderAsPrev =
+                      prevItem?.kind === 'message' && prevItem.message.senderUid === m.senderUid;
                     return (
                       <div
-                        key={m.id}
+                        key={item.id}
                         className={`flex flex-col ${isMine ? 'items-start' : 'items-end'} ${
                           sameSenderAsPrev ? 'pt-0.5' : 'pt-2'
                         }`}

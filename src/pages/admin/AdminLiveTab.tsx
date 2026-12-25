@@ -47,10 +47,20 @@ import {
   type LiveProviderSettings,
   type LiveProviderUsageDoc,
   type LiveSession,
+  type LiveSessionAudienceType,
+  type LiveSessionInvitee,
   type StudentProfile,
+  type UserRoleTag,
 } from '../../types';
 import {downloadCsv, formatArabicDate} from '../../utils/arabic';
 import {triggerPushToAdmin, triggerPushToStudents} from '../../utils/browserNotifications';
+import {
+  getEffectiveAudienceType,
+  getLiveSessionAudienceLabel,
+  getLiveSessionInvitedSummary,
+  getRoleShortLabel,
+  MAX_CUSTOM_LIVE_INVITEES,
+} from '../../utils/liveAudience';
 
 function getUtcPeriodKeys(): {dayKey: string; monthKey: string} {
   const now = new Date();
@@ -126,6 +136,11 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState(() => availableSubjects[0] || 'عام');
   const [gradeId, setGradeId] = useState<number>(() => (isTeacher ? (availableGrades[0]?.id ?? 0) : 0));
+  const [audienceType, setAudienceType] = useState<LiveSessionAudienceType>(() => (isTeacher ? 'grade' : 'all'));
+  const [selectedInvitees, setSelectedInvitees] = useState<LiveSessionInvitee[]>([]);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionDropdownOpen, setMentionDropdownOpen] = useState(false);
+  const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
   const [teacherName, setTeacherName] = useState(adminDisplayName || (isTeacher ? 'المعلم' : 'إدارة المنصة'));
   const [selectedHostUid, setSelectedHostUid] = useState<string>(userUid);
   const [scheduledInput, setScheduledInput] = useState(defaultDateTimeInput);
@@ -170,7 +185,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       map.set(a.uid, {
         uid: a.uid,
         name,
-        label: `${name} (${a.role === 'admin' ? 'مدير' : a.role === 'teacher' ? 'معلم' : 'مشرف'})`,
+        label: `${name} (${getRoleShortLabel(a.role)})`,
       });
     }
     for (const s of students) {
@@ -184,6 +199,117 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     }
     return Array.from(map.values());
   }, [userUid, adminDisplayName, isTeacher, isFullAdmin, adminMembers, students]);
+
+  const mentionableUsers = useMemo(() => {
+    if (!isFullAdmin) return [] as Array<{uid: string; name: string; role: UserRoleTag; detail: string; searchKey: string}>;
+    const map = new Map<string, {uid: string; name: string; role: UserRoleTag; detail: string; searchKey: string}>();
+    for (const a of adminMembers) {
+      if (!a.uid || a.isActive === false || map.has(a.uid)) continue;
+      const name = (a.displayName || a.email || 'مستخدم').trim().slice(0, 100);
+      const roleLabel = getRoleShortLabel(a.role);
+      const detail = a.email ? `${roleLabel} · ${a.email}` : roleLabel;
+      map.set(a.uid, {
+        uid: a.uid,
+        name,
+        role: a.role,
+        detail,
+        searchKey: `${name} ${roleLabel} ${a.email || ''}`.toLowerCase(),
+      });
+    }
+    for (const s of students) {
+      if (!s.uid || map.has(s.uid)) continue;
+      const name = (s.displayName || 'طالب').trim().slice(0, 100);
+      const gradeLabel = s.gradeId > 0 ? getGradeShort(s.gradeId) : 'طالب';
+      const detail = s.email ? `${gradeLabel} · ${s.email}` : gradeLabel;
+      map.set(s.uid, {
+        uid: s.uid,
+        name,
+        role: 'student',
+        detail,
+        searchKey: `${name} طالب ${gradeLabel} ${s.email || ''}`.toLowerCase(),
+      });
+    }
+    return Array.from(map.values());
+  }, [isFullAdmin, adminMembers, students]);
+
+  const filteredMentionOptions = useMemo(() => {
+    const selectedSet = new Set(selectedInvitees.map((u) => u.uid));
+    const cleaned = mentionQuery.replace(/^@+/, '').trim().toLowerCase();
+    const candidates = mentionableUsers.filter((u) => {
+      if (selectedSet.has(u.uid)) return false;
+      if (!cleaned) return true;
+      return u.searchKey.includes(cleaned);
+    });
+    return candidates.slice(0, 12);
+  }, [mentionableUsers, mentionQuery, selectedInvitees]);
+
+  const handleAddInvitee = useCallback(
+    (entry: {uid: string; name: string; role: UserRoleTag}) => {
+      setSelectedInvitees((prev) => {
+        if (prev.some((u) => u.uid === entry.uid)) return prev;
+        if (prev.length >= MAX_CUSTOM_LIVE_INVITEES) {
+          showToast(`الحد الأقصى للمدعوين هو ${MAX_CUSTOM_LIVE_INVITEES} شخصًا.`, 'info');
+          return prev;
+        }
+        return [...prev, {uid: entry.uid, name: entry.name.slice(0, 100), role: entry.role}];
+      });
+      setMentionQuery('');
+      setMentionHighlightIdx(0);
+    },
+    [showToast],
+  );
+
+  const handleRemoveInvitee = useCallback((uid: string) => {
+    setSelectedInvitees((prev) => prev.filter((u) => u.uid !== uid));
+  }, []);
+
+  const handleAudienceSelectChange = (rawVal: string) => {
+    if (rawVal === 'all') {
+      setAudienceType('all');
+      setGradeId(0);
+      return;
+    }
+    if (rawVal === 'teachers') {
+      setAudienceType('teachers');
+      setGradeId(0);
+      return;
+    }
+    if (rawVal === 'libraries') {
+      setAudienceType('libraries');
+      setGradeId(0);
+      return;
+    }
+    if (rawVal === 'custom') {
+      setAudienceType('custom');
+      setGradeId(0);
+      return;
+    }
+    if (rawVal.startsWith('grade:')) {
+      const gid = Number(rawVal.slice(6));
+      if (Number.isFinite(gid) && gid > 0) {
+        setAudienceType('grade');
+        setGradeId(gid);
+      }
+      return;
+    }
+    const gid = Number(rawVal);
+    if (Number.isFinite(gid) && gid > 0) {
+      setAudienceType('grade');
+      setGradeId(gid);
+    } else {
+      setAudienceType('all');
+      setGradeId(0);
+    }
+  };
+
+  const currentAudienceSelectValue = useMemo(() => {
+    if (!isFullAdmin) return String(gradeId);
+    if (audienceType === 'teachers') return 'teachers';
+    if (audienceType === 'libraries') return 'libraries';
+    if (audienceType === 'custom') return 'custom';
+    if (audienceType === 'grade' && gradeId > 0) return `grade:${gradeId}`;
+    return 'all';
+  }, [isFullAdmin, audienceType, gradeId]);
 
   useEffect(() => {
     setLoading(true);
@@ -304,17 +430,102 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     }
   };
 
+  const resolveSpecialAudienceUids = useCallback(
+    (session: Pick<LiveSession, 'audienceType' | 'gradeId' | 'invitedUids'>): string[] | null => {
+      const eff = getEffectiveAudienceType(session);
+      if (eff === 'teachers') {
+        return adminMembers
+          .filter((m) => m.role === 'teacher' && m.isActive !== false && m.uid && m.uid !== userUid)
+          .map((m) => m.uid)
+          .slice(0, MAX_CUSTOM_LIVE_INVITEES);
+      }
+      if (eff === 'libraries') {
+        return adminMembers
+          .filter((m) => m.role === 'librarian' && m.isActive !== false && m.uid && m.uid !== userUid)
+          .map((m) => m.uid)
+          .slice(0, MAX_CUSTOM_LIVE_INVITEES);
+      }
+      if (eff === 'custom') {
+        return Array.from(new Set((session.invitedUids || []).filter((id) => Boolean(id) && id !== userUid))).slice(
+          0,
+          MAX_CUSTOM_LIVE_INVITEES,
+        );
+      }
+      return null;
+    },
+    [adminMembers, userUid],
+  );
+
+  const sendDirectLiveNotifications = useCallback(
+    async (
+      targetUids: string[],
+      notifTitle: string,
+      notifBody: string,
+      tagPrefix: string,
+    ) => {
+      const uniqueUids = Array.from(new Set(targetUids.filter((id) => Boolean(id) && id !== userUid))).slice(
+        0,
+        MAX_CUSTOM_LIVE_INVITEES,
+      );
+      await Promise.allSettled(
+        uniqueUids.map((targetUid) =>
+          setDoc(doc(collection(db, 'notifications')), {
+            target: `user_${targetUid}`,
+            targetUid,
+            title: notifTitle,
+            body: notifBody,
+            type: 'live_session',
+            link: '/live',
+            createdBy: userUid,
+            createdAt: serverTimestamp(),
+          }),
+        ),
+      );
+      for (const targetUid of uniqueUids.slice(0, 25)) {
+        triggerPushToStudents({
+          target: 'student',
+          targetUid,
+          title: notifTitle,
+          body: notifBody,
+          url: '/live',
+          tag: `${tagPrefix}-${targetUid}-${Date.now()}`,
+        });
+      }
+    },
+    [userUid],
+  );
+
   const broadcastLiveNotification = useCallback(
-    async (session: {id: string; title: string; gradeId: number; subject: string}, isStartingNow: boolean) => {
-      const target = session.gradeId === 0 ? 'all' : `grade_${session.gradeId}`;
-      const isTeacherOnly = visibility === 'teacher_students';
-      const targetTeacherUid = isTeacherOnly ? (selectedHostUid || userUid) : '';
+    async (
+      session: Pick<
+        LiveSession,
+        'id' | 'title' | 'gradeId' | 'subject' | 'audienceType' | 'invitedUids' | 'visibility' | 'hostUid' | 'createdBy'
+      >,
+      isStartingNow: boolean,
+    ) => {
       const notifTitle = isStartingNow
         ? `بث مباشر الآن: ${session.title}`.slice(0, 140)
         : `حصة مباشرة مجدولة: ${session.title}`.slice(0, 140);
       const notifBody = isStartingNow
-        ? `بدأت الآن حصة ${session.subject}. اضغط هنا للدخول مباشرة داخل المنصة!`
-        : `تم جدولة حصة ${session.subject}. يمكنك متابعة الموعد والانضمام من صفحة الحصص المباشرة.`.slice(0, 500);
+        ? `بدأت الآن جلسة ${session.subject}. اضغط هنا للدخول مباشرة داخل المنصة!`
+        : `تم جدولة جلسة ${session.subject}. يمكنك متابعة الموعد والانضمام من صفحة الحصص المباشرة.`.slice(0, 500);
+
+      const specialUids = resolveSpecialAudienceUids(session);
+      if (specialUids !== null) {
+        if (specialUids.length > 0) {
+          await sendDirectLiveNotifications(
+            specialUids,
+            notifTitle,
+            notifBody,
+            `live-${session.id}-${isStartingNow ? 'start' : 'sched'}`,
+          );
+        }
+        return;
+      }
+
+      const target = session.gradeId === 0 ? 'all' : `grade_${session.gradeId}`;
+      const isTeacherOnly = (session.visibility ?? visibility) === 'teacher_students';
+      const targetTeacherUid = isTeacherOnly ? (session.hostUid || session.createdBy || selectedHostUid || userUid) : '';
       const payload: Record<string, unknown> = {
         target: isTeacherOnly ? `teacher_${targetTeacherUid}` : target,
         ...(isTeacherOnly ? {targetTeacherUid} : {}),
@@ -341,7 +552,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         });
       }
     },
-    [userUid, visibility, selectedHostUid],
+    [userUid, visibility, selectedHostUid, resolveSpecialAudienceUids, sendDirectLiveNotifications],
   );
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -353,6 +564,23 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     const cleanDesc = description.trim().slice(0, 500);
     if (cleanTitle.length < 2) {
       showToast('أدخل عنوان الحصة المباشرة.', 'error');
+      return;
+    }
+
+    const effectiveAudienceType: LiveSessionAudienceType = isFullAdmin
+      ? audienceType
+      : gradeId > 0
+        ? 'grade'
+        : 'all';
+    const effectiveGradeId = effectiveAudienceType === 'grade' ? gradeId : 0;
+    const isSpecialAudience =
+      effectiveAudienceType === 'teachers' ||
+      effectiveAudienceType === 'libraries' ||
+      effectiveAudienceType === 'custom';
+    const effectiveVisibility: ContentVisibility = isSpecialAudience ? 'public' : visibility;
+
+    if (effectiveAudienceType === 'custom' && selectedInvitees.length === 0) {
+      showToast('اختر شخصًا واحدًا على الأقل باستخدام علامة @ قبل الحفظ.', 'error');
       return;
     }
 
@@ -370,12 +598,19 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     setCreating(true);
     try {
       const ref = doc(collection(db, 'liveSessions'));
-      const roomName = generateRoomSlug(gradeId);
+      const roomName = generateRoomSlug(effectiveGradeId);
       const approvalStatus = isFullAdmin ? 'approved' : 'pending';
+      const invitedUids =
+        effectiveAudienceType === 'custom' ? selectedInvitees.map((u) => u.uid) : undefined;
+      const invitedUsers =
+        effectiveAudienceType === 'custom'
+          ? selectedInvitees.map((u) => ({uid: u.uid, name: u.name.slice(0, 100), role: u.role}))
+          : undefined;
       const payload: Record<string, unknown> = {
         title: cleanTitle,
         subject: cleanSubject,
-        gradeId,
+        gradeId: effectiveGradeId,
+        audienceType: effectiveAudienceType,
         teacherName: cleanTeacher,
         hostUid: chosenHost.uid,
         hostName: chosenHost.name,
@@ -389,11 +624,15 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         allowStudentCamera,
         allowStudentScreenShare,
         isLocked: false,
-        visibility,
+        visibility: effectiveVisibility,
         createdBy: userUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (invitedUids && invitedUsers) {
+        payload.invitedUids = invitedUids;
+        payload.invitedUsers = invitedUsers;
+      }
       if (cleanDesc) payload.description = cleanDesc;
       if (attachedResourceType && attachedResourceTitle.trim() && attachedResourceUrl.trim()) {
         payload.attachedResourceType = attachedResourceType;
@@ -404,25 +643,41 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       await setDoc(ref, payload);
       if (isFullAdmin && notifyStudents) {
         await broadcastLiveNotification(
-          {id: ref.id, title: cleanTitle, gradeId, subject: cleanSubject},
+          {
+            id: ref.id,
+            title: cleanTitle,
+            gradeId: effectiveGradeId,
+            audienceType: effectiveAudienceType,
+            invitedUids,
+            visibility: effectiveVisibility,
+            hostUid: chosenHost.uid,
+            createdBy: userUid,
+            subject: cleanSubject,
+          },
           effectiveStartNow,
         ).catch(() => {});
       }
       if (!isFullAdmin) {
         void triggerPushToAdmin({
           title: `طلب حصة مباشرة جديد من ${cleanTeacher}`.slice(0, 120),
-          body: `«${cleanTitle}» — ${cleanSubject} (${gradeId === 0 ? 'جميع الصفوف' : getGradeShort(gradeId)}) بانتظار موافقتك.`.slice(0, 200),
+          body: `«${cleanTitle}» — ${cleanSubject} (${effectiveGradeId === 0 ? 'جميع الصفوف' : getGradeShort(effectiveGradeId)}) بانتظار موافقتك.`.slice(0, 200),
           url: '/admin?tab=live',
           tag: `live-approval-${ref.id}`,
         });
       }
       if (recordAudit) {
+        const audienceDesc = getLiveSessionAudienceLabel({
+          gradeId: effectiveGradeId,
+          audienceType: effectiveAudienceType,
+          invitedUids,
+          invitedUsers,
+        });
         void recordAudit(
           isFullAdmin ? 'create_live_session' : 'request_live_session',
           'liveSessions',
           ref.id,
           isFullAdmin
-            ? `إنشاء حصة مباشرة "${cleanTitle}" (المضيف: ${chosenHost.name})`
+            ? `إنشاء اجتماع/حصة "${cleanTitle}" (${audienceDesc} — المضيف: ${chosenHost.name})`
             : `طلب جدولة حصة مباشرة "${cleanTitle}" بانتظار موافقة الإدارة`,
         );
       }
@@ -432,11 +687,16 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       setAttachedResourceTitle('');
       setAttachedResourceUrl('');
       setStartImmediately(false);
+      if (isFullAdmin) {
+        setSelectedInvitees([]);
+        setMentionQuery('');
+        setMentionDropdownOpen(false);
+      }
       showToast(
         isFullAdmin
           ? effectiveStartNow
-            ? 'تم إنشاء الحصة وبدء البث المباشر!'
-            : 'تمت جدولة الحصة المباشرة بنجاح'
+            ? 'تم إنشاء الجلسة وبدء البث المباشر!'
+            : 'تمت جدولة الجلسة المباشرة بنجاح'
           : 'تم إرسال طلب الحصة المباشرة — بانتظار موافقة الإدارة قبل ظهورها للطلاب أو بدئها',
         'success',
       );
@@ -547,6 +807,20 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     if (!canEndOrDeleteOwn(session) || remindingId) return;
     setRemindingId(session.id);
     try {
+      const notifTitle = `تذكير: "${session.title}" تبدأ قريبًا`.slice(0, 140);
+      const notifBody = `لا تفوّت جلسة ${session.subject} مع ${session.teacherName}. اضغط للدخول من صفحة الحصص المباشرة.`.slice(0, 500);
+      const specialUids = resolveSpecialAudienceUids(session);
+      if (specialUids !== null) {
+        if (specialUids.length === 0) {
+          showToast('لا يوجد مستلمون محددون لإرسال التذكير لهم.', 'info');
+          return;
+        }
+        await sendDirectLiveNotifications(specialUids, notifTitle, notifBody, `live-rem-${session.id}`);
+        const audLabel = getLiveSessionAudienceLabel(session);
+        showToast(`تم إرسال التذكير إلى ${audLabel}.`, 'success');
+        return;
+      }
+
       const isTeacherOnly = session.visibility === 'teacher_students';
       const targetTeacherUid = session.hostUid || session.createdBy;
       const target = isTeacherOnly
@@ -554,8 +828,6 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         : session.gradeId === 0
           ? 'all'
           : `grade_${session.gradeId}`;
-      const notifTitle = `تذكير: حصة "${session.title}" تبدأ قريبًا`.slice(0, 140);
-      const notifBody = `لا تفوّت حصة ${session.subject} مع ${session.teacherName}. اضغط للدخول من صفحة الحصص المباشرة.`.slice(0, 500);
       const payload: Record<string, unknown> = {
         target,
         ...(isTeacherOnly ? {targetTeacherUid} : {}),
@@ -797,15 +1069,144 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white sm:col-span-2"
             />
             <select
-              value={gradeId}
-              onChange={(e) => setGradeId(Number(e.target.value))}
+              value={currentAudienceSelectValue}
+              onChange={(e) => handleAudienceSelectChange(e.target.value)}
+              aria-label="الفئة المستهدفة"
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white"
             >
-              {isFullAdmin && <option value={0}>جميع الصفوف</option>}
-              {availableGrades.map((g) => (
-                <option key={g.id} value={g.id}>{g.name}</option>
-              ))}
+              {isFullAdmin ? (
+                <>
+                  <optgroup label="الصفوف الدراسية">
+                    <option value="all">جميع الصفوف</option>
+                    {availableGrades.map((g) => (
+                      <option key={g.id} value={`grade:${g.id}`}>{g.name}</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="فئات خاصة وأشخاص">
+                    <option value="teachers">المعلمون</option>
+                    <option value="libraries">المكتبات</option>
+                    <option value="custom">أخرى (تحديد أشخاص بـ @)</option>
+                  </optgroup>
+                </>
+              ) : (
+                availableGrades.map((g) => (
+                  <option key={g.id} value={String(g.id)}>{g.name}</option>
+                ))
+              )}
             </select>
+
+            {isFullAdmin && audienceType === 'custom' && (
+              <div className="sm:col-span-2 lg:col-span-3 rounded-xl border border-violet-200 dark:border-violet-800/80 bg-violet-50/40 dark:bg-violet-950/20 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-violet-900 dark:text-violet-200">
+                  <span>تحديد المدعوين بعلامة @ (أي شخص في المنصة مهما كان دوره)</span>
+                  <span className="font-mono tabular-nums text-violet-700 dark:text-violet-300">
+                    {selectedInvitees.length} / {MAX_CUSTOM_LIVE_INVITEES}
+                  </span>
+                </div>
+
+                {selectedInvitees.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedInvitees.map((u) => (
+                      <span
+                        key={u.uid}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 dark:border-violet-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                      >
+                        <span className="text-violet-600 dark:text-violet-400 font-bold">@</span>
+                        <span>{u.name}</span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          ({getRoleShortLabel(u.role)})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveInvitee(u.uid)}
+                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          aria-label={`إزالة ${u.name}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={mentionQuery}
+                    onFocus={() => setMentionDropdownOpen(true)}
+                    onBlur={() => window.setTimeout(() => setMentionDropdownOpen(false), 150)}
+                    onChange={(e) => {
+                      setMentionQuery(e.target.value);
+                      setMentionDropdownOpen(true);
+                      setMentionHighlightIdx(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setMentionDropdownOpen(true);
+                        setMentionHighlightIdx((prev) =>
+                          filteredMentionOptions.length > 0 ? (prev + 1) % filteredMentionOptions.length : 0,
+                        );
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setMentionHighlightIdx((prev) =>
+                          filteredMentionOptions.length > 0
+                            ? (prev - 1 + filteredMentionOptions.length) % filteredMentionOptions.length
+                            : 0,
+                        );
+                      } else if (e.key === 'Enter') {
+                        if (mentionDropdownOpen && filteredMentionOptions.length > 0) {
+                          e.preventDefault();
+                          const picked = filteredMentionOptions[mentionHighlightIdx] || filteredMentionOptions[0];
+                          if (picked) handleAddInvitee(picked);
+                        }
+                      } else if (e.key === 'Escape') {
+                        setMentionDropdownOpen(false);
+                      } else if (e.key === 'Backspace' && !mentionQuery && selectedInvitees.length > 0) {
+                        setSelectedInvitees((prev) => prev.slice(0, -1));
+                      }
+                    }}
+                    placeholder="اكتب @ ثم اسم الشخص (طالب، معلم، مكتبة، مشرف، أو مدير)..."
+                    className="w-full rounded-lg border border-violet-200 dark:border-violet-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                  />
+
+                  {mentionDropdownOpen && (
+                    <div className="absolute right-0 left-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredMentionOptions.length === 0 ? (
+                        <div className="px-3 py-3 text-center text-xs text-slate-500">
+                          لا توجد نتائج مطابقة.
+                        </div>
+                      ) : (
+                        filteredMentionOptions.map((opt, idx) => (
+                          <button
+                            key={opt.uid}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleAddInvitee(opt);
+                            }}
+                            onMouseEnter={() => setMentionHighlightIdx(idx)}
+                            className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-right text-xs transition-colors cursor-pointer ${
+                              idx === mentionHighlightIdx
+                                ? 'bg-violet-50 dark:bg-violet-950/40 text-violet-900 dark:text-violet-100'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            <span className="font-bold truncate">
+                              <span className="text-violet-600 dark:text-violet-400">@</span>
+                              {opt.name}
+                            </span>
+                            <span className="shrink-0 rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                              {opt.detail}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             <select
               value={subject}
@@ -947,15 +1348,17 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                 <input type="checkbox" checked={allowStudentScreenShare} onChange={(e) => setAllowStudentScreenShare(e.target.checked)} className="rounded" />
                 <span>السماح بمشاركة الشاشة</span>
               </label>
-              <select
-                value={visibility}
-                onChange={(e) => setVisibility(e.target.value === 'teacher_students' ? 'teacher_students' : 'public')}
-                aria-label="الظهور للطلاب"
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white"
-              >
-                <option value="public">الظهور: عام لكل الطلاب</option>
-                <option value="teacher_students">الظهور: طلابي المنضمون فقط</option>
-              </select>
+              {!(isFullAdmin && (audienceType === 'teachers' || audienceType === 'libraries' || audienceType === 'custom')) && (
+                <select
+                  value={visibility}
+                  onChange={(e) => setVisibility(e.target.value === 'teacher_students' ? 'teacher_students' : 'public')}
+                  aria-label="الظهور للطلاب"
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white"
+                >
+                  <option value="public">الظهور: عام لكل الطلاب</option>
+                  <option value="teacher_students">الظهور: طلابي المنضمون فقط</option>
+                </select>
+              )}
             </div>
           </div>
 
@@ -977,7 +1380,15 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                   onChange={(e) => setNotifyStudents(e.target.checked)}
                   className="rounded"
                 />
-                <span>إرسال إشعار وتنبيه للطلاب المستهدفين</span>
+                <span>
+                  {audienceType === 'teachers'
+                    ? 'إرسال إشعار وتنبيه للمعلمين'
+                    : audienceType === 'libraries'
+                      ? 'إرسال إشعار وتنبيه للمكتبات'
+                      : audienceType === 'custom'
+                        ? 'إرسال إشعار وتنبيه للأشخاص المدعوين'
+                        : 'إرسال إشعار وتنبيه للطلاب المستهدفين'}
+                </span>
               </label>
             </div>
           )}
@@ -1028,7 +1439,35 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                 منتهية
               </span>
             )}
-            {s.visibility === 'teacher_students' && (
+            {(() => {
+              const eff = getEffectiveAudienceType(s);
+              if (eff === 'teachers') {
+                return (
+                  <span className="rounded bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                    للمعلمين
+                  </span>
+                );
+              }
+              if (eff === 'libraries') {
+                return (
+                  <span className="rounded bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 px-1.5 py-0.5 text-[10px] font-bold text-teal-700 dark:text-teal-300">
+                    للمكتبات
+                  </span>
+                );
+              }
+              if (eff === 'custom') {
+                return (
+                  <span
+                    className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300"
+                    title={getLiveSessionInvitedSummary(s, 10) || undefined}
+                  >
+                    {getLiveSessionAudienceLabel(s)}
+                  </span>
+                );
+              }
+              return null;
+            })()}
+            {s.visibility === 'teacher_students' && getEffectiveAudienceType(s) !== 'teachers' && getEffectiveAudienceType(s) !== 'libraries' && getEffectiveAudienceType(s) !== 'custom' && (
               <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
                 لطلابي فقط
               </span>
@@ -1269,8 +1708,13 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                         )}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {s.teacherName} · {s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)} · {s.subject} · {s.durationMinutes} د
+                        {s.teacherName} · {getLiveSessionAudienceLabel(s)} · {s.subject} · {s.durationMinutes} د
                       </div>
+                      {getEffectiveAudienceType(s) === 'custom' && getLiveSessionInvitedSummary(s, 4) && (
+                        <div className="text-[10px] font-semibold text-violet-700 dark:text-violet-300 truncate">
+                          {getLiveSessionInvitedSummary(s, 4)}
+                        </div>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                       <span className="tabular-nums">{formatArabicDate(s.scheduledAt)}</span>
@@ -1340,8 +1784,14 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                             {renderSessionHostControl(s)}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
-                            <div>{s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)}</div>
-                            <div className="text-slate-500">{s.subject}</div>
+                            <div>{getLiveSessionAudienceLabel(s)}</div>
+                            {getEffectiveAudienceType(s) === 'custom' && getLiveSessionInvitedSummary(s, 2) ? (
+                              <div className="text-[10px] text-violet-700 dark:text-violet-300 max-w-[180px] truncate" title={getLiveSessionInvitedSummary(s, 10)}>
+                                {getLiveSessionInvitedSummary(s, 2)}
+                              </div>
+                            ) : (
+                              <div className="text-slate-500">{s.subject}</div>
+                            )}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap text-slate-500 tabular-nums">
                             {formatArabicDate(s.scheduledAt)}
@@ -1375,7 +1825,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                   كشف حضور: {rosterSession.title} ({rosterRows.length})
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  {rosterSession.gradeId === 0 ? 'جميع الصفوف' : getGradeName(rosterSession.gradeId)} · {formatArabicDate(rosterSession.scheduledAt)}
+                  {getLiveSessionAudienceLabel(rosterSession)} · {formatArabicDate(rosterSession.scheduledAt)}
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">

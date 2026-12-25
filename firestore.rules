@@ -844,11 +844,15 @@ service cloud.firestore {
 
     function isValidLiveSession(data) {
       return data.keys().hasAll(['title', 'subject', 'gradeId', 'teacherName', 'roomName', 'scheduledAt', 'durationMinutes', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'description', 'subject', 'gradeId', 'teacherName', 'hostUid', 'hostName', 'roomName', 'provider', 'activeProvider', 'scheduledAt', 'durationMinutes', 'status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'visibility', 'approvalStatus', 'adminNote', 'attachedResourceType', 'attachedResourceId', 'attachedResourceTitle', 'attachedResourceUrl', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'description', 'subject', 'gradeId', 'audienceType', 'invitedUids', 'invitedUsers', 'teacherName', 'hostUid', 'hostName', 'roomName', 'provider', 'activeProvider', 'scheduledAt', 'durationMinutes', 'status', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'visibility', 'approvalStatus', 'adminNote', 'attachedResourceType', 'attachedResourceId', 'attachedResourceTitle', 'attachedResourceUrl', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
         (!('description' in data) || isOptString(data.description, 500)) &&
         data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
         data.gradeId is int && data.gradeId >= 0 && data.gradeId <= 12 &&
+        (!('audienceType' in data) || data.audienceType in ['all', 'grade', 'teachers', 'libraries', 'custom']) &&
+        (!('invitedUids' in data) || (data.invitedUids is list && data.invitedUids.size() <= 50 && (data.invitedUids.size() == 0 || (data.invitedUids[0] is string && isValidId(data.invitedUids[0]))))) &&
+        (!('invitedUsers' in data) || (data.invitedUsers is list && data.invitedUsers.size() <= 50 && (data.invitedUsers.size() == 0 || (data.invitedUsers[0] is map && data.invitedUsers[0].keys().hasAll(['uid', 'name', 'role']) && data.invitedUsers[0].keys().hasOnly(['uid', 'name', 'role']) && isValidId(data.invitedUsers[0].uid) && data.invitedUsers[0].name is string && data.invitedUsers[0].name.size() >= 1 && data.invitedUsers[0].name.size() <= 100 && isValidRoleTag(data.invitedUsers[0].role))))) &&
+        (!('audienceType' in data) || data.audienceType != 'custom' || ('invitedUids' in data && data.invitedUids.size() >= 1)) &&
         data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 100 &&
         (!('hostUid' in data) || isValidId(data.hostUid)) &&
         (!('hostName' in data) || (data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 100)) &&
@@ -1923,10 +1927,15 @@ service cloud.firestore {
         resource.data.createdBy == request.auth.uid ||
         ('hostUid' in resource.data && resource.data.hostUid == request.auth.uid) ||
         ((!('approvalStatus' in resource.data) || resource.data.approvalStatus == 'approved') && (
-          !('visibility' in resource.data) ||
-          resource.data.visibility != 'teacher_students' ||
-          ('hostUid' in resource.data && isApprovedStudentOf(resource.data.hostUid)) ||
-          isApprovedStudentOf(resource.data.createdBy)
+          ('audienceType' in resource.data && resource.data.audienceType == 'teachers' && isActiveTeacher()) ||
+          ('audienceType' in resource.data && resource.data.audienceType == 'libraries' && isActiveLibrarian()) ||
+          ('audienceType' in resource.data && resource.data.audienceType == 'custom' && 'invitedUids' in resource.data && request.auth.uid in resource.data.invitedUids) ||
+          ((!('audienceType' in resource.data) || resource.data.audienceType in ['all', 'grade']) && (
+            !('visibility' in resource.data) ||
+            resource.data.visibility != 'teacher_students' ||
+            ('hostUid' in resource.data && isApprovedStudentOf(resource.data.hostUid)) ||
+            isApprovedStudentOf(resource.data.createdBy)
+          ))
         ))
       );
       allow list: if isSignedIn() && (

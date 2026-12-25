@@ -4,6 +4,7 @@ import {collection, limit, onSnapshot, orderBy, query, where} from 'firebase/fir
 import {db} from '../lib/firebase';
 import {useApp} from './AppContext';
 import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
+import {canUserAccessLiveSession} from '../utils/liveAudience';
 import {
   isSupportedGrade,
   type Exam,
@@ -155,7 +156,7 @@ function formatArabicCount(n: number, singular: string, dual: string, plural: st
 }
 
 export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({children}) => {
-  const {user, authReady, profile, isStaff, isLibrarian, unreadCount, publicStaff} = useApp();
+  const {user, authReady, profile, isAdmin, isTeacher, isStaff, isLibrarian, unreadCount, publicStaff} = useApp();
   const {approvedTeacherUids} = useStudentEnrollments();
   const location = useLocation();
 
@@ -386,17 +387,17 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
       })
       .sort((a, b) => itemCreatedMs(b) - itemCreatedMs(a));
 
-    const relevantSessions = liveSessions.filter((s) => {
-      if (studentGradeId !== null && Number(s.gradeId) !== 0 && Number(s.gradeId) !== studentGradeId) {
-        return false;
-      }
-      if (userUid && s.hostUid === userUid) return true;
-      return canStudentViewItem(
-        {visibility: s.visibility, teacherUid: s.hostUid, createdBy: s.createdBy},
-        approvedTeacherUids,
+    const relevantSessions = liveSessions.filter((s) =>
+      canUserAccessLiveSession(s, {
+        userUid,
+        isAdmin,
+        isTeacher,
+        isLibrarian,
         isStaff,
-      );
-    });
+        studentGradeId,
+        approvedTeacherUids,
+      }),
+    );
 
     const liveNowSessions = relevantSessions.filter((s) => s.status === 'live');
     const newScheduledSessions = relevantSessions.filter((s) => {
@@ -423,7 +424,7 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
       newTeachers,
       newPrint,
     };
-  }, [libraryItems, exams, liveSessions, teachers, printProducts, seenMap, studentGradeId, approvedTeacherUids, isStaff, userUid]);
+  }, [libraryItems, exams, liveSessions, teachers, printProducts, seenMap, studentGradeId, approvedTeacherUids, isAdmin, isTeacher, isLibrarian, isStaff, userUid]);
 
   const markSectionSeen = useCallback(
     (section: TrackedSection, ids: string[], maxTsMs: number) => {
