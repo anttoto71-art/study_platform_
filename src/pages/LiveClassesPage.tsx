@@ -6,9 +6,7 @@ import {
   Clock,
   Download,
   ExternalLink,
-  Hand,
   Lock,
-  MessageSquare,
   Mic,
   MicOff,
   Monitor,
@@ -16,7 +14,6 @@ import {
   Paperclip,
   Play,
   Radio,
-  Send,
   ShieldCheck,
   Square,
   Trash2,
@@ -62,6 +59,7 @@ import {downloadCsv, formatArabicDate, formatCountdown} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {JitsiMeetRoom} from '../components/JitsiMeetRoom';
 import {LiveKitRoomView} from '../components/LiveKitRoomView';
+import {type MeetingPanelTab} from '../components/MeetingSidePanel';
 
 interface ActiveLiveConnection {
   sessionId: string;
@@ -106,11 +104,15 @@ export const LiveClassesPage: React.FC = () => {
   const [kickedList, setKickedList] = useState<LiveKick[]>([]);
   const [raisedHands, setRaisedHands] = useState<LiveRaisedHand[]>([]);
   const [chatMessages, setChatMessages] = useState<LiveChatMessage[]>([]);
+  const [liveDataMessages, setLiveDataMessages] = useState<LiveChatMessage[]>([]);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
+  const [activeSidePanel, setActiveSidePanel] = useState<MeetingPanelTab>(null);
+  const [seenChatIds, setSeenChatIds] = useState<Set<string>>(() => new Set());
   const [togglingHand, setTogglingHand] = useState(false);
   const [isKickedFromActive, setIsKickedFromActive] = useState(false);
-  const chatScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const dataSenderRef = React.useRef<((msg: LiveChatMessage) => void) | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -287,36 +289,93 @@ export const LiveClassesPage: React.FC = () => {
     );
   }, [authReady, userUid, activeSessionId]);
 
-  // Listen to shared meeting chat messages for everyone inside an active session
+  // Listen to shared meeting chat messages (no orderBy so it never fails on missing index or pending serverTimestamp)
   useEffect(() => {
     if (!authReady || !userUid || !activeSessionId) {
       setChatMessages([]);
+      setLiveDataMessages([]);
+      setChatError(null);
+      setSeenChatIds(new Set());
+      setActiveSidePanel(null);
       return;
     }
     return onSnapshot(
-      query(
-        collection(db, 'liveSessions', activeSessionId, 'messages'),
-        orderBy('createdAt', 'desc'),
-        limit(100),
-      ),
+      query(collection(db, 'liveSessions', activeSessionId, 'messages'), limit(150)),
       (snap) => {
+        setChatError(null);
         const list = snap.docs
           .map((d) => ({id: d.id, ...(d.data() as Omit<LiveChatMessage, 'id'>)}))
-          .reverse();
+          .sort((a, b) => {
+            const ta = tsToMs(a.createdAt) || Date.now();
+            const tb = tsToMs(b.createdAt) || Date.now();
+            return ta - tb;
+          });
         setChatMessages(list);
       },
       (err) => {
         console.warn('live chat listener error:', err);
-        setChatMessages([]);
+        setChatError('تعذر مزامنة سجل الشات من قاعدة البيانات — الرسائل الفورية ما زالت تعمل داخل الغرفة.');
       },
     );
   }, [authReady, userUid, activeSessionId]);
 
+  const mergedChatMessages = useMemo(() => {
+    if (liveDataMessages.length === 0) return chatMessages;
+    const out: LiveChatMessage[] = [...chatMessages];
+    for (const dm of liveDataMessages) {
+      const dmMs = tsToMs(dm.createdAt);
+      const duplicate = out.some((m) => {
+        if (m.id === dm.id) return true;
+        if (m.senderUid === dm.senderUid && m.text === dm.text) {
+          const mMs = tsToMs(m.createdAt);
+          if (!mMs || !dmMs || Math.abs(mMs - dmMs) < 30_000) return true;
+        }
+        return false;
+      });
+      if (!duplicate) out.push(dm);
+    }
+    return out.sort((a, b) => (tsToMs(a.createdAt) || Date.now()) - (tsToMs(b.createdAt) || Date.now()));
+  }, [chatMessages, liveDataMessages]);
+
+  // Mark messages as read while chat panel is open
   useEffect(() => {
-    const el = chatScrollRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [chatMessages.length]);
+    if (activeSidePanel !== 'chat' || mergedChatMessages.length === 0) return;
+    setSeenChatIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const m of mergedChatMessages) {
+        const key = `${m.senderUid}:${m.text}`;
+        if (!next.has(m.id)) {
+          next.add(m.id);
+          changed = true;
+        }
+        if (!next.has(key)) {
+          next.add(key);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeSidePanel, mergedChatMessages]);
+
+  const unreadChatCount = useMemo(() => {
+    if (activeSidePanel === 'chat') return 0;
+    return mergedChatMessages.filter((m) => {
+      if (userUid && m.senderUid === userUid) return false;
+      return !seenChatIds.has(m.id) && !seenChatIds.has(`${m.senderUid}:${m.text}`);
+    }).length;
+  }, [activeSidePanel, mergedChatMessages, seenChatIds, userUid]);
+
+  const handleRegisterDataSender = useCallback((fn: ((msg: LiveChatMessage) => void) | null) => {
+    dataSenderRef.current = fn;
+  }, []);
+
+  const handleLiveChatData = useCallback((msg: LiveChatMessage) => {
+    setLiveDataMessages((prev) => {
+      if (prev.some((x) => x.id === msg.id)) return prev;
+      return [...prev.slice(-149), msg];
+    });
+  }, []);
 
   // Real-time kick enforcement for regular participants (non-host, non-admin)
   useEffect(() => {
@@ -506,7 +565,11 @@ export const LiveClassesPage: React.FC = () => {
         const resp = await authedFetch('/api/live/token', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({sessionId: session.id, displayName: joinName}),
+          body: JSON.stringify({
+            sessionId: session.id,
+            displayName: joinName,
+            photoURL: user.photoURL || undefined,
+          }),
         });
         const data = (await resp.json().catch(() => null)) as {
           ok?: boolean;
@@ -732,15 +795,34 @@ export const LiveClassesPage: React.FC = () => {
       const text = chatInput.trim().slice(0, 500);
       if (!text) return;
       setSendingChat(true);
+      const senderName = (
+        isStaff
+          ? adminDisplayName || user.displayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')
+          : profile?.displayName || user.displayName || 'طالب'
+      )
+        .trim()
+        .slice(0, 100);
+      const senderRole: 'host' | 'student' = canControlActive ? 'host' : 'student';
+      const nowSec = Math.floor(Date.now() / 1000);
+      const instantMsg: LiveChatMessage = {
+        id: `lk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        senderUid: user.uid,
+        senderName,
+        senderRole,
+        text,
+        createdAt: {seconds: nowSec},
+      };
+
+      // Broadcast instantaneously via LiveKit DataChannel + show locally
+      let sentViaLiveKit = false;
+      if (dataSenderRef.current) {
+        dataSenderRef.current(instantMsg);
+        handleLiveChatData(instantMsg);
+        sentViaLiveKit = true;
+      }
+
+      setChatInput('');
       try {
-        const senderName = (
-          isStaff
-            ? adminDisplayName || user.displayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')
-            : profile?.displayName || user.displayName || 'طالب'
-        )
-          .trim()
-          .slice(0, 100);
-        const senderRole: 'host' | 'student' = canControlActive ? 'host' : 'student';
         await addDoc(collection(db, 'liveSessions', activeSession.id, 'messages'), {
           senderUid: user.uid,
           senderName,
@@ -748,15 +830,17 @@ export const LiveClassesPage: React.FC = () => {
           text,
           createdAt: serverTimestamp(),
         });
-        setChatInput('');
       } catch (err) {
         console.warn('send live chat error:', err);
-        showToast('تعذر إرسال الرسالة في شات الحصة.', 'error');
+        if (!sentViaLiveKit) {
+          setChatInput(text);
+          showToast('تعذر إرسال الرسالة في شات الحصة.', 'error');
+        }
       } finally {
         setSendingChat(false);
       }
     },
-    [activeSession, user, sendingChat, chatInput, isStaff, isTeacher, adminDisplayName, profile, canControlActive, showToast],
+    [activeSession, user, sendingChat, chatInput, isStaff, isTeacher, adminDisplayName, profile, canControlActive, showToast, handleLiveChatData],
   );
 
   const handleDeleteChatMessage = useCallback(
@@ -1224,8 +1308,33 @@ export const LiveClassesPage: React.FC = () => {
             </div>
           )}
 
-          {activeSession.status !== 'ended' && activeConnection && activeConnection.sessionId === activeSession.id && (
-            activeConnection.provider === 'livekit' && activeConnection.url && activeConnection.token ? (
+          {activeSession.status !== 'ended' && activeConnection && activeConnection.sessionId === activeSession.id && (() => {
+            const sidePanelProps = {
+              userUid,
+              canControl: canControlActive,
+              chatMessages: mergedChatMessages,
+              chatError,
+              chatInput,
+              onChatInputChange: setChatInput,
+              onSendChat: (e?: React.FormEvent) => void handleSendChatMessage(e),
+              sendingChat,
+              onDeleteChat: (msg: LiveChatMessage) => void handleDeleteChatMessage(msg),
+              unreadChatCount,
+              raisedHands,
+              myHandRaised,
+              togglingHand,
+              onToggleRaiseHand: () => void handleToggleRaiseHand(),
+              onLowerHand: (targetUid: string) => void handleLowerHand(targetUid),
+            };
+            const localRole: 'admin' | 'teacher' | 'host' | 'student' = isAdmin
+              ? 'admin'
+              : isTeacher
+                ? 'teacher'
+                : canControlActive
+                  ? 'host'
+                  : 'student';
+            const localAvatarUrl = user?.photoURL || undefined;
+            return activeConnection.provider === 'livekit' && activeConnection.url && activeConnection.token ? (
               <LiveKitRoomView
                 sessionId={activeSession.id}
                 url={activeConnection.url}
@@ -1233,10 +1342,17 @@ export const LiveClassesPage: React.FC = () => {
                 title={activeSession.title}
                 displayName={displayName}
                 isHost={canControlActive}
+                localRole={localRole}
+                localAvatarUrl={localAvatarUrl}
                 allowStudentMic={activeSession.allowStudentMic ?? true}
                 allowStudentCamera={activeSession.allowStudentCamera ?? true}
                 allowStudentScreenShare={activeSession.allowStudentScreenShare ?? false}
                 onLeave={handleLeaveRoom}
+                sidePanel={sidePanelProps}
+                activePanel={activeSidePanel}
+                onPanelChange={setActiveSidePanel}
+                onLiveChatData={handleLiveChatData}
+                onRegisterDataSender={handleRegisterDataSender}
               />
             ) : (
               <JitsiMeetRoom
@@ -1244,164 +1360,18 @@ export const LiveClassesPage: React.FC = () => {
                 title={activeSession.title}
                 displayName={displayName}
                 isHost={canControlActive}
+                localRole={localRole}
+                localAvatarUrl={localAvatarUrl}
                 allowStudentMic={activeSession.allowStudentMic ?? true}
                 allowStudentCamera={activeSession.allowStudentCamera ?? true}
                 allowStudentScreenShare={activeSession.allowStudentScreenShare ?? false}
                 onLeave={handleLeaveRoom}
+                sidePanel={sidePanelProps}
+                activePanel={activeSidePanel}
+                onPanelChange={setActiveSidePanel}
               />
-            )
-          )}
-
-          {/* Shared Meeting Interaction Bar: Raise Hand + Shared Chat (visible to everyone) */}
-          {activeSession.status !== 'ended' && (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-              <div className="p-3 sm:p-4 flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40">
-                <form
-                  onSubmit={(e) => void handleSendChatMessage(e)}
-                  className="flex-1 min-w-[200px] flex items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    maxLength={500}
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    placeholder="اكتب رسالة في شات الميتنج..."
-                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30"
-                  />
-                  <button
-                    type="submit"
-                    disabled={sendingChat || !chatInput.trim()}
-                    title="إرسال"
-                    aria-label="إرسال رسالة في شات الميتنج"
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] px-3.5 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-45 shrink-0"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">إرسال</span>
-                  </button>
-                </form>
-
-                <button
-                  type="button"
-                  disabled={togglingHand}
-                  onClick={() => void handleToggleRaiseHand()}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0 transition-colors ${
-                    myHandRaised
-                      ? 'bg-amber-500 text-white hover:bg-amber-600'
-                      : 'bg-slate-900 dark:bg-slate-700 text-white hover:bg-slate-800 dark:hover:bg-slate-600'
-                  }`}
-                >
-                  <Hand className="w-3.5 h-3.5" />
-                  {myHandRaised ? 'خفض اليد' : 'رفع اليد'}
-                </button>
-              </div>
-
-              {raisedHands.length > 0 && (
-                <div className="px-3 sm:px-4 py-2.5 bg-amber-50/75 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/60 space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-900 dark:text-amber-200">
-                    <Hand className="w-3.5 h-3.5 text-amber-600" />
-                    <span>طابور رفع اليد ({raisedHands.length})</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {raisedHands.map((h) => {
-                      const isMine = h.uid === userUid;
-                      return (
-                        <span
-                          key={h.uid}
-                          className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1 text-[11px] ${
-                            isMine
-                              ? 'border-amber-400 bg-amber-100/80 dark:border-amber-700 dark:bg-amber-900/40'
-                              : 'border-amber-200 bg-white dark:border-amber-800 dark:bg-slate-900'
-                          }`}
-                        >
-                          <span className="font-bold text-slate-900 dark:text-white">
-                            {h.studentName}
-                            {isMine ? ' (أنت)' : ''}
-                          </span>
-                          {h.note && <span className="text-slate-500">— {h.note}</span>}
-                          {(canControlActive || isMine) && (
-                            <button
-                              type="button"
-                              onClick={() => void handleLowerHand(h.uid)}
-                              className="text-[10px] font-bold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
-                            >
-                              {isMine ? 'خفض يدي' : 'خفض'}
-                            </button>
-                          )}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div className="px-3 sm:px-4 py-2.5 flex items-center gap-1.5 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800/80">
-                <MessageSquare className="w-3.5 h-3.5 text-[#0B57D0] dark:text-blue-400" />
-                <span>شات الميتنج ({chatMessages.length})</span>
-              </div>
-
-              <div
-                ref={chatScrollRef}
-                className="max-h-60 overflow-y-auto px-3 sm:px-4 py-3 space-y-2 bg-white dark:bg-slate-900"
-              >
-                {chatMessages.length === 0 ? (
-                  <p className="text-center text-xs text-slate-400 py-3">
-                    لا توجد رسائل بعد. ابدأ المحادثة مع الجميع في الحصة!
-                  </p>
-                ) : (
-                  chatMessages.map((msg) => {
-                    const isMine = msg.senderUid === userUid;
-                    const isHostMsg = msg.senderRole === 'host';
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}
-                      >
-                        <div
-                          className={`max-w-[85%] rounded-xl px-3 py-2 text-xs border ${
-                            isHostMsg
-                              ? 'bg-blue-50/80 border-blue-200 dark:bg-blue-950/35 dark:border-blue-800/70'
-                              : isMine
-                                ? 'bg-slate-100 border-slate-200 dark:bg-slate-800 dark:border-slate-700'
-                                : 'bg-slate-50 border-slate-200/80 dark:bg-slate-800/60 dark:border-slate-700/70'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1.5 mb-0.5">
-                            <span className="font-bold text-slate-900 dark:text-white">
-                              {msg.senderName}
-                              {isMine ? ' (أنت)' : ''}
-                            </span>
-                            {isHostMsg && (
-                              <span className="rounded bg-[#0B57D0]/15 text-[#0B57D0] dark:text-blue-300 px-1.5 py-0.5 text-[9px] font-bold">
-                                مضيف
-                              </span>
-                            )}
-                            {msg.createdAt && (
-                              <span className="text-[10px] text-slate-400 tabular-nums">
-                                {formatArabicDate(msg.createdAt)}
-                              </span>
-                            )}
-                            {(canControlActive || isMine) && (
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteChatMessage(msg)}
-                                title="حذف الرسالة"
-                                className="mr-auto text-slate-400 hover:text-red-500 cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-                          <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
-                            {msg.text}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Attendance Roster Panel (Admin + Assigned Host) or Confirmed Badge (Student) */}
           {canManageActive ? (

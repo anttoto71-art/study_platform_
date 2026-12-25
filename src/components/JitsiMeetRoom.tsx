@@ -2,15 +2,25 @@ import React, {useEffect, useRef, useState} from 'react';
 import {
   AlertCircle,
   ExternalLink,
+  Hand,
   Loader2,
   Maximize2,
+  MessageSquare,
   MicOff,
   Minimize2,
   MonitorOff,
   PhoneOff,
   ShieldCheck,
+  Users,
   VideoOff,
 } from 'lucide-react';
+import {
+  MeetingSidePanel,
+  type MeetingPanelTab,
+  type MeetingParticipant,
+  type MeetingParticipantRole,
+  type MeetingSidePanelProps,
+} from './MeetingSidePanel';
 
 interface JitsiMeetExternalAPI {
   addListener: (event: string, cb: (payload?: unknown) => void) => void;
@@ -71,10 +81,15 @@ interface JitsiMeetRoomProps {
   title: string;
   displayName: string;
   isHost: boolean;
+  localRole?: MeetingParticipantRole;
+  localAvatarUrl?: string;
   allowStudentMic?: boolean;
   allowStudentCamera?: boolean;
   allowStudentScreenShare?: boolean;
   onLeave: () => void;
+  sidePanel?: Omit<MeetingSidePanelProps, 'activeTab' | 'onClose' | 'onSwitchTab'>;
+  activePanel?: MeetingPanelTab;
+  onPanelChange?: (tab: MeetingPanelTab) => void;
 }
 
 export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
@@ -82,10 +97,15 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
   title,
   displayName,
   isHost,
+  localRole,
+  localAvatarUrl,
   allowStudentMic = true,
   allowStudentCamera = true,
   allowStudentScreenShare = false,
   onLeave,
+  sidePanel,
+  activePanel = null,
+  onPanelChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<JitsiMeetExternalAPI | null>(null);
@@ -95,10 +115,12 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
   const audioMutedRef = useRef(true);
   const videoMutedRef = useRef(true);
 
+  const resolvedLocalRole: MeetingParticipantRole = localRole || (isHost ? 'host' : 'student');
   const [loading, setLoading] = useState(true);
   const [useIframeFallback, setUseIframeFallback] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [mediaBlocked, setMediaBlocked] = useState(false);
+  const [remoteParticipants, setRemoteParticipants] = useState<MeetingParticipant[]>([]);
 
   useEffect(() => {
     onLeaveRef.current = onLeave;
@@ -214,6 +236,30 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
         api.addListener('videoConferenceJoined', () => {
           if (!cancelled) setLoading(false);
         });
+        api.addListener('participantJoined', (payload) => {
+          if (cancelled) return;
+          const info = (payload || {}) as {id?: string; displayName?: string; formattedDisplayName?: string};
+          if (!info.id) return;
+          const pName = (info.displayName || info.formattedDisplayName || 'مشارك').trim();
+          setRemoteParticipants((prev) => {
+            if (prev.some((x) => x.id === info.id)) return prev;
+            return [...prev, {id: info.id!, name: pName, role: 'student', isLocal: false}];
+          });
+        });
+        api.addListener('participantLeft', (payload) => {
+          if (cancelled) return;
+          const info = (payload || {}) as {id?: string};
+          if (!info.id) return;
+          setRemoteParticipants((prev) => prev.filter((x) => x.id !== info.id));
+        });
+        api.addListener('displayNameChange', (payload) => {
+          if (cancelled) return;
+          const info = (payload || {}) as {id?: string; displayname?: string};
+          if (!info.id || !info.displayname) return;
+          setRemoteParticipants((prev) =>
+            prev.map((x) => (x.id === info.id ? {...x, name: info.displayname!.trim()} : x)),
+          );
+        });
         api.addListener('readyToClose', () => {
           if (!cancelled) onLeaveRef.current();
         });
@@ -278,16 +324,30 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
   const hasRestrictedNotice =
     !isHost && (!allowStudentMic || !allowStudentCamera || !allowStudentScreenShare);
 
+  const raisedHandSet = new Set((sidePanel?.raisedHands || []).map((h) => h.uid));
+  const mergedParticipants: MeetingParticipant[] = [
+    {
+      id: sidePanel?.userUid || 'local',
+      name: displayName || 'مشارك',
+      role: resolvedLocalRole,
+      isHost,
+      isLocal: true,
+      avatarUrl: localAvatarUrl,
+      isHandRaised: sidePanel?.userUid ? raisedHandSet.has(sidePanel.userUid) : false,
+    },
+    ...remoteParticipants,
+  ];
+
   return (
     <div
       className={
         expanded
-          ? 'fixed inset-0 z-50 flex flex-col bg-slate-950'
-          : 'rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-950 overflow-hidden shadow-lg'
+          ? 'fixed inset-0 z-50 h-[100dvh] flex flex-col bg-slate-950 overflow-hidden'
+          : 'rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-950 overflow-hidden shadow-lg flex flex-col'
       }
     >
       {/* Top Room Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-900 border-b border-slate-800 text-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-900 border-b border-slate-800 text-white shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="h-2.5 w-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
           <span className="text-sm font-bold truncate">{title}</span>
@@ -299,6 +359,21 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {sidePanel && onPanelChange && (
+            <button
+              type="button"
+              onClick={() => onPanelChange(activePanel === 'participants' ? null : 'participants')}
+              title="عرض المشاركين"
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
+                activePanel === 'participants'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span className="font-mono tabular-nums">{mergedParticipants.length}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
@@ -308,6 +383,44 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
             {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">{expanded ? 'تصغير' : 'ملء الشاشة'}</span>
           </button>
+          {sidePanel && onPanelChange && (
+            <>
+              <button
+                type="button"
+                onClick={() => onPanelChange(activePanel === 'hands' ? null : 'hands')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
+                  activePanel === 'hands' || sidePanel.myHandRaised
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <Hand className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{sidePanel.myHandRaised ? 'يدي مرفوعة' : 'رفع اليد'}</span>
+                {sidePanel.raisedHands.length > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-slate-950/30 px-1 text-[10px] font-bold font-mono">
+                    {sidePanel.raisedHands.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onPanelChange(activePanel === 'chat' ? null : 'chat')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
+                  activePanel === 'chat'
+                    ? 'bg-[#0B57D0] text-white'
+                    : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">الشات</span>
+                {activePanel !== 'chat' && sidePanel.unreadChatCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold font-mono text-white animate-pulse">
+                    {sidePanel.unreadChatCount > 99 ? '99+' : sidePanel.unreadChatCount}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
           {isHost && (
             <a
               href={fallbackUrl}
@@ -376,32 +489,50 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
         </div>
       )}
 
-      {/* Jitsi Container */}
-      <div className={`relative w-full ${expanded ? 'flex-1 min-h-0' : 'h-[62vh] min-h-[420px] max-h-[760px]'}`}>
-        {loading && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-slate-950 text-white">
-            <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
-            <div className="text-sm font-semibold">جاري تجهيز غرفة الحصة المباشرة...</div>
-            <div className="text-xs text-slate-400">اسمح للمتصفح باستخدام الميكروفون أو الكاميرا عند الطلب.</div>
-          </div>
-        )}
-
-        {useIframeFallback ? (
-          <div className="flex h-full w-full flex-col">
-            <div className="flex items-center gap-2 bg-amber-950/70 px-4 py-2 text-[11px] text-amber-200 border-b border-amber-900/60">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>تم التبديل لوضع التضمين المباشر لضمان الاتصال.</span>
+      {/* Jitsi Container + Side Panel (fixed height matching LiveKit stage) */}
+      <div
+        className={`relative flex w-full min-h-0 overflow-hidden ${
+          expanded
+            ? 'flex-1'
+            : 'h-[420px] sm:h-[500px] lg:h-[580px] xl:h-[620px] max-h-[calc(100dvh-180px)]'
+        }`}
+      >
+        <div className="relative flex-1 min-w-0 h-full">
+          {loading && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-slate-950 text-white">
+              <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
+              <div className="text-sm font-semibold">جاري تجهيز غرفة الحصة المباشرة...</div>
+              <div className="text-xs text-slate-400">اسمح للمتصفح باستخدام الميكروفون أو الكاميرا عند الطلب.</div>
             </div>
-            <iframe
-              src={fallbackUrl}
-              title={title}
-              className="w-full flex-1 border-0"
-              allow="camera *; microphone *; display-capture *; fullscreen *; autoplay *; clipboard-write *; speaker-selection *"
-              allowFullScreen
-            />
-          </div>
-        ) : (
-          <div ref={containerRef} className="w-full h-full" />
+          )}
+
+          {useIframeFallback ? (
+            <div className="flex h-full w-full flex-col">
+              <div className="flex items-center gap-2 bg-amber-950/70 px-4 py-2 text-[11px] text-amber-200 border-b border-amber-900/60">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>تم التبديل لوضع التضمين المباشر لضمان الاتصال.</span>
+              </div>
+              <iframe
+                src={fallbackUrl}
+                title={title}
+                className="w-full flex-1 border-0"
+                allow="camera *; microphone *; display-capture *; fullscreen *; autoplay *; clipboard-write *; speaker-selection *"
+                allowFullScreen
+              />
+            </div>
+          ) : (
+            <div ref={containerRef} className="w-full h-full" />
+          )}
+        </div>
+
+        {sidePanel && onPanelChange && (
+          <MeetingSidePanel
+            {...sidePanel}
+            participants={mergedParticipants}
+            activeTab={activePanel}
+            onClose={() => onPanelChange(null)}
+            onSwitchTab={(tab) => onPanelChange(tab)}
+          />
         )}
       </div>
     </div>

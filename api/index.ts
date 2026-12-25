@@ -15,6 +15,8 @@ interface DecodedIdToken {
   uid: string;
   email?: string;
   email_verified: boolean;
+  name?: string;
+  picture?: string;
 }
 
 interface CertCache {
@@ -89,6 +91,8 @@ async function verifyFirebaseIdToken(token: string): Promise<DecodedIdToken> {
     auth_time?: unknown;
     email?: unknown;
     email_verified?: unknown;
+    name?: unknown;
+    picture?: unknown;
   };
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -115,6 +119,8 @@ async function verifyFirebaseIdToken(token: string): Promise<DecodedIdToken> {
     uid: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : undefined,
     email_verified: payload.email_verified === true,
+    name: typeof payload.name === 'string' ? payload.name : undefined,
+    picture: typeof payload.picture === 'string' ? payload.picture : undefined,
   };
 }
 
@@ -3209,28 +3215,31 @@ export function createApiApp(): express.Express {
       canPublish: boolean;
       canPublishSources: string[];
     },
+    metadata?: string,
   ): string => {
     const nowSec = Math.floor(Date.now() / 1000);
     const header = base64UrlEncode(JSON.stringify({alg: 'HS256', typ: 'JWT'}));
-    const payload = base64UrlEncode(
-      JSON.stringify({
-        iss: apiKey,
-        sub: identity,
-        name: displayName,
-        nbf: nowSec - 10,
-        exp: nowSec + 4 * 60 * 60,
-        video: {
-          roomJoin: true,
-          room: roomName,
-          roomCreate: grants.roomAdmin,
-          roomAdmin: grants.roomAdmin,
-          canSubscribe: true,
-          canPublish: grants.canPublish,
-          canPublishSources: grants.canPublishSources,
-          canPublishData: true,
-        },
-      }),
-    );
+    const claims: Record<string, unknown> = {
+      iss: apiKey,
+      sub: identity,
+      name: displayName,
+      nbf: nowSec - 10,
+      exp: nowSec + 4 * 60 * 60,
+      video: {
+        roomJoin: true,
+        room: roomName,
+        roomCreate: grants.roomAdmin,
+        roomAdmin: grants.roomAdmin,
+        canSubscribe: true,
+        canPublish: grants.canPublish,
+        canPublishSources: grants.canPublishSources,
+        canPublishData: true,
+      },
+    };
+    if (metadata) {
+      claims.metadata = metadata;
+    }
+    const payload = base64UrlEncode(JSON.stringify(claims));
     const signature = crypto
       .createHmac('sha256', apiSecret)
       .update(`${header}.${payload}`)
@@ -3276,7 +3285,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const body = (req.body || {}) as {sessionId?: unknown; displayName?: unknown};
+    const body = (req.body || {}) as {sessionId?: unknown; displayName?: unknown; photoURL?: unknown};
     const sessionId = String(body.sessionId || '').trim();
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
       res.status(400).json({ok: false, error: 'معرّف الحصة غير صالح.'});
@@ -3289,9 +3298,18 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const isAdmin = await isCallerAdmin(req.decodedToken!, idToken);
+    const staffRoleInfo = await getCallerStaffRole(req.decodedToken!, idToken);
+    const isAdmin = Boolean(staffRoleInfo && staffRoleInfo.role === 'admin' && staffRoleInfo.isActive);
+    const isTeacherStaff = Boolean(staffRoleInfo && staffRoleInfo.role === 'teacher' && staffRoleInfo.isActive);
     const hostUid = sessionFields.hostUid?.stringValue || '';
     const isHost = isAdmin || (Boolean(hostUid) && hostUid === uid);
+    const participantRole: 'admin' | 'teacher' | 'host' | 'student' = isAdmin
+      ? 'admin'
+      : isTeacherStaff
+        ? 'teacher'
+        : isHost
+          ? 'host'
+          : 'student';
     const status = sessionFields.status?.stringValue || 'scheduled';
     const approvalStatus = sessionFields.approvalStatus?.stringValue || 'approved';
     const isLocked = Boolean(sessionFields.isLocked?.booleanValue);
@@ -3326,13 +3344,26 @@ export function createApiApp(): express.Express {
       }
     }
 
-    const rawToken = req.decodedToken as unknown as {name?: unknown} | undefined;
-    const tokenName = typeof rawToken?.name === 'string' ? rawToken.name : '';
+    const tokenName = typeof req.decodedToken?.name === 'string' ? req.decodedToken.name : '';
     const displayName = String(
       body.displayName || tokenName || req.decodedToken?.email?.split('@')[0] || 'مشارك',
     )
       .trim()
       .slice(0, 80);
+
+    const safeAvatarUrl = (() => {
+      const candidate =
+        (typeof req.decodedToken?.picture === 'string' && req.decodedToken.picture) ||
+        (typeof body.photoURL === 'string' && body.photoURL) ||
+        '';
+      if (!candidate || candidate.length > 500) return '';
+      try {
+        const parsed = new URL(candidate);
+        return parsed.protocol === 'https:' ? parsed.toString() : '';
+      } catch {
+        return '';
+      }
+    })();
 
     const livekitCfg = getLiveKitConfig();
     const livekitConfigured = Boolean(livekitCfg);
@@ -3343,6 +3374,7 @@ export function createApiApp(): express.Express {
         provider: 'jitsi',
         roomName,
         isHost,
+        role: participantRole,
         allowStudentMic: allowMic,
         allowStudentCamera: allowCam,
         allowStudentScreenShare: allowScreen,
@@ -3355,11 +3387,24 @@ export function createApiApp(): express.Express {
     if (isHost || allowMic) sources.push('microphone');
     if (isHost || allowCam) sources.push('camera');
     if (isHost || allowScreen) sources.push('screen_share', 'screen_share_audio');
-    const token = signLiveKitJwt(livekitCfg.apiKey, livekitCfg.apiSecret, uid, displayName, roomName, {
-      roomAdmin: isHost,
-      canPublish: sources.length > 0,
-      canPublishSources: sources,
+    const participantMetadata = JSON.stringify({
+      role: participantRole,
+      isHost,
+      ...(safeAvatarUrl ? {avatarUrl: safeAvatarUrl} : {}),
     });
+    const token = signLiveKitJwt(
+      livekitCfg.apiKey,
+      livekitCfg.apiSecret,
+      uid,
+      displayName,
+      roomName,
+      {
+        roomAdmin: isHost,
+        canPublish: sources.length > 0,
+        canPublishSources: sources,
+      },
+      participantMetadata,
+    );
 
     res.json({
       ok: true,
