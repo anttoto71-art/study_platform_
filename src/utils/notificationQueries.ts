@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import type {NotificationItem} from '../types';
+import {isQuotaErrorMessage, markQuotaExhausted, recordFirestoreUsage} from './firestoreUsageTracker';
 
 function sortNotifsDesc(list: NotificationItem[]): NotificationItem[] {
   return [...list].sort((a, b) => {
@@ -21,20 +22,20 @@ function sortNotifsDesc(list: NotificationItem[]): NotificationItem[] {
 
 function buildStudentQueries(uid: string, gradeId: number | null, enrolledTeacherUids?: string[]) {
   const queries: Array<{key: string; constraints: QueryConstraint[]}> = [
-    {key: 'all', constraints: [where('target', '==', 'all'), limit(150)]},
-    {key: 'user', constraints: [where('targetUid', '==', uid), limit(150)]},
+    {key: 'all', constraints: [where('target', '==', 'all'), limit(40)]},
+    {key: 'user', constraints: [where('targetUid', '==', uid), limit(40)]},
   ];
   if (typeof gradeId === 'number' && gradeId >= 4 && gradeId <= 9) {
-    queries.push({key: 'grade', constraints: [where('gradeId', '==', gradeId), limit(150)]});
+    queries.push({key: 'grade', constraints: [where('gradeId', '==', gradeId), limit(40)]});
   }
-  const uniqueTeachers = Array.from(new Set((enrolledTeacherUids || []).filter(Boolean))).slice(0, 12);
+  const uniqueTeachers = Array.from(new Set((enrolledTeacherUids || []).filter(Boolean))).slice(0, 8);
   for (const tUid of uniqueTeachers) {
     queries.push({
       key: `teacher_${tUid}`,
       constraints: [
         where('target', '==', `teacher_${tUid}`),
         where('targetTeacherUid', '==', tUid),
-        limit(100),
+        limit(25),
       ],
     });
   }
@@ -58,12 +59,14 @@ export function subscribeToUserNotifications(params: {
 
   if (isAdmin) {
     return onSnapshot(
-      query(notifsRef, limit(200)),
+      query(notifsRef, limit(80)),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'notifications_admin');
         const list = snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)}));
         onData(sortNotifsDesc(list));
       },
       (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
         console.error('Admin notifications listener error:', err);
         onError?.(err);
       },
@@ -88,6 +91,7 @@ export function subscribeToUserNotifications(params: {
     onSnapshot(
       query(notifsRef, ...def.constraints),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, `notifs_${def.key}`);
         buckets.set(
           def.key,
           snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)})),
@@ -96,6 +100,7 @@ export function subscribeToUserNotifications(params: {
         emitMerged();
       },
       (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
         console.error(`Notifications listener (${def.key}) error:`, err);
         settled.add(def.key);
         if (settled.size === queryDefs.length && buckets.size === 0) {
@@ -125,7 +130,8 @@ export async function fetchUserNotifications(params: {
   const notifsRef = collection(db, 'notifications');
 
   if (isAdmin) {
-    const snap = await getDocs(query(notifsRef, limit(200)));
+    const snap = await getDocs(query(notifsRef, limit(80)));
+    recordFirestoreUsage('reads', snap.size || 1, 'notifications_fetch_admin');
     return sortNotifsDesc(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)})));
   }
 

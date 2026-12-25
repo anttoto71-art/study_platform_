@@ -13,6 +13,8 @@ import {
 import {collection, getCountFromServer, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
+import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
+import {recordFirestoreUsage} from '../utils/firestoreUsageTracker';
 import {
   EXAM_TYPES,
   getCategoryLabel,
@@ -52,6 +54,7 @@ export const HomePage: React.FC = () => {
     activeSubjectNames,
     setSelectedSubject,
   } = useApp();
+  const {sharedExams, sharedLiveSessions} = useSectionUpdates();
 
   // Shared student/catalog state
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
@@ -104,47 +107,79 @@ export const HomePage: React.FC = () => {
 
   const userUid = user?.uid ?? null;
 
-  // Live catalog counts (used by student & guest/admin views)
+  // Derive published grade exams from shared SectionUpdatesContext (zero extra reads)
   useEffect(() => {
     if (!authReady || isTeacher) return;
-    const libQuery =
+    const filtered =
       studentGradeId !== null
-        ? query(collection(db, 'libraryItems'), where('gradeId', '==', studentGradeId), limit(200))
-        : query(collection(db, 'libraryItems'), limit(200));
-    const examQuery = query(collection(db, 'exams'), where('isPublished', '==', true), limit(150));
+        ? sharedExams.filter((ex) => Number(ex.gradeId) === studentGradeId)
+        : sharedExams;
+    setPublishedGradeExams(filtered.slice(0, 4));
+    if (filtered.length > 0) {
+      setExamsTotal((prev) => (prev < filtered.length ? filtered.length : prev));
+    }
+  }, [authReady, isTeacher, studentGradeId, sharedExams]);
 
-    const unsubLib = onSnapshot(
-      libQuery,
-      (snap) => setLibraryTotal(snap.size),
-      () => {},
-    );
-    const unsubExam = onSnapshot(
-      examQuery,
-      (snap) => {
-        const list = snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)}));
-        const filtered =
-          studentGradeId !== null
-            ? list.filter((ex) => Number(ex.gradeId) === studentGradeId)
-            : list;
-        setExamsTotal(filtered.length);
-        setPublishedGradeExams(filtered.slice(0, 4));
-      },
-      () => {},
-    );
+  // Exact catalog totals via getCountFromServer (1 read per 1,000 docs instead of loading full collections)
+  useEffect(() => {
+    if (!authReady || isTeacher) return;
+    let active = true;
+    const libCountQuery =
+      studentGradeId !== null
+        ? query(collection(db, 'libraryItems'), where('gradeId', '==', studentGradeId))
+        : collection(db, 'libraryItems');
+    const examCountQuery =
+      studentGradeId !== null
+        ? query(
+            collection(db, 'exams'),
+            where('isPublished', '==', true),
+            where('gradeId', '==', studentGradeId),
+          )
+        : query(collection(db, 'exams'), where('isPublished', '==', true));
+
+    void getCountFromServer(libCountQuery)
+      .then((snap) => {
+        recordFirestoreUsage('reads', 1, 'home_lib_count');
+        if (active) setLibraryTotal(snap.data().count);
+      })
+      .catch(() => {});
+
+    void getCountFromServer(examCountQuery)
+      .then((snap) => {
+        recordFirestoreUsage('reads', 1, 'home_exam_count');
+        if (active) setExamsTotal(snap.data().count);
+      })
+      .catch(() => {});
+
     return () => {
-      unsubLib();
-      unsubExam();
+      active = false;
     };
   }, [authReady, isTeacher, studentGradeId]);
 
-  // Live student progress & upcoming live classes
+  // Derive upcoming live classes from shared SectionUpdatesContext (zero duplicate listener)
+  useEffect(() => {
+    if (!authReady || !userUid || isStaff) {
+      setUpcomingLive([]);
+      return;
+    }
+    const active = sharedLiveSessions
+      .filter((s) => {
+        if (s.status !== 'live' && s.status !== 'scheduled') return false;
+        if (s.approvalStatus === 'pending' || s.approvalStatus === 'rejected') return false;
+        if (studentGradeId !== null && s.gradeId && s.gradeId !== studentGradeId) return false;
+        return true;
+      })
+      .sort((a, b) => (a.status === 'live' ? -1 : b.status === 'live' ? 1 : 0));
+    setUpcomingLive(active.slice(0, 2));
+  }, [authReady, userUid, isStaff, studentGradeId, sharedLiveSessions]);
+
+  // Live student progress
   const studentLbGrade = profile?.gradeId ?? selectedGradeId;
   useEffect(() => {
     if (!authReady || !userUid || isStaff) {
       setAttempts([]);
       setMistakesCount(0);
       setClassCount(0);
-      setUpcomingLive([]);
       return;
     }
 
@@ -156,6 +191,7 @@ export const HomePage: React.FC = () => {
         limit(15),
       ),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'home_attempts');
         setAttempts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
       },
       () => {},
@@ -169,24 +205,8 @@ export const HomePage: React.FC = () => {
         limit(50),
       ),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'home_mistakes');
         setMistakesCount(snap.size);
-      },
-      () => {},
-    );
-
-    const unsubLive = onSnapshot(
-      query(collection(db, 'liveSessions'), limit(40)),
-      (snap) => {
-        const active = snap.docs
-          .map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}))
-          .filter((s) => {
-            if (s.status !== 'live' && s.status !== 'scheduled') return false;
-            if (s.approvalStatus === 'pending' || s.approvalStatus === 'rejected') return false;
-            if (studentGradeId !== null && s.gradeId && s.gradeId !== studentGradeId) return false;
-            return true;
-          })
-          .sort((a, b) => (a.status === 'live' ? -1 : b.status === 'live' ? 1 : 0));
-        setUpcomingLive(active.slice(0, 2));
       },
       () => {},
     );
@@ -196,6 +216,7 @@ export const HomePage: React.FC = () => {
       query(collection(db, 'leaderboardEntries'), where('gradeId', '==', studentLbGrade)),
     )
       .then((clsSnap) => {
+        recordFirestoreUsage('reads', 1, 'home_class_count');
         if (active) setClassCount(clsSnap.data().count);
       })
       .catch(() => {});
@@ -204,9 +225,8 @@ export const HomePage: React.FC = () => {
       active = false;
       unsubAtt();
       unsubMis();
-      unsubLive();
     };
-  }, [authReady, userUid, isStaff, studentLbGrade, studentGradeId]);
+  }, [authReady, userUid, isStaff, studentLbGrade]);
 
   // Live Teacher workspace subscriptions
   useEffect(() => {

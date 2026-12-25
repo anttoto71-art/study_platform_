@@ -5,7 +5,7 @@ import type {TimestampLike, UserRoleTag} from '../types';
 
 export type AppNotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported';
 
-export const ONLINE_WINDOW_MS = 105 * 1000;
+export const ONLINE_WINDOW_MS = 6 * 60 * 1000;
 
 export function timestampToMs(ts?: TimestampLike | null): number {
   if (!ts) return 0;

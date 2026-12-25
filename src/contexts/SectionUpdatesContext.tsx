@@ -13,6 +13,7 @@ import {
   type PublicStaffMember,
 } from '../types';
 import {getTimestampMs} from '../utils/arabic';
+import {isQuotaErrorMessage, markQuotaExhausted, recordFirestoreUsage} from '../utils/firestoreUsageTracker';
 
 export type TrackedSection = 'library' | 'exams' | 'live' | 'teachers' | 'print';
 export type AlertSection = TrackedSection | 'home';
@@ -55,6 +56,9 @@ interface SectionUpdatesContextValue {
   hasLiveNow: boolean;
   activeAlert: SectionUpdateAlertData | null;
   dismissAlert: () => void;
+  sharedExams: Exam[];
+  sharedLiveSessions: LiveSession[];
+  sharedLibraryItems: LibraryItem[];
 }
 
 const DEFAULT_VALUE: SectionUpdatesContextValue = {
@@ -62,6 +66,9 @@ const DEFAULT_VALUE: SectionUpdatesContextValue = {
   hasLiveNow: false,
   activeAlert: null,
   dismissAlert: () => {},
+  sharedExams: [],
+  sharedLiveSessions: [],
+  sharedLibraryItems: [],
 };
 
 const SectionUpdatesContext = createContext<SectionUpdatesContextValue>(DEFAULT_VALUE);
@@ -142,7 +149,7 @@ function formatArabicCount(n: number, singular: string, dual: string, plural: st
 }
 
 export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({children}) => {
-  const {user, authReady, profile, isStaff, isLibrarian, unreadCount} = useApp();
+  const {user, authReady, profile, isStaff, isLibrarian, unreadCount, publicStaff} = useApp();
   const {approvedTeacherUids} = useStudentEnrollments();
   const location = useLocation();
 
@@ -153,20 +160,51 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([]);
-  const [teachers, setTeachers] = useState<PublicStaffMember[]>([]);
   const [printProducts, setPrintProducts] = useState<LibraryProduct[]>([]);
   const [loaded, setLoaded] = useState<Record<TrackedSection, boolean>>({
     library: false,
     exams: false,
     live: false,
-    teachers: false,
+    teachers: true,
     print: false,
   });
+
+  // Reuse publicStaff from AppContext — zero duplicate Firestore listener
+  const teachers = useMemo(
+    () => publicStaff.filter((m) => m.role === 'teacher' && m.isActive !== false),
+    [publicStaff],
+  );
 
   const [activeAlert, setActiveAlert] = useState<SectionUpdateAlertData | null>(null);
   const alertedVisitRef = useRef<string | null>(null);
   const homeAlertDismissedRef = useRef(false);
   const lastSectionRef = useRef<AlertSection | null>(null);
+
+  // Tab sleep: pause non-critical listeners after 3 minutes hidden; resume immediately on return
+  const [tabSleeping, setTabSleeping] = useState(false);
+  useEffect(() => {
+    let sleepTimer: number | null = null;
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (sleepTimer !== null) window.clearTimeout(sleepTimer);
+        sleepTimer = window.setTimeout(() => {
+          sleepTimer = null;
+          if (document.hidden) setTabSleeping(true);
+        }, 3 * 60_000);
+      } else {
+        if (sleepTimer !== null) {
+          window.clearTimeout(sleepTimer);
+          sleepTimer = null;
+        }
+        setTabSleeping(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (sleepTimer !== null) window.clearTimeout(sleepTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   // Sync per-user seen state when user changes
   useEffect(() => {
@@ -176,20 +214,22 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
     homeAlertDismissedRef.current = false;
   }, [authReady, userUid]);
 
-  // Bounded live listeners (public or signed-in per Firestore rules; zero writes)
+  // Bounded live listeners (shared source of truth for badges, TimedExamBanner & HomePage)
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || tabSleeping) return;
 
     const unsubs: Array<() => void> = [];
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'libraryItems'), orderBy('createdAt', 'desc'), limit(60)),
+        query(collection(db, 'libraryItems'), orderBy('createdAt', 'desc'), limit(40)),
         (snap) => {
+          recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'libraryItems_feed');
           setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
           setLoaded((prev) => (prev.library ? prev : {...prev, library: true}));
         },
-        () => {
+        (err) => {
+          if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
           setLoaded((prev) => (prev.library ? prev : {...prev, library: true}));
         },
       ),
@@ -197,12 +237,14 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'exams'), where('isPublished', '==', true), limit(100)),
+        query(collection(db, 'exams'), where('isPublished', '==', true), limit(60)),
         (snap) => {
+          recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'exams_feed');
           setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
           setLoaded((prev) => (prev.exams ? prev : {...prev, exams: true}));
         },
-        () => {
+        (err) => {
+          if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
           setLoaded((prev) => (prev.exams ? prev : {...prev, exams: true}));
         },
       ),
@@ -210,29 +252,14 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'publicStaff'), limit(80)),
+        query(collection(db, 'libraryProducts'), limit(40)),
         (snap) => {
-          setTeachers(
-            snap.docs
-              .map((d) => ({...(d.data() as PublicStaffMember), uid: d.id}))
-              .filter((m) => m.role === 'teacher' && m.isActive !== false),
-          );
-          setLoaded((prev) => (prev.teachers ? prev : {...prev, teachers: true}));
-        },
-        () => {
-          setLoaded((prev) => (prev.teachers ? prev : {...prev, teachers: true}));
-        },
-      ),
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'libraryProducts'), limit(80)),
-        (snap) => {
+          recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'libraryProducts_feed');
           setPrintProducts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryProduct, 'id'>)})));
           setLoaded((prev) => (prev.print ? prev : {...prev, print: true}));
         },
-        () => {
+        (err) => {
+          if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
           setLoaded((prev) => (prev.print ? prev : {...prev, print: true}));
         },
       ),
@@ -241,8 +268,9 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
     if (userUid) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'liveSessions'), where('approvalStatus', '==', 'approved'), limit(60)),
+          query(collection(db, 'liveSessions'), where('approvalStatus', '==', 'approved'), limit(40)),
           (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'liveSessions_feed');
             setLiveSessions(
               snap.docs
                 .map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}))
@@ -250,7 +278,8 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
             );
             setLoaded((prev) => (prev.live ? prev : {...prev, live: true}));
           },
-          () => {
+          (err) => {
+            if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
             setLiveSessions([]);
             setLoaded((prev) => (prev.live ? prev : {...prev, live: true}));
           },
@@ -264,7 +293,7 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [authReady, userUid]);
+  }, [authReady, userUid, tabSleeping]);
 
   // Compute unseen items per section filtered to what this user can actually access
   const unseenData = useMemo(() => {
@@ -559,8 +588,11 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
       hasLiveNow: unseenData.liveNowSessions.length > 0,
       activeAlert,
       dismissAlert,
+      sharedExams: exams,
+      sharedLiveSessions: liveSessions,
+      sharedLibraryItems: libraryItems,
     };
-  }, [unseenData, user, isStaff, isLibrarian, unreadCount, activeAlert, dismissAlert]);
+  }, [unseenData, user, isStaff, isLibrarian, unreadCount, activeAlert, dismissAlert, exams, liveSessions, libraryItems]);
 
   return <SectionUpdatesContext.Provider value={value}>{children}</SectionUpdatesContext.Provider>;
 };

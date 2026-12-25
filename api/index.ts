@@ -5161,6 +5161,197 @@ export function createApiApp(): express.Express {
     }
   });
 
+  // Decode Firestore REST field values into plain JSON objects
+  function decodeFirestoreValue(val: unknown): unknown {
+    if (!val || typeof val !== 'object') return null;
+    const v = val as Record<string, unknown>;
+    if ('stringValue' in v) return v.stringValue;
+    if ('booleanValue' in v) return v.booleanValue;
+    if ('integerValue' in v) return Number(v.integerValue);
+    if ('doubleValue' in v) return Number(v.doubleValue);
+    if ('nullValue' in v) return null;
+    if ('timestampValue' in v) {
+      const ms = Date.parse(String(v.timestampValue));
+      return Number.isFinite(ms) ? {seconds: Math.floor(ms / 1000)} : null;
+    }
+    if ('arrayValue' in v) {
+      const arr = (v.arrayValue as {values?: unknown[]} | undefined)?.values;
+      return Array.isArray(arr) ? arr.map(decodeFirestoreValue) : [];
+    }
+    if ('mapValue' in v) {
+      const fields = (v.mapValue as {fields?: Record<string, unknown>} | undefined)?.fields;
+      const out: Record<string, unknown> = {};
+      if (fields && typeof fields === 'object') {
+        for (const [k, fv] of Object.entries(fields)) {
+          out[k] = decodeFirestoreValue(fv);
+        }
+      }
+      return out;
+    }
+    return null;
+  }
+
+  function decodeFirestoreDoc(docObj: {name?: string; fields?: Record<string, unknown>}): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    if (docObj.name) {
+      const segs = docObj.name.split('/');
+      out.id = segs[segs.length - 1] || '';
+    }
+    if (docObj.fields) {
+      for (const [k, v] of Object.entries(docObj.fields)) {
+        out[k] = decodeFirestoreValue(v);
+      }
+    }
+    return out;
+  }
+
+  let publicSnapshotCache: {
+    fetchedAtMs: number;
+    data: {
+      ok: boolean;
+      stale: boolean;
+      fetchedAtMs: number;
+      quotaExhausted: boolean;
+      settings: Record<string, unknown> | null;
+      subjects: Array<Record<string, unknown>>;
+      publicStaff: Array<Record<string, unknown>>;
+    };
+  } | null = null;
+  const PUBLIC_SNAPSHOT_TTL_MS = 45_000;
+
+  // CDN-cached public snapshot: 1,000 concurrent visitors share ~1 Firestore read per 30-45s
+  app.get('/api/public-snapshot', async (_req: Request, res: Response) => {
+    const now = Date.now();
+    res.setHeader('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60');
+    if (publicSnapshotCache && now - publicSnapshotCache.fetchedAtMs < PUBLIC_SNAPSHOT_TTL_MS) {
+      res.json({...publicSnapshotCache.data, stale: false});
+      return;
+    }
+    const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents`;
+    try {
+      const [settingsRes, subjectsRes, staffRes] = await Promise.all([
+        fetch(`${base}/settings/platform`, {signal: AbortSignal.timeout(8_000)}),
+        fetch(`${base}/subjects?pageSize=60`, {signal: AbortSignal.timeout(8_000)}),
+        fetch(`${base}/publicStaff?pageSize=60`, {signal: AbortSignal.timeout(8_000)}),
+      ]);
+
+      const hitQuota =
+        settingsRes.status === 429 || subjectsRes.status === 429 || staffRes.status === 429;
+      if (hitQuota) {
+        if (publicSnapshotCache) {
+          res.json({...publicSnapshotCache.data, stale: true, quotaExhausted: true});
+          return;
+        }
+        res.json({
+          ok: false,
+          stale: true,
+          fetchedAtMs: now,
+          quotaExhausted: true,
+          settings: null,
+          subjects: [],
+          publicStaff: [],
+        });
+        return;
+      }
+
+      const settingsJson = settingsRes.ok
+        ? ((await settingsRes.json()) as {name?: string; fields?: Record<string, unknown>})
+        : null;
+      const subjectsJson = subjectsRes.ok
+        ? ((await subjectsRes.json()) as {documents?: Array<{name?: string; fields?: Record<string, unknown>}>})
+        : null;
+      const staffJson = staffRes.ok
+        ? ((await staffRes.json()) as {documents?: Array<{name?: string; fields?: Record<string, unknown>}>})
+        : null;
+
+      const payload = {
+        ok: true,
+        stale: false,
+        fetchedAtMs: now,
+        quotaExhausted: false,
+        settings: settingsJson?.fields ? decodeFirestoreDoc(settingsJson) : null,
+        subjects: Array.isArray(subjectsJson?.documents)
+          ? subjectsJson.documents.map(decodeFirestoreDoc)
+          : [],
+        publicStaff: Array.isArray(staffJson?.documents)
+          ? staffJson.documents.map((d) => {
+              const decoded = decodeFirestoreDoc(d);
+              return {...decoded, uid: decoded.id};
+            })
+          : [],
+      };
+      publicSnapshotCache = {fetchedAtMs: now, data: payload};
+      res.json(payload);
+    } catch (err) {
+      console.warn('public-snapshot fetch failed:', err instanceof Error ? err.message : err);
+      if (publicSnapshotCache) {
+        res.json({...publicSnapshotCache.data, stale: true});
+        return;
+      }
+      res.status(503).json({
+        ok: false,
+        stale: true,
+        fetchedAtMs: now,
+        quotaExhausted: false,
+        settings: null,
+        subjects: [],
+        publicStaff: [],
+      });
+    }
+  });
+
+  // Lightweight live quota health check for Admin Firestore Usage Monitor (1 single REST read)
+  app.get('/api/quota-health', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/subjects?pageSize=1`;
+    const startedAt = Date.now();
+    try {
+      const resp = await fetch(url, {signal: AbortSignal.timeout(8_000)});
+      const latencyMs = Date.now() - startedAt;
+      if (resp.ok) {
+        res.json({
+          ok: true,
+          status: 'healthy',
+          httpStatus: resp.status,
+          latencyMs,
+          projectId: FIREBASE_PROJECT_ID,
+          databaseId: FIRESTORE_DB_ID,
+          checkedAtMs: Date.now(),
+        });
+        return;
+      }
+      const errText = await resp.text().catch(() => '');
+      let message = `HTTP ${resp.status}`;
+      try {
+        const parsed = JSON.parse(errText) as {error?: {message?: string}};
+        if (parsed?.error?.message) message = parsed.error.message.slice(0, 260);
+      } catch {
+        if (errText) message = errText.slice(0, 200);
+      }
+      res.json({
+        ok: false,
+        status: resp.status === 429 ? 'quota_exceeded' : 'error',
+        httpStatus: resp.status,
+        latencyMs,
+        message,
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DB_ID,
+        checkedAtMs: Date.now(),
+      });
+    } catch (err) {
+      res.json({
+        ok: false,
+        status: 'unreachable',
+        httpStatus: 0,
+        latencyMs: Date.now() - startedAt,
+        message: err instanceof Error ? err.message : 'Network error',
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DB_ID,
+        checkedAtMs: Date.now(),
+      });
+    }
+  });
+
   // Safe JSON error handler for API routes
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error('API error:', err instanceof Error ? err.message : 'unknown');

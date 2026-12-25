@@ -5,9 +5,24 @@ import {
   GoogleAuthProvider,
   setPersistence,
 } from 'firebase/auth';
-import {doc, getDocFromServer, getFirestore} from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import {getStorage} from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  clearQuotaExhausted,
+  isQuotaErrorMessage,
+  markQuotaExhausted,
+  recordFirestoreUsage,
+} from '../utils/firestoreUsageTracker';
 
 const customAuthDomain =
   typeof import.meta.env.VITE_AUTH_DOMAIN === 'string'
@@ -19,8 +34,33 @@ const app = initializeApp(
     : firebaseConfig,
 );
 
+// Adaptive local cache: IndexedDB persistent multi-tab cache when supported, safe memory fallback for old WebViews
+function initAdaptiveFirestore(): Firestore {
+  const dbId = firebaseConfig.firestoreDatabaseId;
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        dbId,
+      );
+    } catch (err) {
+      console.warn('Persistent Firestore cache unavailable, falling back to memory cache:', err);
+    }
+  }
+  try {
+    return initializeFirestore(app, {localCache: memoryLocalCache()}, dbId);
+  } catch {
+    return getFirestore(app, dbId);
+  }
+}
+
 // CRITICAL: pass explicit firestoreDatabaseId for Enterprise database instance
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = initAdaptiveFirestore();
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
@@ -89,6 +129,11 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
+  if (isQuotaErrorMessage(error)) {
+    markQuotaExhausted(error instanceof Error ? error.message : String(error));
+  } else {
+    recordFirestoreUsage('errors', 1, path || operationType);
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -113,11 +158,56 @@ export function handleFirestoreError(
 export async function testConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    recordFirestoreUsage('reads', 1, 'startup_ping');
+    clearQuotaExhausted();
   } catch (error) {
+    if (isQuotaErrorMessage(error)) {
+      markQuotaExhausted(error instanceof Error ? error.message : String(error));
+      return;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
   }
+}
+
+export interface PublicSnapshotPayload {
+  ok: boolean;
+  stale?: boolean;
+  fetchedAtMs?: number;
+  settings?: Record<string, unknown> | null;
+  subjects?: Array<Record<string, unknown>>;
+  publicStaff?: Array<Record<string, unknown>>;
+  quotaExhausted?: boolean;
+}
+
+let cachedSnapshotPromise: Promise<PublicSnapshotPayload | null> | null = null;
+let cachedSnapshotAtMs = 0;
+
+/**
+ * Fetches public platform catalog metadata from the CDN-cached backend route
+ * (/api/public-snapshot) so 1,000 simultaneous visitors share ~1 Firestore read/30s.
+ */
+export async function fetchPublicSnapshot(forceRefresh = false): Promise<PublicSnapshotPayload | null> {
+  const now = Date.now();
+  if (!forceRefresh && cachedSnapshotPromise && now - cachedSnapshotAtMs < 30_000) {
+    recordFirestoreUsage('cacheHits', 1, 'public_snapshot');
+    return cachedSnapshotPromise;
+  }
+  cachedSnapshotAtMs = now;
+  cachedSnapshotPromise = fetch('/api/public-snapshot', {credentials: 'same-origin'})
+    .then(async (res) => {
+      if (!res.ok) return null;
+      const data = (await res.json()) as PublicSnapshotPayload;
+      if (data?.quotaExhausted) {
+        markQuotaExhausted('Quota limit exceeded (429 RESOURCE_EXHAUSTED)');
+      } else if (data?.ok && !data.stale) {
+        clearQuotaExhausted();
+      }
+      return data;
+    })
+    .catch(() => null);
+  return cachedSnapshotPromise;
 }
 
 export function makeSafeId(raw: string): string {

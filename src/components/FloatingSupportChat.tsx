@@ -415,14 +415,13 @@ export const FloatingSupportChat: React.FC = () => {
     );
   }, [authReady, userUid, isAdmin]);
 
-  // Listen to student presence records for admins
+  // Listen to student presence records for admins ONLY while chat drawer is open
   useEffect(() => {
-    if (!authReady || !userUid || !isAdmin) {
-      setPresenceMap({});
+    if (!authReady || !userUid || !isAdmin || !isOpen) {
       return;
     }
     return onSnapshot(
-      query(collection(db, 'presence'), limit(300)),
+      query(collection(db, 'presence'), limit(150)),
       (snap) => {
         const next: Record<string, PresenceDoc> = {};
         for (const d of snap.docs) {
@@ -435,16 +434,15 @@ export const FloatingSupportChat: React.FC = () => {
         console.warn('presence listener error:', err);
       },
     );
-  }, [authReady, userUid, isAdmin]);
+  }, [authReady, userUid, isAdmin, isOpen]);
 
-  // Listen to admin custom quick replies
+  // Listen to admin custom quick replies ONLY while chat drawer is open
   useEffect(() => {
-    if (!authReady || !userUid || !isAdmin) {
-      setCustomQuickReplies([]);
+    if (!authReady || !userUid || !isAdmin || !isOpen) {
       return;
     }
     return onSnapshot(
-      query(collection(db, 'quickReplies'), limit(50)),
+      query(collection(db, 'quickReplies'), limit(40)),
       (snap) => {
         setCustomQuickReplies(
           snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<QuickReply, 'id'>)})),
@@ -454,7 +452,7 @@ export const FloatingSupportChat: React.FC = () => {
         console.warn('quickReplies listener error:', err);
       },
     );
-  }, [authReady, userUid, isAdmin]);
+  }, [authReady, userUid, isAdmin, isOpen]);
 
   const handleSaveQuickReply = useCallback(async () => {
     if (!user || !isFullAdmin || savingQr) return;

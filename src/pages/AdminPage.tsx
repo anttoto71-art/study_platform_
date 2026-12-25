@@ -123,6 +123,11 @@ import {UserAvatar} from '../components/UserAvatar';
 import {PushNotificationsPanel} from '../components/PushNotificationsPanel';
 import {AdminMessageButton} from '../components/AdminMessageButton';
 import {SuggestionsPanel, type SuggestionItem} from '../components/SuggestionsPanel';
+import {isQuotaErrorMessage, markQuotaExhausted, recordFirestoreUsage} from '../utils/firestoreUsageTracker';
+
+const AdminFirestoreUsageTab = lazy(() =>
+  import('./admin/AdminFirestoreUsageTab').then((m) => ({default: m.AdminFirestoreUsageTab})),
+);
 
 const AdminExamsTab = lazy(() => import('./admin/AdminExamsTab').then((m) => ({default: m.AdminExamsTab})));
 const AdminResultsTab = lazy(() => import('./admin/AdminResultsTab').then((m) => ({default: m.AdminResultsTab})));
@@ -197,6 +202,7 @@ type AdminTab =
   | 'alerts'
   | 'support'
   | 'settings'
+  | 'usage'
   | 'admins';
 
 const VALID_TABS: AdminTab[] = [
@@ -218,6 +224,7 @@ const VALID_TABS: AdminTab[] = [
   'alerts',
   'support',
   'settings',
+  'usage',
   'admins',
 ];
 
@@ -225,7 +232,7 @@ const ADMIN_NAV_GROUPS: Array<{title: string; ids: AdminTab[]}> = [
   {title: 'المتابعة اليومية', ids: ['overview', 'students', 'my_students', 'teachers_libraries', 'support']},
   {title: 'التعليم والمحتوى', ids: ['subjects', 'content', 'exams', 'question_bank', 'results', 'monitor', 'live']},
   {title: 'المطبعة والمنتجات', ids: ['print']},
-  {title: 'النظام والإدارة', ids: ['notifications', 'ai', 'alerts', 'admins', 'settings']},
+  {title: 'النظام والإدارة', ids: ['notifications', 'ai', 'usage', 'alerts', 'admins', 'settings']},
 ];
 
 export const AdminPage: React.FC = () => {
@@ -480,157 +487,70 @@ export const AdminPage: React.FC = () => {
 
     const unsubs: Array<() => void> = [];
 
+    // Keep only lightweight core collections subscribed globally inside /admin;
+    // heavy collections (libraryItems, printOrders, presence, attempts, enrollments, etc.) load per active tab below.
     if (isAdmin) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'students'), limit(200)),
+          query(collection(db, 'students'), limit(150)),
           (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_students');
             setRawStudents(snap.docs.map((d) => d.data() as StudentProfile));
             markReady();
           },
           (err) => {
+            if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
             console.error('Admin live students error:', err);
             markReady();
           },
         ),
         onSnapshot(
-          query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(60)),
+          query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(40)),
           (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_notifications');
             setNotifications(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>)})));
           },
-          (err) => console.error('Admin live notifications error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'alerts'), limit(100)),
-          (snap) => {
-            setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
+          (err) => {
+            if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+            console.error('Admin live notifications error:', err);
           },
-          (err) => console.error('Admin live alerts error:', err),
         ),
         onSnapshot(
-          query(collection(db, 'supportRequests'), limit(100)),
+          query(collection(db, 'admins'), limit(40)),
           (snap) => {
-            setSupportRequests(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>)})));
-          },
-          (err) => console.error('Admin live support error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'admins'), limit(50)),
-          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_members');
             setAdminMembers(snap.docs.map((d) => d.data() as AdminMember));
           },
-          (err) => console.error('Admin live admins error:', err),
+          (err) => {
+            if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+            console.error('Admin live admins error:', err);
+          },
         ),
         onSnapshot(
-          query(collection(db, 'staffRequests'), limit(80)),
+          query(collection(db, 'staffRequests'), limit(40)),
           (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_staffRequests');
             setStaffRequests(snap.docs.map((d) => ({uid: d.id, ...(d.data() as Omit<StaffRequest, 'uid'>)})));
           },
-          (err) => console.error('Admin live staffRequests error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'presence'), limit(300)),
-          (snap) => {
-            const next: Record<string, PresenceDoc> = {};
-            for (const d of snap.docs) {
-              if (d.id === 'admin_status') continue;
-              next[d.id] = d.data() as PresenceDoc;
-            }
-            setPresenceMap(next);
-          },
-          (err) => console.error('Admin live presence error:', err),
-        ),
-      );
-    }
-
-    if (isAdmin) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'attempts'), orderBy('submittedAt', 'desc'), limit(200)),
-          (snap) => {
-            setAttempts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
-            markReady();
-          },
           (err) => {
-            console.error('Admin live attempts error:', err);
-            markReady();
+            if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+            console.error('Admin live staffRequests error:', err);
           },
         ),
         onSnapshot(
-          query(collection(db, 'exams'), limit(150)),
+          query(collection(db, 'exams'), limit(100)),
           (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_exams');
             setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
             markReady();
           },
-          (err) => console.error('Admin live exams error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'questionReports'), orderBy('createdAt', 'desc'), limit(100)),
-          (snap) => {
-            setQuestionReports(
-              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<QuestionReport, 'id'>)})),
-            );
-          },
-          (err) => console.error('Admin live questionReports error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'libraryItems'), limit(500)),
-          (snap) => {
-            setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
-            markReady();
-          },
           (err) => {
-            console.error('Admin live library error:', err);
-            markReady();
+            if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+            console.error('Admin live exams error:', err);
           },
-        ),
-        onSnapshot(
-          query(collection(db, 'pendingLibraryUploads'), limit(200)),
-          (snap) => {
-            setPendingLibraryUploads(
-              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PendingLibraryUpload, 'id'>)})),
-            );
-          },
-          (err) => console.error('Admin live pendingLibraryUploads error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'liveSessions'), limit(150)),
-          (snap) => {
-            setLiveSessionsAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
-          },
-          (err) => console.error('Admin live sessions error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'libraryProfiles'), limit(100)),
-          (snap) => {
-            setLibraryProfilesAdmin(snap.docs.map((d) => d.data() as LibraryProfileDoc));
-          },
-          (err) => console.error('Admin live libraryProfiles error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'libraryProducts'), limit(200)),
-          (snap) => {
-            setLibraryProductsAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryProduct, 'id'>)})));
-          },
-          (err) => console.error('Admin live libraryProducts error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'printOrders'), orderBy('createdAt', 'desc'), limit(200)),
-          (snap) => {
-            setPrintOrdersAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)})));
-          },
-          (err) => console.error('Admin live printOrders error:', err),
-        ),
-        onSnapshot(
-          query(collection(db, 'teacherEnrollments'), limit(500)),
-          (snap) => {
-            setTeacherEnrollments(
-              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<TeacherEnrollment, 'id'>)})),
-            );
-          },
-          (err) => console.error('Admin live teacherEnrollments error:', err),
         ),
       );
+      markReady();
     } else if (isTeacher) {
       const tsMs = (v: unknown): number => {
         if (!v || typeof v !== 'object') return 0;
@@ -771,7 +691,7 @@ export const AdminPage: React.FC = () => {
           (err) => console.error('Teacher live pendingLibraryUploads error:', err),
         ),
         onSnapshot(
-          query(collection(db, 'teacherEnrollments'), where('teacherUid', '==', userUid), limit(500)),
+          query(collection(db, 'teacherEnrollments'), where('teacherUid', '==', userUid), limit(150)),
           (snap) => {
             setTeacherEnrollments(
               snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<TeacherEnrollment, 'id'>)})),
@@ -845,24 +765,161 @@ export const AdminPage: React.FC = () => {
     if (tab === 'students' || tab === 'overview') {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'pwaDevices'), orderBy('lastSeenAt', 'desc'), limit(500)),
+          query(collection(db, 'pwaDevices'), orderBy('lastSeenAt', 'desc'), limit(150)),
           (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_pwaDevices');
             setPwaDevices(snap.docs.map((d) => d.data() as PwaDeviceDoc));
           },
           (err) => console.error('Admin live pwaDevices error:', err),
         ),
       );
     }
+    if (tab === 'students' || tab === 'overview' || tab === 'teachers_libraries' || tab === 'support') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'presence'), limit(150)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_presence');
+            const next: Record<string, PresenceDoc> = {};
+            for (const d of snap.docs) {
+              if (d.id === 'admin_status') continue;
+              next[d.id] = d.data() as PresenceDoc;
+            }
+            setPresenceMap(next);
+          },
+          (err) => console.error('Admin live presence error:', err),
+        ),
+      );
+    }
+    if (tab === 'overview' || tab === 'results' || tab === 'my_students' || tab === 'students') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attempts'), orderBy('submittedAt', 'desc'), limit(120)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_attempts');
+            setAttempts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>)})));
+          },
+          (err) => console.error('Admin live attempts error:', err),
+        ),
+      );
+    }
+    if (tab === 'overview' || tab === 'alerts' || tab === 'support') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'alerts'), limit(60)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_alerts');
+            setAlerts(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SystemAlert, 'id'>)})));
+          },
+          (err) => console.error('Admin live alerts error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'supportRequests'), limit(60)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_supportRequests');
+            setSupportRequests(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>)})));
+          },
+          (err) => console.error('Admin live support error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'questionReports'), orderBy('createdAt', 'desc'), limit(60)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_questionReports');
+            setQuestionReports(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<QuestionReport, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live questionReports error:', err),
+        ),
+      );
+    }
+    if (tab === 'content' || tab === 'overview' || tab === 'teachers_libraries' || tab === 'subjects') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'libraryItems'), limit(150)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_libraryItems');
+            setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
+          },
+          (err) => console.error('Admin live library error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'pendingLibraryUploads'), limit(80)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_pendingUploads');
+            setPendingLibraryUploads(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PendingLibraryUpload, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live pendingLibraryUploads error:', err),
+        ),
+      );
+    }
+    if (tab === 'live' || tab === 'overview' || tab === 'teachers_libraries') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'liveSessions'), limit(80)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_liveSessions');
+            setLiveSessionsAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
+          },
+          (err) => console.error('Admin live sessions error:', err),
+        ),
+      );
+    }
+    if (tab === 'teachers_libraries' || tab === 'print' || tab === 'overview') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'libraryProfiles'), limit(60)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_libraryProfiles');
+            setLibraryProfilesAdmin(snap.docs.map((d) => d.data() as LibraryProfileDoc));
+          },
+          (err) => console.error('Admin live libraryProfiles error:', err),
+        ),
+      );
+    }
     if (tab === 'teachers_libraries' || tab === 'print') {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'libraryChatThreads'), limit(150)),
+          query(collection(db, 'libraryChatThreads'), limit(80)),
           (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_libraryThreads');
             setLibraryThreadsAdmin(
               snap.docs.map((d) => ({threadId: d.id, ...(d.data() as Omit<LibraryChatThread, 'threadId'>)})),
             );
           },
           (err) => console.error('Admin live libraryChatThreads error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'libraryProducts'), limit(100)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_libraryProducts');
+            setLibraryProductsAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryProduct, 'id'>)})));
+          },
+          (err) => console.error('Admin live libraryProducts error:', err),
+        ),
+        onSnapshot(
+          query(collection(db, 'printOrders'), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_printOrders');
+            setPrintOrdersAdmin(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PrintOrder, 'id'>)})));
+          },
+          (err) => console.error('Admin live printOrders error:', err),
+        ),
+      );
+    }
+    if (tab === 'my_students' || tab === 'teachers_libraries' || tab === 'students') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'teacherEnrollments'), limit(200)),
+          (snap) => {
+            recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'admin_teacherEnrollments');
+            setTeacherEnrollments(
+              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<TeacherEnrollment, 'id'>)})),
+            );
+          },
+          (err) => console.error('Admin live teacherEnrollments error:', err),
         ),
       );
     }
@@ -1798,6 +1855,7 @@ export const AdminPage: React.FC = () => {
     {id: 'subjects', label: 'المواد الدراسية', icon: <BookMarked className="w-4 h-4" />, badge: activeSubjectNames.length || undefined},
     {id: 'notifications', label: 'الإشعارات', icon: <Bell className="w-4 h-4" />, badge: notifications.length || undefined},
     {id: 'ai', label: 'الذكاء الاصطناعي', icon: <Sparkles className="w-4 h-4" />},
+    {id: 'usage', label: 'استهلاك Firestore', icon: <Database className="w-4 h-4" />},
     {
       id: 'alerts',
       label: 'التنبيهات والتدقيق',
@@ -4311,6 +4369,12 @@ export const AdminPage: React.FC = () => {
               showToast={showToast}
             />
           </div>
+        )}
+
+        {tab === 'usage' && isAdmin && (
+          <Suspense fallback={<AdminTabFallback />}>
+            <AdminFirestoreUsageTab />
+          </Suspense>
         )}
 
         {tab === 'my_students' && (isAdmin || isTeacher) && (

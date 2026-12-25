@@ -4,9 +4,11 @@ import {ArrowLeft, Clock, Eye, Radio, Timer, Video} from 'lucide-react';
 import {collection, limit, onSnapshot, query, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import {getGradeShort, isSupportedGrade, type Exam, type LiveSession} from '../types';
+import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
+import {getGradeShort, isSupportedGrade} from '../types';
 import {getTimestampMs} from '../utils/arabic';
 import {playAlertChime, showAppNotification} from '../utils/browserNotifications';
+import {isQuotaErrorMessage, markQuotaExhausted, recordFirestoreUsage} from '../utils/firestoreUsageTracker';
 
 function formatLiveDiff(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -23,10 +25,9 @@ function formatLiveDiff(ms: number): string {
 
 export const TimedExamBanner: React.FC = () => {
   const {user, authReady, profile, isAdmin, isStaff} = useApp();
+  const {sharedExams, sharedLiveSessions} = useSectionUpdates();
   const location = useLocation();
 
-  const [timedExams, setTimedExams] = useState<Exam[]>([]);
-  const [liveSessions, setLiveSessions] = useState<LiveSession[]>([]);
   const [enteredExamIds, setEnteredExamIds] = useState<Set<string>>(new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
   const notifiedMilestonesRef = useRef<Set<string>>(new Set());
@@ -39,48 +40,23 @@ export const TimedExamBanner: React.FC = () => {
     !isStaff && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
   const userUid = user?.uid ?? null;
 
-  // Live published timed exams (bounded single-field query — no composite index required)
-  useEffect(() => {
-    if (!authReady) return;
-    const unsub = onSnapshot(
-      query(collection(db, 'exams'), where('isPublished', '==', true), limit(100)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)}))
-          .filter(
-            (ex) =>
-              ex.examType === 'timed' &&
-              typeof ex.availableFromMs === 'number' &&
-              typeof ex.availableUntilMs === 'number' &&
-              ex.availableUntilMs > ex.availableFromMs,
-          );
-        setTimedExams(list);
-      },
-      () => {},
-    );
-    return unsub;
-  }, [authReady]);
+  // Derived from shared SectionUpdatesContext — zero duplicate Firestore listeners
+  const timedExams = useMemo(
+    () =>
+      sharedExams.filter(
+        (ex) =>
+          ex.examType === 'timed' &&
+          typeof ex.availableFromMs === 'number' &&
+          typeof ex.availableUntilMs === 'number' &&
+          ex.availableUntilMs > ex.availableFromMs,
+      ),
+    [sharedExams],
+  );
 
-  // Approved scheduled & currently live classes (requires signed-in user per Firestore rules)
-  useEffect(() => {
-    if (!authReady || !userUid) {
-      setLiveSessions([]);
-      return;
-    }
-    const unsub = onSnapshot(
-      query(collection(db, 'liveSessions'), where('approvalStatus', '==', 'approved'), limit(80)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}))
-          .filter((s) => s.status !== 'ended');
-        setLiveSessions(list);
-      },
-      () => {
-        setLiveSessions([]);
-      },
-    );
-    return unsub;
-  }, [authReady, userUid]);
+  const liveSessions = useMemo(
+    () => (userUid ? sharedLiveSessions : []),
+    [sharedLiveSessions, userUid],
+  );
 
   // Track which timed exams the logged-in student already opened or submitted
   useEffect(() => {
@@ -100,21 +76,27 @@ export const TimedExamBanner: React.FC = () => {
     };
 
     const unsubOpens = onSnapshot(
-      query(collection(db, 'examOpens'), where('uid', '==', userUid), limit(100)),
+      query(collection(db, 'examOpens'), where('uid', '==', userUid), limit(50)),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'examOpens_banner');
         openIds = new Set(snap.docs.map((d) => String(d.data().examId || '')));
         syncCombined();
       },
-      () => {},
+      (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+      },
     );
 
     const unsubAttempts = onSnapshot(
-      query(collection(db, 'attempts'), where('uid', '==', userUid), limit(100)),
+      query(collection(db, 'attempts'), where('uid', '==', userUid), limit(50)),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'attempts_banner');
         attemptIds = new Set(snap.docs.map((d) => String(d.data().examId || '')));
         syncCombined();
       },
-      () => {},
+      (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+      },
     );
 
     return () => {

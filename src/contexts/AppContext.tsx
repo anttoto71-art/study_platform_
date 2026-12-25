@@ -37,7 +37,14 @@ import {
   OperationType,
   setDriveAccessToken,
   testConnection,
+  fetchPublicSnapshot,
 } from '../lib/firebase';
+import {
+  isQuotaErrorMessage,
+  isQuotaExhaustedNow,
+  markQuotaExhausted,
+  recordFirestoreUsage,
+} from '../utils/firestoreUsageTracker';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_LIBRARY_INFO,
@@ -553,34 +560,68 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return unsub;
   }, [libraryInfo.hasImage]);
 
-  // Live real-time listener for public staff directory (teachers' specialization visible to everyone)
+  // Hydrate public catalog metadata from CDN-cached /api/public-snapshot first
+  // (1,000 concurrent visitors share ~1 Firestore read/30s), with safe Firestore fallback
   useEffect(() => {
-    const unsub = onSnapshot(
-      query(collection(db, 'publicStaff'), limit(80)),
+    let active = true;
+    void fetchPublicSnapshot().then((snap) => {
+      if (!active || !snap?.ok) return;
+      if (snap.settings) {
+        setSettings((prev) => ({
+          ...DEFAULT_SETTINGS,
+          ...prev,
+          ...(snap.settings as unknown as Partial<PlatformSettings>),
+        }));
+      }
+      if (Array.isArray(snap.publicStaff) && snap.publicStaff.length > 0) {
+        const list = snap.publicStaff
+          .map((d) => ({...(d as unknown as PublicStaffMember), uid: String((d as {uid?: unknown; id?: unknown}).uid || (d as {id?: unknown}).id || '')}))
+          .filter((d) => d.uid)
+          .sort((a, b) => naturalCompareAr(a.displayName, b.displayName));
+        setPublicStaff(list);
+      }
+      if (Array.isArray(snap.subjects) && snap.subjects.length > 0) {
+        const list = snap.subjects
+          .map((d) => ({...(d as unknown as SubjectItem), id: String((d as {id?: unknown}).id || '')}))
+          .filter((d) => d.id)
+          .sort((a, b) => a.orderIndex - b.orderIndex || naturalCompareAr(a.name, b.name));
+        setSubjects(list);
+      }
+    });
+
+    const unsubStaff = onSnapshot(
+      query(collection(db, 'publicStaff'), limit(60)),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'publicStaff');
         const list = snap.docs
           .map((d) => ({...(d.data() as PublicStaffMember), uid: d.id}))
           .sort((a, b) => naturalCompareAr(a.displayName, b.displayName));
         setPublicStaff(list);
       },
-      () => {},
+      (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+      },
     );
-    return unsub;
-  }, []);
 
-  // Live real-time listener for subjects
-  useEffect(() => {
-    const unsub = onSnapshot(
-      query(collection(db, 'subjects'), limit(100)),
+    const unsubSubjects = onSnapshot(
+      query(collection(db, 'subjects'), limit(60)),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'subjects');
         const list = snap.docs
           .map((d) => ({id: d.id, ...(d.data() as Omit<SubjectItem, 'id'>)}))
           .sort((a, b) => a.orderIndex - b.orderIndex || naturalCompareAr(a.name, b.name));
         setSubjects(list);
       },
-      () => {},
+      (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+      },
     );
-    return unsub;
+
+    return () => {
+      active = false;
+      unsubStaff();
+      unsubSubjects();
+    };
   }, []);
 
   useEffect(() => {
@@ -820,13 +861,15 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
 
     const unsubReads = onSnapshot(
-      query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(300)),
+      query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(120)),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'notificationReads');
         latestReadIds = new Set(snap.docs.map((d) => String(d.data().notifId)));
         readsLoaded = true;
         recomputeUnread();
       },
       (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
         console.error('NotificationReads listener error:', err);
         readsLoaded = true;
         recomputeUnread();
@@ -834,13 +877,15 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
 
     const unsubHidden = onSnapshot(
-      query(collection(db, 'notificationHidden'), where('uid', '==', userUid), limit(300)),
+      query(collection(db, 'notificationHidden'), where('uid', '==', userUid), limit(120)),
       (snap) => {
+        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'notificationHidden');
         latestHiddenIds = new Set(snap.docs.map((d) => String(d.data().notifId)));
         hiddenLoaded = true;
         recomputeUnread();
       },
       (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
         console.error('NotificationHidden listener error:', err);
         hiddenLoaded = true;
         recomputeUnread();
@@ -892,7 +937,8 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     const writePresence = (online: boolean, force = false) => {
       const now = Date.now();
-      if (online && !force && now - lastOnlineWriteAt < 8_000) return;
+      if (isQuotaExhaustedNow()) return;
+      if (online && !force && now - lastOnlineWriteAt < 30_000) return;
       if (online) lastOnlineWriteAt = now;
 
       const payload: Record<string, unknown> = {
@@ -907,7 +953,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       if (role === 'student' && studentGradeForBadge !== null && isSupportedGrade(studentGradeForBadge)) {
         payload.gradeId = studentGradeForBadge;
       }
+      recordFirestoreUsage('writes', 1, 'presence');
       void setDoc(doc(db, 'presence', userUid), payload).catch((err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
         console.warn('Presence write failed:', err);
       });
 
@@ -920,7 +968,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           updatedAt: serverTimestamp(),
         };
         if (presencePhotoURL) statusPayload.photoURL = presencePhotoURL;
+        recordFirestoreUsage('writes', 1, 'admin_status');
         void setDoc(doc(db, 'presence', 'admin_status'), statusPayload).catch((err) => {
+          if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
           console.warn('Admin presence status write failed:', err);
         });
       }
@@ -935,11 +985,13 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     writePresence(!document.hidden, true);
 
+    // Optimized hybrid heartbeat: instant on open/focus/hide/offline, slow in background (3m staff / 5m student)
+    const heartbeatMs = isAnyStaffAccount ? 180_000 : 300_000;
     const intervalId = window.setInterval(() => {
-      if (!document.hidden && navigator.onLine !== false) {
+      if (!document.hidden && navigator.onLine !== false && !isQuotaExhaustedNow()) {
         writePresence(true, true);
       }
-    }, 40_000);
+    }, heartbeatMs);
 
     const handleVisibility = () => {
       if (document.hidden) {
