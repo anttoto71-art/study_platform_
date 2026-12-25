@@ -3427,6 +3427,103 @@ export function createApiApp(): express.Express {
     res.json({ok: true});
   });
 
+  app.post('/api/live/sync-permissions', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    const idToken = req.rawIdToken!;
+
+    if (!consumeRateLimit(`live_sync_perms_${uid}`, 60, 15 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم إرسال طلبات كثيرة لتحديث الصلاحيات.'});
+      return;
+    }
+
+    const body = (req.body || {}) as {sessionId?: unknown};
+    const sessionId = String(body.sessionId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+      res.status(400).json({ok: false, error: 'معرّف الحصة غير صالح.'});
+      return;
+    }
+
+    const sessionFields = await readFirestoreDocRest(`liveSessions/${encodeURIComponent(sessionId)}`, idToken);
+    if (!sessionFields) {
+      res.status(404).json({ok: false, error: 'لم يتم العثور على الحصة المطلوبة.'});
+      return;
+    }
+
+    const isAdmin = await isCallerAdmin(req.decodedToken!, idToken);
+    const hostUid = sessionFields.hostUid?.stringValue || '';
+    const isHost = isAdmin || (Boolean(hostUid) && hostUid === uid);
+    const status = sessionFields.status?.stringValue || 'scheduled';
+    const approvalStatus = sessionFields.approvalStatus?.stringValue || 'approved';
+    const roomName = sessionFields.roomName?.stringValue || sessionId;
+    const allowMic = sessionFields.allowStudentMic?.booleanValue ?? true;
+    const allowCam = sessionFields.allowStudentCamera?.booleanValue ?? true;
+    const allowScreen = sessionFields.allowStudentScreenShare?.booleanValue ?? false;
+
+    if (status === 'ended') {
+      res.status(403).json({ok: false, error: 'هذه الحصة انتهت بالفعل.'});
+      return;
+    }
+    if (!isAdmin && (approvalStatus === 'pending' || approvalStatus === 'rejected')) {
+      res.status(403).json({ok: false, error: 'هذه الحصة ما زالت بانتظار موافقة الإدارة.'});
+      return;
+    }
+    if (!isHost) {
+      const kickDoc = await readFirestoreDocRest(
+        `liveSessions/${encodeURIComponent(sessionId)}/kicked/${encodeURIComponent(uid)}`,
+        idToken,
+      );
+      if (kickDoc) {
+        res.status(403).json({ok: false, error: 'تم إخراجك من هذه الحصة بواسطة المضيف.'});
+        return;
+      }
+    }
+
+    const livekitCfg = getLiveKitConfig();
+    if (!livekitCfg) {
+      res.json({ok: true, skipped: true});
+      return;
+    }
+
+    const sources: string[] = [];
+    if (isHost || allowMic) sources.push('MICROPHONE');
+    if (isHost || allowCam) sources.push('CAMERA');
+    if (isHost || allowScreen) sources.push('SCREEN_SHARE', 'SCREEN_SHARE_AUDIO');
+
+    try {
+      const adminJwt = signLiveKitJwt(livekitCfg.apiKey, livekitCfg.apiSecret, 'server-admin', 'Admin', roomName, {
+        roomAdmin: true,
+        canPublish: false,
+        canPublishSources: [],
+      });
+      const lkResp = await fetch(`${livekitCfg.httpUrl}/twirp/livekit.RoomService/UpdateParticipant`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          room: roomName,
+          identity: uid,
+          permission: {
+            canSubscribe: true,
+            canPublish: sources.length > 0,
+            canPublishData: true,
+            canPublishSources: sources,
+          },
+        }),
+      });
+      if (!lkResp.ok) {
+        const detail = await lkResp.text().catch(() => '');
+        console.warn('LiveKit UpdateParticipant failed:', lkResp.status, detail.slice(0, 200));
+        res.status(502).json({ok: false, error: 'تعذر تحديث صلاحيات الغرفة حاليًا.'});
+        return;
+      }
+      res.json({ok: true, sources});
+    } catch {
+      res.status(502).json({ok: false, error: 'تعذر الاتصال بخادم البث لتحديث الصلاحيات.'});
+    }
+  });
+
   // -------------------------------------------------------------------------
   // Google Drive Resumable Upload & Auto-Delete for Print Library Orders
   // Supports arbitrary file sizes (browser uploads directly to Drive via session URL)

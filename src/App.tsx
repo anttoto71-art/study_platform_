@@ -7,6 +7,8 @@ import {Footer} from './components/Footer';
 import {OfflineIndicator, PWAInstallModal} from './components/PWAInstallButton';
 import {AppUpdateBanner} from './components/AppUpdateBanner';
 import {TimedExamBanner} from './components/TimedExamBanner';
+import {SectionUpdateAlert} from './components/SectionUpdateAlert';
+import {SectionUpdatesProvider} from './contexts/SectionUpdatesContext';
 import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
 import {StaffPrintMobileRail} from './components/StaffPrintMobileRail';
 import {HomePage} from './pages/HomePage';
@@ -61,6 +63,7 @@ const AppShell: React.FC = () => {
         {!showPendingStaff && !isLibrarian && <TimedExamBanner />}
       </div>
       <div className="flex-1 min-w-0">
+        {!showPendingStaff && !isLibrarian && <SectionUpdateAlert />}
         {showPendingStaff && staffRequest ? (
           <PendingStaffApprovalScreen request={staffRequest} />
         ) : (
@@ -108,7 +111,9 @@ export default function App() {
     <ErrorBoundary>
       <AppProvider>
         <BrowserRouter>
-          <AppShell />
+          <SectionUpdatesProvider>
+            <AppShell />
+          </SectionUpdatesProvider>
         </BrowserRouter>
       </AppProvider>
     </ErrorBoundary>

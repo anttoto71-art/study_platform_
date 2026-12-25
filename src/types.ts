@@ -933,6 +933,15 @@ export interface LiveRaisedHand {
   raisedAt?: TimestampLike | null;
 }
 
+export interface LiveChatMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: 'host' | 'student';
+  text: string;
+  createdAt?: TimestampLike | null;
+}
+
 export const getGradeName = (id: number) => GRADES.find((g) => g.id === id)?.name ?? `الصف ${id}`;
 export const getGradeShort = (id: number) => GRADES.find((g) => g.id === id)?.shortName ?? `صف ${id}`;
 export const getCategoryLabel = (cat: LibraryCategory) => LIBRARY_CATEGORIES.find((c) => c.id === cat)?.label ?? cat;

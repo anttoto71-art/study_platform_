@@ -854,6 +854,16 @@ service cloud.firestore {
         data.raisedAt is timestamp;
     }
 
+    function isValidLiveChatMessage(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['senderUid', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        data.senderRole in ['host', 'student'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
     function isLiveSessionHost(sessionId) {
       return isVerifiedUser() &&
         exists(/databases/$(database)/documents/liveSessions/$(sessionId)) &&
@@ -1796,10 +1806,18 @@ service cloud.firestore {
       }
 
       match /raisedHands/{uid} {
-        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (isViewerOrAdmin() || uid == request.auth.uid || isLiveSessionHost(sessionId));
-        allow list: if isSignedIn() && isValidId(sessionId) && (isViewerOrAdmin() || isLiveSessionHost(sessionId));
-        allow create: if isVerifiedUser() && isValidId(sessionId) && isValidId(uid) && uid == request.auth.uid && isValidLiveRaisedHand(incoming()) && incoming().uid == uid && incoming().raisedAt == request.time && exists(/databases/$(database)/documents/liveSessions/$(sessionId));
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (isViewerOrAdmin() || isLiveSessionHost(sessionId) || uid == request.auth.uid || (exists(/databases/$(database)/documents/liveSessions/$(sessionId)) && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid))));
+        allow list: if isSignedIn() && isValidId(sessionId) && (isViewerOrAdmin() || isLiveSessionHost(sessionId) || (exists(/databases/$(database)/documents/liveSessions/$(sessionId)) && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid))));
+        allow create: if isVerifiedUser() && isValidId(sessionId) && isValidId(uid) && uid == request.auth.uid && isValidLiveRaisedHand(incoming()) && incoming().uid == uid && incoming().raisedAt == request.time && exists(/databases/$(database)/documents/liveSessions/$(sessionId)) && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid));
+        allow update: if isVerifiedUser() && isValidId(sessionId) && isValidId(uid) && uid == request.auth.uid && isValidLiveRaisedHand(incoming()) && incoming().uid == uid && incoming().raisedAt == request.time && exists(/databases/$(database)/documents/liveSessions/$(sessionId)) && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid));
         allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (uid == request.auth.uid || isFullAdmin() || isLiveSessionHost(sessionId));
+      }
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(messageId) && (isViewerOrAdmin() || isLiveSessionHost(sessionId) || (exists(/databases/$(database)/documents/liveSessions/$(sessionId)) && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid))));
+        allow list: if isSignedIn() && isValidId(sessionId) && (isViewerOrAdmin() || isLiveSessionHost(sessionId) || (exists(/databases/$(database)/documents/liveSessions/$(sessionId)) && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid))));
+        allow create: if isVerifiedUser() && isValidId(sessionId) && isValidId(messageId) && isValidLiveChatMessage(incoming()) && incoming().senderUid == request.auth.uid && incoming().createdAt == request.time && exists(/databases/$(database)/documents/liveSessions/$(sessionId)) && !exists(/databases/$(database)/documents/liveSessions/$(sessionId)/kicked/$(request.auth.uid)) && (incoming().senderRole == 'student' || ((isFullAdmin() || isLiveSessionHost(sessionId)) && incoming().senderRole == 'host'));
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(messageId) && (existing().senderUid == request.auth.uid || isFullAdmin() || isLiveSessionHost(sessionId));
       }
     }
 

@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Hand,
   Lock,
+  MessageSquare,
   Mic,
   MicOff,
   Monitor,
@@ -15,6 +16,7 @@ import {
   Paperclip,
   Play,
   Radio,
+  Send,
   ShieldCheck,
   Square,
   Trash2,
@@ -26,6 +28,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -49,6 +52,7 @@ import {
   GRADES,
   type LiveActiveProvider,
   type LiveAttendance,
+  type LiveChatMessage,
   type LiveKick,
   type LiveRaisedHand,
   type LiveSession,
@@ -101,9 +105,12 @@ export const LiveClassesPage: React.FC = () => {
   const [attendanceList, setAttendanceList] = useState<LiveAttendance[]>([]);
   const [kickedList, setKickedList] = useState<LiveKick[]>([]);
   const [raisedHands, setRaisedHands] = useState<LiveRaisedHand[]>([]);
-  const [handNote, setHandNote] = useState('');
+  const [chatMessages, setChatMessages] = useState<LiveChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
   const [togglingHand, setTogglingHand] = useState(false);
   const [isKickedFromActive, setIsKickedFromActive] = useState(false);
+  const chatScrollRef = React.useRef<HTMLDivElement | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -273,11 +280,43 @@ export const LiveClassesPage: React.FC = () => {
           .sort((a, b) => tsToMs(a.raisedAt) - tsToMs(b.raisedAt));
         setRaisedHands(list);
       },
-      () => {
+      (err) => {
+        console.warn('raisedHands listener error:', err);
         setRaisedHands([]);
       },
     );
   }, [authReady, userUid, activeSessionId]);
+
+  // Listen to shared meeting chat messages for everyone inside an active session
+  useEffect(() => {
+    if (!authReady || !userUid || !activeSessionId) {
+      setChatMessages([]);
+      return;
+    }
+    return onSnapshot(
+      query(
+        collection(db, 'liveSessions', activeSessionId, 'messages'),
+        orderBy('createdAt', 'desc'),
+        limit(100),
+      ),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({id: d.id, ...(d.data() as Omit<LiveChatMessage, 'id'>)}))
+          .reverse();
+        setChatMessages(list);
+      },
+      (err) => {
+        console.warn('live chat listener error:', err);
+        setChatMessages([]);
+      },
+    );
+  }, [authReady, userUid, activeSessionId]);
+
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [chatMessages.length]);
 
   // Real-time kick enforcement for regular participants (non-host, non-admin)
   useEffect(() => {
@@ -651,35 +690,86 @@ export const LiveClassesPage: React.FC = () => {
         await deleteDoc(ref);
         showToast('تم خفض يدك.', 'info');
       } else {
-        const name = (profile?.displayName || user.displayName || 'طالب').trim().slice(0, 100);
-        const cleanNote = handNote.trim().slice(0, 140);
+        const name = (
+          isStaff
+            ? adminDisplayName || user.displayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')
+            : profile?.displayName || user.displayName || 'طالب'
+        )
+          .trim()
+          .slice(0, 100);
         await setDoc(ref, {
           uid: user.uid,
           studentName: name,
-          gradeId: profile?.gradeId ?? 0,
-          ...(cleanNote ? {note: cleanNote} : {}),
+          gradeId: isStaff ? 0 : profile?.gradeId ?? 0,
           raisedAt: serverTimestamp(),
         });
-        setHandNote('');
-        showToast('تم رفع يدك وسيراك المضيف الآن.', 'success');
+        showToast('تم رفع يدك وسيظهر للجميع في الحصة.', 'success');
       }
-    } catch {
-      showToast('تعذر تحديث حالة رفع اليد.', 'error');
+    } catch (err) {
+      console.warn('toggle raise hand error:', err);
+      showToast('تعذر تحديث حالة رفع اليد. تأكد من صلاحيات الحساب.', 'error');
     } finally {
       setTogglingHand(false);
     }
-  }, [activeSession, user, togglingHand, myHandRaised, profile, handNote, showToast]);
+  }, [activeSession, user, togglingHand, myHandRaised, isStaff, isTeacher, adminDisplayName, profile, showToast]);
 
   const handleLowerHand = useCallback(
     async (targetUid: string) => {
-      if (!activeSession || !canControlActive) return;
+      if (!activeSession || (!canControlActive && targetUid !== userUid)) return;
       try {
         await deleteDoc(doc(db, 'liveSessions', activeSession.id, 'raisedHands', targetUid));
       } catch {
-        showToast('تعذر خفض يد الطالب.', 'error');
+        showToast('تعذر خفض اليد.', 'error');
       }
     },
-    [activeSession, canControlActive, showToast],
+    [activeSession, canControlActive, userUid, showToast],
+  );
+
+  const handleSendChatMessage = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      if (!activeSession || !user || sendingChat) return;
+      const text = chatInput.trim().slice(0, 500);
+      if (!text) return;
+      setSendingChat(true);
+      try {
+        const senderName = (
+          isStaff
+            ? adminDisplayName || user.displayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')
+            : profile?.displayName || user.displayName || 'طالب'
+        )
+          .trim()
+          .slice(0, 100);
+        const senderRole: 'host' | 'student' = canControlActive ? 'host' : 'student';
+        await addDoc(collection(db, 'liveSessions', activeSession.id, 'messages'), {
+          senderUid: user.uid,
+          senderName,
+          senderRole,
+          text,
+          createdAt: serverTimestamp(),
+        });
+        setChatInput('');
+      } catch (err) {
+        console.warn('send live chat error:', err);
+        showToast('تعذر إرسال الرسالة في شات الحصة.', 'error');
+      } finally {
+        setSendingChat(false);
+      }
+    },
+    [activeSession, user, sendingChat, chatInput, isStaff, isTeacher, adminDisplayName, profile, canControlActive, showToast],
+  );
+
+  const handleDeleteChatMessage = useCallback(
+    async (msg: LiveChatMessage) => {
+      if (!activeSession || !userUid) return;
+      if (!canControlActive && msg.senderUid !== userUid) return;
+      try {
+        await deleteDoc(doc(db, 'liveSessions', activeSession.id, 'messages', msg.id));
+      } catch {
+        showToast('تعذر حذف الرسالة.', 'error');
+      }
+    },
+    [activeSession, userUid, canControlActive, showToast],
   );
 
   const exportAttendance = useCallback(() => {
@@ -1137,6 +1227,7 @@ export const LiveClassesPage: React.FC = () => {
           {activeSession.status !== 'ended' && activeConnection && activeConnection.sessionId === activeSession.id && (
             activeConnection.provider === 'livekit' && activeConnection.url && activeConnection.token ? (
               <LiveKitRoomView
+                sessionId={activeSession.id}
                 url={activeConnection.url}
                 token={activeConnection.token}
                 title={activeSession.title}
@@ -1159,6 +1250,157 @@ export const LiveClassesPage: React.FC = () => {
                 onLeave={handleLeaveRoom}
               />
             )
+          )}
+
+          {/* Shared Meeting Interaction Bar: Raise Hand + Shared Chat (visible to everyone) */}
+          {activeSession.status !== 'ended' && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="p-3 sm:p-4 flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40">
+                <form
+                  onSubmit={(e) => void handleSendChatMessage(e)}
+                  className="flex-1 min-w-[200px] flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="اكتب رسالة في شات الميتنج..."
+                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingChat || !chatInput.trim()}
+                    title="إرسال"
+                    aria-label="إرسال رسالة في شات الميتنج"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] px-3.5 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-45 shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">إرسال</span>
+                  </button>
+                </form>
+
+                <button
+                  type="button"
+                  disabled={togglingHand}
+                  onClick={() => void handleToggleRaiseHand()}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0 transition-colors ${
+                    myHandRaised
+                      ? 'bg-amber-500 text-white hover:bg-amber-600'
+                      : 'bg-slate-900 dark:bg-slate-700 text-white hover:bg-slate-800 dark:hover:bg-slate-600'
+                  }`}
+                >
+                  <Hand className="w-3.5 h-3.5" />
+                  {myHandRaised ? 'خفض اليد' : 'رفع اليد'}
+                </button>
+              </div>
+
+              {raisedHands.length > 0 && (
+                <div className="px-3 sm:px-4 py-2.5 bg-amber-50/75 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/60 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-900 dark:text-amber-200">
+                    <Hand className="w-3.5 h-3.5 text-amber-600" />
+                    <span>طابور رفع اليد ({raisedHands.length})</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {raisedHands.map((h) => {
+                      const isMine = h.uid === userUid;
+                      return (
+                        <span
+                          key={h.uid}
+                          className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1 text-[11px] ${
+                            isMine
+                              ? 'border-amber-400 bg-amber-100/80 dark:border-amber-700 dark:bg-amber-900/40'
+                              : 'border-amber-200 bg-white dark:border-amber-800 dark:bg-slate-900'
+                          }`}
+                        >
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {h.studentName}
+                            {isMine ? ' (أنت)' : ''}
+                          </span>
+                          {h.note && <span className="text-slate-500">— {h.note}</span>}
+                          {(canControlActive || isMine) && (
+                            <button
+                              type="button"
+                              onClick={() => void handleLowerHand(h.uid)}
+                              className="text-[10px] font-bold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                            >
+                              {isMine ? 'خفض يدي' : 'خفض'}
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="px-3 sm:px-4 py-2.5 flex items-center gap-1.5 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800/80">
+                <MessageSquare className="w-3.5 h-3.5 text-[#0B57D0] dark:text-blue-400" />
+                <span>شات الميتنج ({chatMessages.length})</span>
+              </div>
+
+              <div
+                ref={chatScrollRef}
+                className="max-h-60 overflow-y-auto px-3 sm:px-4 py-3 space-y-2 bg-white dark:bg-slate-900"
+              >
+                {chatMessages.length === 0 ? (
+                  <p className="text-center text-xs text-slate-400 py-3">
+                    لا توجد رسائل بعد. ابدأ المحادثة مع الجميع في الحصة!
+                  </p>
+                ) : (
+                  chatMessages.map((msg) => {
+                    const isMine = msg.senderUid === userUid;
+                    const isHostMsg = msg.senderRole === 'host';
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex ${isMine ? 'justify-start' : 'justify-end'}`}
+                      >
+                        <div
+                          className={`max-w-[85%] rounded-xl px-3 py-2 text-xs border ${
+                            isHostMsg
+                              ? 'bg-blue-50/80 border-blue-200 dark:bg-blue-950/35 dark:border-blue-800/70'
+                              : isMine
+                                ? 'bg-slate-100 border-slate-200 dark:bg-slate-800 dark:border-slate-700'
+                                : 'bg-slate-50 border-slate-200/80 dark:bg-slate-800/60 dark:border-slate-700/70'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 mb-0.5">
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {msg.senderName}
+                              {isMine ? ' (أنت)' : ''}
+                            </span>
+                            {isHostMsg && (
+                              <span className="rounded bg-[#0B57D0]/15 text-[#0B57D0] dark:text-blue-300 px-1.5 py-0.5 text-[9px] font-bold">
+                                مضيف
+                              </span>
+                            )}
+                            {msg.createdAt && (
+                              <span className="text-[10px] text-slate-400 tabular-nums">
+                                {formatArabicDate(msg.createdAt)}
+                              </span>
+                            )}
+                            {(canControlActive || isMine) && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteChatMessage(msg)}
+                                title="حذف الرسالة"
+                                className="mr-auto text-slate-400 hover:text-red-500 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+                            {msg.text}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
           )}
 
           {/* Attendance Roster Panel (Admin + Assigned Host) or Confirmed Badge (Student) */}
@@ -1300,67 +1542,9 @@ export const LiveClassesPage: React.FC = () => {
               )}
             </div>
           ) : (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/30 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                <span className="inline-flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  تم تسجيل حضورك تلقائيًا في هذه الحصة. بالتوفيق!
-                </span>
-                {activeSession.status !== 'ended' && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!myHandRaised && (
-                      <input
-                        type="text"
-                        maxLength={140}
-                        value={handNote}
-                        onChange={(e) => setHandNote(e.target.value)}
-                        placeholder="سؤال قصير (اختياري)..."
-                        className="rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-900 dark:text-white"
-                      />
-                    )}
-                    <button
-                      type="button"
-                      disabled={togglingHand}
-                      onClick={() => void handleToggleRaiseHand()}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-50 ${
-                        myHandRaised
-                          ? 'bg-amber-500 text-white hover:bg-amber-600'
-                          : 'bg-[#0B57D0] text-white hover:bg-[#0842A0]'
-                      }`}
-                    >
-                      <Hand className="w-3.5 h-3.5" />
-                      {myHandRaised ? 'خفض اليد' : 'رفع اليد للمشاركة'}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {canControlActive && activeSession.status !== 'ended' && raisedHands.length > 0 && (
-            <div className="rounded-2xl border border-amber-300 bg-amber-50/70 dark:border-amber-800 dark:bg-amber-950/30 p-4 space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900 dark:text-amber-200">
-                <Hand className="w-4 h-4 text-amber-600" />
-                طابور رفع اليد ({raisedHands.length})
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {raisedHands.map((h) => (
-                  <div
-                    key={h.uid}
-                    className="inline-flex items-center gap-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
-                  >
-                    <span className="font-bold text-slate-900 dark:text-white">{h.studentName}</span>
-                    {h.note && <span className="text-slate-500">— {h.note}</span>}
-                    <button
-                      type="button"
-                      onClick={() => void handleLowerHand(h.uid)}
-                      className="text-[11px] font-bold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
-                    >
-                      خفض اليد
-                    </button>
-                  </div>
-                ))}
-              </div>
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/30 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>تم تسجيل حضورك تلقائيًا في هذه الحصة. بالتوفيق!</span>
             </div>
           )}
 

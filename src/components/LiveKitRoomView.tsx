@@ -22,8 +22,10 @@ import {
   type RemoteParticipant,
   type TrackPublication,
 } from 'livekit-client';
+import {authedFetch} from '../lib/firebase';
 
 export interface LiveKitRoomViewProps {
+  sessionId?: string;
   url: string;
   token: string;
   title: string;
@@ -173,6 +175,7 @@ function buildTiles(room: Room | null): ParticipantTileData[] {
 }
 
 export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
+  sessionId,
   url,
   token,
   title,
@@ -194,6 +197,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
   const [screenOn, setScreenOn] = useState(false);
+  const [screenBusy, setScreenBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [permNotice, setPermNotice] = useState<string | null>(null);
 
@@ -233,6 +237,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       .on(RoomEvent.TrackUnmuted, handleSync)
       .on(RoomEvent.LocalTrackPublished, handleSync)
       .on(RoomEvent.LocalTrackUnpublished, handleSync)
+      .on(RoomEvent.ParticipantPermissionsChanged, handleSync)
       .on(RoomEvent.ActiveSpeakersChanged, handleSync)
       .on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
         if (disposed) return;
@@ -292,7 +297,14 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       void lp.setScreenShareEnabled(false).then(refreshView).catch(() => {});
       setPermNotice('قام مضيف الحصة بقصر مشاركة الشاشة على المضيف حاليًا.');
     }
-  }, [allowStudentMic, allowStudentCamera, allowStudentScreenShare, isHost, connState, refreshView]);
+    if (sessionId) {
+      void authedFetch('/api/live/sync-permissions', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({sessionId}),
+      }).catch(() => {});
+    }
+  }, [sessionId, allowStudentMic, allowStudentCamera, allowStudentScreenShare, isHost, connState, refreshView]);
 
   const toggleMic = async () => {
     const r = roomRef.current;
@@ -326,19 +338,141 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     }
   };
 
+  const syncPermissionsBg = useCallback(() => {
+    if (!sessionId) return;
+    void authedFetch('/api/live/sync-permissions', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({sessionId}),
+    }).catch(() => {});
+  }, [sessionId]);
+
+  const explainScreenShareError = (err: unknown): string => {
+    const errName =
+      err && typeof err === 'object' && 'name' in err ? String((err as {name?: unknown}).name || '') : '';
+    const errMsg =
+      err instanceof Error ? err.message : err ? String(err) : '';
+    const lower = `${errName} ${errMsg}`.toLowerCase();
+    const isMobile =
+      typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const inIframe = (() => {
+      try {
+        return typeof window !== 'undefined' && window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+    if (
+      lower.includes('insufficient permissions') ||
+      lower.includes('not allowed to publish') ||
+      lower.includes('publish source') ||
+      lower.includes('cannot publish')
+    ) {
+      syncPermissionsBg();
+      return 'لا توجد صلاحية لنشر الشاشة في الغرفة حاليًا. اطلب من المضيف تفعيل «مشاركة الشاشة: للجميع» أو أعد المحاولة خلال لحظة.';
+    }
+    if (lower.includes('permissions policy') || lower.includes('disallowed') || (inIframe && errName === 'NotAllowedError')) {
+      return 'المتصفح يمنع مشاركة الشاشة داخل الإطار المضمّن. افتح رابط المنصة مباشرة في تبويب متصفح مستقل (Chrome أو Edge).';
+    }
+    if (errName === 'DeviceUnsupportedError' || errName === 'NotSupportedError' || lower.includes('getdisplaymedia not supported')) {
+      return isMobile
+        ? 'متصفح الهاتف لا يدعم مشاركة الشاشة مباشرة. افتح الحصة من متصفح كمبيوتر (Chrome أو Edge) لمشاركة الشاشة.'
+        : 'هذا المتصفح لا يدعم مشاركة الشاشة. جرّب فتح المنصة في Chrome أو Edge أو Firefox.';
+    }
+    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+      return isMobile
+        ? 'لم يسمح متصفح الهاتف بمشاركة الشاشة. جرّب متصفح كمبيوتر (Chrome أو Edge) أو تأكد من منح الإذن في إعدادات المتصفح.'
+        : 'تم إلغاء اختيار الشاشة أو رفض المتصفح/النظام إذن تسجيل الشاشة. اختر نافذة أو شاشة ثم اضغط «مشاركة»، وتأكد من تفعيل إذن تسجيل الشاشة في إعدادات المتصفح والجهاز.';
+    }
+    if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+      return 'لم يتم العثور على شاشة أو نافذة متاحة للمشاركة.';
+    }
+    if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+      return 'تعذر التقاط الشاشة حاليًا — تأكد من منح المتصفح إذن تسجيل الشاشة في إعدادات الجهاز أو أعد المحاولة.';
+    }
+    if (errName === 'AbortError') {
+      return 'تم إلغاء مشاركة الشاشة.';
+    }
+    if (errName === 'InvalidStateError') {
+      return 'تعذر بدء مشاركة الشاشة — اضغط مباشرة على زر «مشاركة الشاشة» مرة أخرى.';
+    }
+    return errName
+      ? `تعذر مشاركة الشاشة (${errName}). تأكد من السماح للمتصفح بمشاركة الشاشة أو افتح المنصة من متصفح كمبيوتر حديث.`
+      : 'تعذر مشاركة الشاشة. تأكد من السماح للمتصفح بمشاركة الشاشة أو افتح المنصة من متصفح كمبيوتر حديث.';
+  };
+
   const toggleScreen = async () => {
     const r = roomRef.current;
-    if (!r) return;
+    if (!r || screenBusy) return;
     if (!canScreen) {
       setPermNotice('مشاركة الشاشة متاحة للمضيف فقط حاليًا.');
       return;
     }
     setPermNotice(null);
+
+    if (screenOn) {
+      setScreenBusy(true);
+      try {
+        await r.localParticipant.setScreenShareEnabled(false);
+        refreshView();
+      } catch (err) {
+        console.warn('Stop screen share error:', err);
+        refreshView();
+      } finally {
+        setScreenBusy(false);
+      }
+      return;
+    }
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setPermNotice('مشاركة الشاشة تتطلب اتصالًا آمنًا (HTTPS). افتح المنصة عبر رابط الموقع الرسمي.');
+      return;
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getDisplayMedia !== 'function'
+    ) {
+      const isMobile =
+        typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+      setPermNotice(
+        isMobile
+          ? 'متصفح الهاتف لا يدعم مشاركة الشاشة مباشرة. افتح الحصة من متصفح كمبيوتر (Chrome أو Edge) لمشاركة الشاشة.'
+          : 'هذا المتصفح لا يدعم مشاركة الشاشة. جرّب فتح المنصة في Chrome أو Edge أو Firefox.',
+      );
+      return;
+    }
+
+    setScreenBusy(true);
     try {
-      await r.localParticipant.setScreenShareEnabled(!screenOn);
+      await r.localParticipant.setScreenShareEnabled(true, {audio: false});
       refreshView();
-    } catch {
-      setPermNotice('تم إلغاء مشاركة الشاشة أو لم يسمح المتصفح بها.');
+    } catch (firstErr) {
+      const firstName =
+        firstErr && typeof firstErr === 'object' && 'name' in firstErr
+          ? String((firstErr as {name?: unknown}).name || '')
+          : '';
+      // Retry without resolution caps only when constraints/browser options caused failure (never after user cancel)
+      if (firstName === 'OverconstrainedError' || firstName === 'TypeError') {
+        try {
+          await r.localParticipant.setScreenShareEnabled(true, {
+            audio: false,
+            resolution: {width: 0, height: 0, frameRate: 0},
+          });
+          refreshView();
+          return;
+        } catch (retryErr) {
+          console.warn('Screen share retry failed:', retryErr);
+          setPermNotice(explainScreenShareError(retryErr));
+          return;
+        }
+      }
+      console.warn('Screen share failed:', firstErr);
+      setPermNotice(explainScreenShareError(firstErr));
+    } finally {
+      setScreenBusy(false);
     }
   };
 
@@ -494,7 +628,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
         <button
           type="button"
           onClick={() => void toggleScreen()}
-          disabled={connState !== 'connected'}
+          disabled={connState !== 'connected' || screenBusy}
           className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 ${
             !canScreen
               ? 'bg-slate-800 text-slate-500'
@@ -504,7 +638,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
           }`}
         >
           {screenOn ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
-          {screenOn ? 'إيقاف المشاركة' : canScreen ? 'مشاركة الشاشة' : 'للمضيف فقط'}
+          {screenBusy ? 'جاري التحضير...' : screenOn ? 'إيقاف المشاركة' : canScreen ? 'مشاركة الشاشة' : 'للمضيف فقط'}
         </button>
 
         <button

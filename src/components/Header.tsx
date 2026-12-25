@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
+import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
 import {ADMIN_ROLE_LABELS} from '../types';
 import {UserAvatar} from './UserAvatar';
 import {NavIcon, NavIconKey} from './NavIcons';
@@ -97,8 +98,32 @@ export const Header: React.FC = () => {
     logout,
   } = useApp();
   const location = useLocation();
+  const {counts: updateCounts, hasLiveNow} = useSectionUpdates();
   const [menuOpen, setMenuOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+
+  const getBadgeForLink = (to: string): {count: number; live: boolean} => {
+    if (isLibrarian) return {count: 0, live: false};
+    if (to === '/') return {count: updateCounts.home, live: false};
+    if (to.startsWith('/library')) return {count: updateCounts.library, live: false};
+    if (to.startsWith('/exams')) return {count: updateCounts.exams, live: false};
+    if (to.startsWith('/live')) return {count: updateCounts.live, live: hasLiveNow};
+    if (to.startsWith('/print')) return {count: updateCounts.print, live: false};
+    return {count: 0, live: false};
+  };
+
+  const renderBadgePill = (count: number, live: boolean, className = '') => {
+    if (count <= 0) return null;
+    return (
+      <span
+        className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-bold font-mono tabular-nums text-white leading-none ${
+          live ? 'bg-red-600 animate-pulse' : 'bg-rose-600'
+        } ${className}`}
+      >
+        {count > 99 ? '99+' : count}
+      </span>
+    );
+  };
 
   const isInsideExamRunner = /^\/exams\/[^/]+/.test(location.pathname);
 
@@ -215,21 +240,25 @@ export const Header: React.FC = () => {
 
           {/* Zone 2: Clean 5-link single-line desktop navigation */}
           <nav aria-label="التنقل الرئيسي" className="hidden lg:flex items-center gap-6 text-sm font-semibold min-w-0">
-            {desktopLinks.map((link) => (
-              <Link
-                key={link.to}
-                to={link.to}
-                title={link.title || link.label}
-                aria-current={isLinkActive(link) ? 'page' : undefined}
-                className={`whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors duration-150 ${
-                  isLinkActive(link)
-                    ? 'border-[#0B57D0] text-[#0B57D0] dark:text-blue-400 font-bold'
-                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
-                }`}
-              >
-                {link.label}
-              </Link>
-            ))}
+            {desktopLinks.map((link) => {
+              const badge = getBadgeForLink(link.to);
+              return (
+                <Link
+                  key={link.to}
+                  to={link.to}
+                  title={link.title || link.label}
+                  aria-current={isLinkActive(link) ? 'page' : undefined}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors duration-150 ${
+                    isLinkActive(link)
+                      ? 'border-[#0B57D0] text-[#0B57D0] dark:text-blue-400 font-bold'
+                      : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}
+                >
+                  <span>{link.label}</span>
+                  {renderBadgePill(badge.count, badge.live)}
+                </Link>
+              );
+            })}
           </nav>
 
           {/* Zone 3: Direct panel shortcut for staff + primary account controls */}
@@ -329,10 +358,13 @@ export const Header: React.FC = () => {
                             <Link
                               to="/teachers"
                               onClick={() => setMenuOpen(false)}
-                              className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                              className="flex items-center justify-between px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                             >
-                              <GraduationCap className="w-4 h-4 text-slate-500" />
-                              المعلمون
+                              <span className="flex items-center gap-2.5">
+                                <GraduationCap className="w-4 h-4 text-slate-500" />
+                                المعلمون
+                              </span>
+                              {renderBadgePill(updateCounts.teachers, false)}
                             </Link>
                             {!isStaff && (
                               <>
@@ -471,11 +503,13 @@ export const Header: React.FC = () => {
             <div className={`grid ${isLibrarian ? 'grid-cols-3' : 'grid-cols-5'} h-16 max-w-lg mx-auto`}>
               {mobileLinks.map((link) => {
                 const active = isLinkActive(link);
+                const badge = getBadgeForLink(link.to);
                 return (
                   <Link
                     key={link.to}
                     to={link.to}
                     aria-current={active ? 'page' : undefined}
+                    aria-label={badge.count > 0 ? `${link.label} (${badge.count} جديد)` : link.label}
                     className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] px-1 transition-colors duration-150 ${
                       active
                         ? 'text-[#0B57D0] dark:text-blue-400 font-bold'
@@ -488,7 +522,14 @@ export const Header: React.FC = () => {
                         active ? 'opacity-100' : 'opacity-0'
                       }`}
                     />
-                    <NavIcon name={link.iconKey} active={active} className="w-[21px] h-[21px]" />
+                    <span className="relative inline-flex">
+                      <NavIcon name={link.iconKey} active={active} className="w-[21px] h-[21px]" />
+                      {renderBadgePill(
+                        badge.count,
+                        badge.live,
+                        'absolute -top-1.5 -left-2.5 border-2 border-white dark:border-slate-950 h-[19px] min-w-[19px]',
+                      )}
+                    </span>
                     <span className="text-[10.5px] leading-tight whitespace-nowrap">{link.label}</span>
                   </Link>
                 );
@@ -499,7 +540,9 @@ export const Header: React.FC = () => {
                   type="button"
                   onClick={() => setMoreOpen(true)}
                   aria-expanded={moreOpen}
-                  aria-label="المزيد من الأقسام"
+                  aria-label={
+                    updateCounts.more > 0 ? `المزيد من الأقسام (${updateCounts.more} جديد)` : 'المزيد من الأقسام'
+                  }
                   className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] px-1 cursor-pointer transition-colors duration-150 ${
                     isMoreActive
                       ? 'text-[#0B57D0] dark:text-blue-400 font-bold'
@@ -512,7 +555,14 @@ export const Header: React.FC = () => {
                       isMoreActive ? 'opacity-100' : 'opacity-0'
                     }`}
                   />
-                  <Menu className="w-[21px] h-[21px]" />
+                  <span className="relative inline-flex">
+                    <Menu className="w-[21px] h-[21px]" />
+                    {renderBadgePill(
+                      updateCounts.more,
+                      false,
+                      'absolute -top-1.5 -left-2.5 border-2 border-white dark:border-slate-950 h-[19px] min-w-[19px]',
+                    )}
+                  </span>
                   <span className="text-[10.5px] leading-tight whitespace-nowrap">المزيد</span>
                 </button>
               )}
@@ -564,18 +614,24 @@ export const Header: React.FC = () => {
                 <Link
                   to="/teachers"
                   onClick={() => setMoreOpen(false)}
-                  className="flex items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3.5 py-3 min-h-[52px] text-sm font-bold text-slate-800 dark:text-slate-100"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3.5 py-3 min-h-[52px] text-sm font-bold text-slate-800 dark:text-slate-100"
                 >
-                  <GraduationCap className="w-5 h-5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
-                  المعلمون
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <GraduationCap className="w-5 h-5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                    <span className="truncate">المعلمون</span>
+                  </span>
+                  {renderBadgePill(updateCounts.teachers, false, 'shrink-0')}
                 </Link>
                 <Link
                   to="/print"
                   onClick={() => setMoreOpen(false)}
-                  className="flex items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3.5 py-3 min-h-[52px] text-sm font-bold text-slate-800 dark:text-slate-100"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3.5 py-3 min-h-[52px] text-sm font-bold text-slate-800 dark:text-slate-100"
                 >
-                  <Printer className="w-5 h-5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
-                  الطباعة والمكتبات
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Printer className="w-5 h-5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                    <span className="truncate">الطباعة</span>
+                  </span>
+                  {renderBadgePill(updateCounts.print, false, 'shrink-0')}
                 </Link>
                 {!isStaff && (
                   <>
