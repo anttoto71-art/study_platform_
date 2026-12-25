@@ -8,6 +8,8 @@ import {
   Bookmark,
   BookMarked,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Database,
   Download,
@@ -16,7 +18,6 @@ import {
   Flag,
   GraduationCap,
   LayoutDashboard,
-  Menu,
   MessageSquare,
   Pencil,
   Plus,
@@ -289,6 +290,14 @@ export const AdminPage: React.FC = () => {
   const [reloadKey, setReloadKey] = useState(0);
   const [navSearch, setNavSearch] = useState('');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
   const [rawStudents, setRawStudents] = useState<StudentProfile[]>([]);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
@@ -1821,34 +1830,242 @@ export const AdminPage: React.FC = () => {
     </button>
   );
 
+  const renderRailIconButton = (item: {
+    id: AdminTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+    badgeUrgent?: boolean;
+  }) => {
+    const badgeText =
+      item.badge !== undefined && item.badge > 0
+        ? item.badge > 99
+          ? '99+'
+          : String(item.badge)
+        : null;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => {
+          setTab(item.id);
+          setMobileNavOpen(false);
+        }}
+        title={item.label}
+        aria-label={badgeText ? `${item.label} (${badgeText})` : item.label}
+        aria-current={tab === item.id ? 'page' : undefined}
+        className={`relative w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+          tab === item.id
+            ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/60 dark:text-blue-400 ring-1 ring-[#0B57D0]/30'
+            : item.badgeUrgent
+              ? 'bg-amber-50/80 text-amber-800 dark:bg-amber-950/35 dark:text-amber-300 ring-1 ring-amber-300/80 dark:ring-amber-800/70'
+              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+        }`}
+      >
+        {item.icon}
+        {badgeText && (
+          <span
+            className={`absolute -top-0.5 -left-0.5 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-extrabold font-mono tabular-nums flex items-center justify-center ring-2 ring-white dark:ring-slate-900 pointer-events-none leading-none ${
+              item.badgeUrgent
+                ? 'bg-red-600 text-white'
+                : 'bg-slate-600 dark:bg-slate-500 text-white'
+            }`}
+          >
+            {badgeText}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
-    <div className="mx-auto max-w-7xl w-full min-w-0 px-3 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
-      {/* Sidebar (hidden for librarians since their 4 print tabs are directly at top of workspace) */}
+    <div
+      className={`mx-auto max-w-7xl w-full min-w-0 flex flex-col md:flex-row gap-4 md:gap-6 ${
+        !isLibrarian
+          ? 'pr-[56px] pl-2.5 sm:pr-[60px] sm:pl-4 md:px-6 py-4 md:py-6'
+          : 'px-3 sm:px-6 py-6'
+      }`}
+    >
+      {/* Phone-only fixed right-side collapsible icon rail (hidden on tablet & desktop) */}
       {!isLibrarian && (
-        <aside className="lg:w-64 max-w-full min-w-0 shrink-0 space-y-4">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2 px-1 pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-slate-900 dark:text-white">{panelTitle}</div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  الدور: {adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'مستخدم'}
-                  {adminMember?.specialty ? ` · ${adminMember.specialty}` : ''}
+        <>
+          <aside
+            aria-label="شريط أقسام لوحة الإدارة"
+            className="fixed right-0 top-16 bottom-[var(--mobile-nav-bottom-offset,0px)] w-12 z-30 md:hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-l border-slate-200 dark:border-slate-800 flex flex-col items-center py-2 gap-1.5 shadow-sm"
+          >
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-expanded={mobileNavOpen}
+              aria-label="توسيع قائمة الأقسام"
+              title="عرض أسماء الأقسام"
+              className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-50 hover:text-[#0B57D0] dark:hover:bg-blue-950/50 dark:hover:text-blue-400 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="w-6 h-px bg-slate-200 dark:bg-slate-800 shrink-0" />
+
+            <nav className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden flex flex-col items-center gap-1 px-1.5 py-0.5">
+              {isAdmin
+                ? ADMIN_NAV_GROUPS.map((group, groupIdx) => {
+                    const groupItems = group.ids
+                      .map((id) => navItemById.get(id))
+                      .filter((it): it is NonNullable<typeof it> => Boolean(it));
+                    if (groupItems.length === 0) return null;
+                    return (
+                      <React.Fragment key={group.title}>
+                        {groupIdx > 0 && (
+                          <div className="w-6 h-px bg-slate-100 dark:bg-slate-800 my-1 shrink-0" />
+                        )}
+                        {groupItems.map(renderRailIconButton)}
+                      </React.Fragment>
+                    );
+                  })
+                : navItems.map(renderRailIconButton)}
+              {isTeacher && (
+                <Link
+                  to="/print"
+                  title="طلباتي للمطبعة"
+                  aria-label="طلباتي للمطبعة"
+                  className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors mt-1 border-t border-slate-100 dark:border-slate-800 pt-1"
+                >
+                  <Printer className="w-4 h-4" />
+                </Link>
+              )}
+            </nav>
+
+            <div className="w-6 h-px bg-slate-200 dark:bg-slate-800 shrink-0" />
+
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              aria-label="تحديث البيانات"
+              title="تحديث البيانات"
+              className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </aside>
+
+          {mobileNavOpen && (
+            <>
+              <div
+                onClick={() => setMobileNavOpen(false)}
+                aria-hidden="true"
+                className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[1px] md:hidden"
+              />
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="قائمة أقسام لوحة الإدارة"
+                className="fixed inset-y-0 right-0 z-50 w-64 max-w-[82vw] md:hidden bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+              >
+                <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-100 dark:border-slate-800 shrink-0">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{panelTitle}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      الدور: {adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'مستخدم'}
+                      {adminMember?.specialty ? ` · ${adminMember.specialty}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMobileNavOpen(false)}
+                    aria-label="طي القائمة إلى أيقونات فقط"
+                    title="رجوع للأيقونات"
+                    className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-50 hover:text-[#0B57D0] flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {isAdmin && (
+                  <div className="px-3 pt-3 shrink-0">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={navSearch}
+                        onChange={(e) => setNavSearch(e.target.value)}
+                        placeholder="انتقل بسرعة إلى قسم..."
+                        aria-label="بحث في أقسام لوحة الإدارة"
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-8 pl-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+                  {isAdmin ? (
+                    <nav className="flex flex-col gap-3">
+                      {ADMIN_NAV_GROUPS.map((group) => {
+                        const groupItems = group.ids
+                          .map((id) => navItemById.get(id))
+                          .filter((it): it is NonNullable<typeof it> => Boolean(it && matchesNavSearch(it.label)));
+                        if (groupItems.length === 0) return null;
+                        return (
+                          <div key={group.title} className="space-y-1">
+                            <div className="px-3 text-[11px] font-bold text-slate-400 dark:text-slate-500">
+                              {group.title}
+                            </div>
+                            <div className="flex flex-col gap-0.5">
+                              {groupItems.map(renderNavButton)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </nav>
+                  ) : (
+                    <nav className="flex flex-col gap-1">
+                      {navItems.map(renderNavButton)}
+                      {isTeacher && (
+                        <Link
+                          to="/print"
+                          onClick={() => setMobileNavOpen(false)}
+                          className="flex items-center gap-2 rounded-lg px-3 py-2 min-h-[38px] text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 mt-2 pt-3 border-t border-slate-100 dark:border-slate-800 rounded-t-none"
+                        >
+                          <Printer className="w-4 h-4" />
+                          طلباتي للمطبعة
+                        </Link>
+                      )}
+                    </nav>
+                  )}
+                </div>
+
+                <div className="p-3 border-t border-slate-100 dark:border-slate-800 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void loadAll();
+                      setMobileNavOpen(false);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                    تحديث البيانات
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setMobileNavOpen((v) => !v)}
-                aria-expanded={mobileNavOpen}
-                aria-label="تبديل قائمة الأقسام"
-                className="lg:hidden inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-2 min-h-[38px] text-xs font-bold text-slate-800 dark:text-slate-100 shrink-0 cursor-pointer"
-              >
-                {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-                <span>{mobileNavOpen ? 'إغلاق' : activeTabInfo?.label || 'الأقسام'}</span>
-              </button>
+            </>
+          )}
+        </>
+      )}
+
+      {/* Tablet & Desktop Sidebar (unchanged layout on md+ / lg+) */}
+      {!isLibrarian && (
+        <aside className="hidden md:block md:w-56 lg:w-64 max-w-full min-w-0 shrink-0 space-y-4">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div className="px-1 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="text-sm font-bold text-slate-900 dark:text-white">{panelTitle}</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                الدور: {adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'مستخدم'}
+                {adminMember?.specialty ? ` · ${adminMember.specialty}` : ''}
+              </div>
             </div>
 
             {isAdmin ? (
-              <div className={`${mobileNavOpen ? 'flex' : 'hidden lg:flex'} flex-col gap-3`}>
+              <div className="flex flex-col gap-3">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -1860,7 +2077,7 @@ export const AdminPage: React.FC = () => {
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-8 pl-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
                   />
                 </div>
-                <nav className="flex flex-col gap-3 max-h-[60vh] lg:max-h-none overflow-y-auto">
+                <nav className="flex flex-col gap-3">
                   {ADMIN_NAV_GROUPS.map((group) => {
                     const groupItems = group.ids
                       .map((id) => navItemById.get(id))
@@ -1880,13 +2097,12 @@ export const AdminPage: React.FC = () => {
                 </nav>
               </div>
             ) : (
-              <nav className={`${mobileNavOpen ? 'flex' : 'hidden lg:flex'} flex-col gap-1`}>
+              <nav className="flex flex-col gap-1">
                 {navItems.map(renderNavButton)}
                 {isTeacher && (
                   <Link
                     to="/print"
-                    onClick={() => setMobileNavOpen(false)}
-                    className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 lg:mt-2 lg:pt-3 lg:border-t lg:border-slate-100 lg:dark:border-slate-800 lg:rounded-t-none"
+                    className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 mt-2 pt-3 border-t border-slate-100 dark:border-slate-800 rounded-t-none"
                   >
                     <span className="flex items-center gap-2">
                       <Printer className="w-4 h-4" />
@@ -1909,7 +2125,25 @@ export const AdminPage: React.FC = () => {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 min-w-0 space-y-6">
+      <main className="flex-1 min-w-0 space-y-5 md:space-y-6">
+        {!isLibrarian && (
+          <div className="md:hidden flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800">
+            <div className="min-w-0 flex items-center gap-1.5 text-xs">
+              <span className="font-semibold text-slate-500 dark:text-slate-400 shrink-0">{panelTitle}</span>
+              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="font-extrabold text-slate-900 dark:text-white truncate">
+                {activeTabInfo?.label || 'الأقسام'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="text-[11px] font-bold text-[#0B57D0] dark:text-blue-400 shrink-0 cursor-pointer"
+            >
+              الأقسام
+            </button>
+          </div>
+        )}
         {adminRole === 'viewer' && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50 dark:bg-amber-950/30 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
             <Eye className="w-4 h-4 shrink-0" />
