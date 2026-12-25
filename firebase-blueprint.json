@@ -1055,6 +1055,71 @@
         "studentTodayJson": { "type": "string", "maxLength": 40000 }
       },
       "required": ["schemaVersion", "dayKey", "updatedAtMs", "globalTodayCalls", "roundRobinCursor", "keysJson", "cooldownsJson", "recentEventsJson", "studentTodayJson"]
+    },
+    "VoiceCall": {
+      "title": "VoiceCall",
+      "description": "LiveKit audio-only 1-to-1 voice call signaling record between two authenticated users.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomName": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "callerPhotoURL": { "type": "string", "maxLength": 500 },
+        "callerRole": { "type": "string", "enum": ["student", "teacher", "librarian", "viewer", "admin"] },
+        "calleeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calleeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "calleePhotoURL": { "type": "string", "maxLength": 500 },
+        "calleeRole": { "type": "string", "enum": ["student", "teacher", "librarian", "viewer", "admin"] },
+        "context": { "type": "string", "enum": ["support", "library", "teacher_student", "direct"] },
+        "threadId": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "rejected", "missed", "ended", "busy"] },
+        "endedBy": { "type": "string", "maxLength": 128 },
+        "durationSeconds": { "type": "integer" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "endedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callId", "roomName", "callerUid", "callerName", "callerRole", "calleeUid", "calleeName", "calleeRole", "context", "status", "createdAt", "updatedAt"]
+    },
+    "TeacherStudentThread": {
+      "title": "TeacherStudentThread",
+      "description": "Private 1-to-1 chat thread between a teacher and an approved enrolled student.",
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "minLength": 3, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherPhotoURL": { "type": "string", "maxLength": 500 },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentPhotoURL": { "type": "string", "maxLength": 500 },
+        "gradeId": { "type": "integer" },
+        "lastMessageText": { "type": "string", "maxLength": 400 },
+        "lastSenderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastSenderName": { "type": "string", "maxLength": 120 },
+        "unreadForTeacher": { "type": "integer" },
+        "unreadForStudent": { "type": "integer" },
+        "teacherLastReadAt": { "type": "string", "format": "date-time" },
+        "studentLastReadAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["threadId", "teacherUid", "teacherName", "studentUid", "studentName", "gradeId", "lastMessageText", "lastSenderUid", "lastSenderName", "unreadForTeacher", "unreadForStudent", "createdAt", "updatedAt"]
+    },
+    "TeacherStudentMessage": {
+      "title": "TeacherStudentMessage",
+      "description": "Single message inside a private teacher-student chat thread.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["student", "teacher", "librarian", "viewer", "admin"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderRole", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -1289,6 +1354,18 @@
     "/teacherEnrollments/{enrollmentId}": {
       "schema": { "$ref": "#/entities/TeacherEnrollment" },
       "description": "Non-PII teacher-student join requests and approved enrollments."
+    },
+    "/voiceCalls/{callId}": {
+      "schema": { "$ref": "#/entities/VoiceCall" },
+      "description": "LiveKit audio-only 1-to-1 voice call signaling records."
+    },
+    "/teacherStudentThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/TeacherStudentThread" },
+      "description": "Private 1-to-1 chat threads between teachers and their approved enrolled students."
+    },
+    "/teacherStudentThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/TeacherStudentMessage" },
+      "description": "Messages inside a teacher-student private chat thread."
     }
   }
 }

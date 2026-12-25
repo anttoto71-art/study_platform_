@@ -294,6 +294,60 @@ export interface LibraryChatMessage {
   createdAt?: TimestampLike | null;
 }
 
+export interface TeacherStudentThread {
+  threadId: string;
+  teacherUid: string;
+  teacherName: string;
+  teacherPhotoURL?: string;
+  studentUid: string;
+  studentName: string;
+  studentPhotoURL?: string;
+  gradeId: number;
+  lastMessageText: string;
+  lastSenderUid: string;
+  lastSenderName: string;
+  unreadForTeacher: number;
+  unreadForStudent: number;
+  teacherLastReadAt?: TimestampLike | null;
+  studentLastReadAt?: TimestampLike | null;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
+export interface TeacherStudentMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: UserRoleTag;
+  text: string;
+  createdAt?: TimestampLike | null;
+}
+
+export type VoiceCallContextKind = 'support' | 'library' | 'teacher_student' | 'direct';
+export type VoiceCallStatus = 'ringing' | 'accepted' | 'rejected' | 'missed' | 'ended' | 'busy';
+
+export interface VoiceCall {
+  callId: string;
+  roomName: string;
+  callerUid: string;
+  callerName: string;
+  callerPhotoURL?: string;
+  callerRole: UserRoleTag;
+  calleeUid: string;
+  calleeName: string;
+  calleePhotoURL?: string;
+  calleeRole: UserRoleTag;
+  context: VoiceCallContextKind;
+  threadId?: string;
+  status: VoiceCallStatus;
+  endedBy?: string;
+  durationSeconds?: number;
+  acceptedAt?: TimestampLike | null;
+  endedAt?: TimestampLike | null;
+  createdAt?: TimestampLike | null;
+  updatedAt?: TimestampLike | null;
+}
+
 export type PrintOrderStatus = 'pending' | 'received' | 'ready' | 'delivered' | 'cancelled';
 export type PrintColorMode = 'bw' | 'color';
 export type PrintSides = 'single' | 'double';

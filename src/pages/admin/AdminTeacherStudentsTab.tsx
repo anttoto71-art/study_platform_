@@ -3,6 +3,8 @@ import {
   Bell,
   Check,
   Clock,
+  MessageSquare,
+  Phone,
   Search,
   Send,
   Trash2,
@@ -30,6 +32,8 @@ import {
 } from '../../types';
 import {formatArabicDate} from '../../utils/arabic';
 import {UserAvatar} from '../../components/UserAvatar';
+import {useVoiceCall} from '../../contexts/VoiceCallContext';
+import {dispatchOpenTeacherStudentChat} from '../../utils/teacherStudentChat';
 
 interface AdminTeacherStudentsTabProps {
   enrollments: TeacherEnrollment[];
@@ -69,6 +73,7 @@ export const AdminTeacherStudentsTab: React.FC<AdminTeacherStudentsTabProps> = (
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const {startCall} = useVoiceCall();
 
   // Scoped notification form (for teacher, or for full admin when a specific teacher is selected)
   const [notifTitle, setNotifTitle] = useState('');
@@ -504,96 +509,241 @@ export const AdminTeacherStudentsTab: React.FC<AdminTeacherStudentsTabProps> = (
               لا يوجد طلاب منضمون بعد. عندما يضغط الطالب «متابعة / انضمام» من صفحة المعلمين وتوافق عليه، سيظهر هنا.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400">
-                  <tr>
-                    <th className="px-4 py-2.5 font-semibold">الطالب</th>
-                    {isFullAdmin && <th className="px-4 py-2.5 font-semibold">المعلم</th>}
-                    <th className="px-4 py-2.5 font-semibold">الصف</th>
-                    <th className="px-4 py-2.5 font-semibold">تاريخ الانضمام</th>
-                    <th className="px-4 py-2.5 font-semibold">امتحانات المعلم</th>
-                    <th className="px-4 py-2.5 font-semibold">المتوسط</th>
-                    {canDecide && <th className="px-4 py-2.5 font-semibold">إجراء</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {approvedList.map((e) => {
-                    const stats = statsByEnrollmentId.get(e.id) || {count: 0, avg: null};
-                    const isConfirming = confirmRemoveId === e.id;
-                    return (
-                      <tr key={e.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-2.5">
-                            <UserAvatar name={e.studentName} photoURL={e.studentPhotoURL} size="xs" />
-                            <span className="font-bold text-slate-900 dark:text-white">{e.studentName}</span>
+            <>
+              {/* Mobile Cards (< md) */}
+              <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                {approvedList.map((e) => {
+                  const stats = statsByEnrollmentId.get(e.id) || {count: 0, avg: null};
+                  const isConfirming = confirmRemoveId === e.id;
+                  return (
+                    <div key={e.id} className="p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <UserAvatar name={e.studentName} photoURL={e.studentPhotoURL} size="sm" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{e.studentName}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
+                              <span>{getGradeShort(e.gradeId)}</span>
+                              {isFullAdmin && <span>· {e.teacherName}</span>}
+                              <span>· {stats.count} امتحان</span>
+                              {stats.avg !== null && (
+                                <span
+                                  className={
+                                    stats.avg >= 75
+                                      ? 'font-bold text-emerald-600 dark:text-emerald-400'
+                                      : stats.avg >= 50
+                                        ? 'font-bold text-amber-600 dark:text-amber-400'
+                                        : 'font-bold text-red-600 dark:text-red-400'
+                                  }
+                                >
+                                  · {stats.avg}%
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </td>
-                        {isFullAdmin && (
-                          <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{e.teacherName}</td>
-                        )}
-                        <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{getGradeShort(e.gradeId)}</td>
-                        <td className="px-4 py-3 text-slate-500">
-                          {e.decidedAt ? formatArabicDate(e.decidedAt) : e.requestedAt ? formatArabicDate(e.requestedAt) : '—'}
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums text-slate-700 dark:text-slate-200">
-                          {stats.count}
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums font-bold">
-                          {stats.avg === null ? (
-                            <span className="text-slate-400">—</span>
-                          ) : (
-                            <span
-                              className={
-                                stats.avg >= 75
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : stats.avg >= 50
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-red-600 dark:text-red-400'
-                              }
-                            >
-                              {stats.avg}%
-                            </span>
-                          )}
-                        </td>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatchOpenTeacherStudentChat({
+                              teacherUid: e.teacherUid,
+                              teacherName: e.teacherName || adminDisplayName || 'المعلم',
+                              studentUid: e.studentUid,
+                              studentName: e.studentName,
+                              studentPhotoURL: e.studentPhotoURL,
+                              studentGradeId: e.gradeId,
+                            })
+                          }
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] px-3 py-2 min-h-[40px] text-xs font-bold text-white cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          محادثة
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void startCall({
+                              uid: e.studentUid,
+                              name: e.studentName,
+                              photoURL: e.studentPhotoURL,
+                              role: 'student',
+                              context: 'teacher_student',
+                              threadId: `${e.teacherUid}__${e.studentUid}`,
+                            })
+                          }
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-2 min-h-[40px] text-xs font-bold text-white cursor-pointer"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          مكالمة
+                        </button>
                         {canDecide && (
-                          <td className="px-4 py-3">
-                            {isConfirming ? (
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={busyId === e.id}
-                                  onClick={() => void handleRemove(e)}
-                                  className="rounded bg-red-600 px-2 py-1 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
-                                >
-                                  تأكيد الإزالة
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmRemoveId(null)}
-                                  className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
-                                >
-                                  إلغاء
-                                </button>
-                              </div>
-                            ) : (
+                          isConfirming ? (
+                            <div className="flex items-center gap-1.5 w-full">
                               <button
                                 type="button"
-                                onClick={() => setConfirmRemoveId(e.id)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 dark:text-slate-300 dark:hover:text-red-400 dark:hover:border-red-900 dark:hover:bg-red-950/30 cursor-pointer"
+                                disabled={busyId === e.id}
+                                onClick={() => void handleRemove(e)}
+                                className="flex-1 rounded-lg bg-red-600 px-3 py-2 min-h-[38px] text-xs font-bold text-white cursor-pointer disabled:opacity-50"
                               >
-                                <Trash2 className="w-3 h-3" />
-                                إزالة
+                                تأكيد الإزالة
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveId(null)}
+                                className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 min-h-[38px] text-xs font-semibold cursor-pointer"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(e.id)}
+                              aria-label={`إزالة ${e.studentName}`}
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-600 hover:border-red-200 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table (md+) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">الطالب</th>
+                      {isFullAdmin && <th className="px-4 py-2.5 font-semibold">المعلم</th>}
+                      <th className="px-4 py-2.5 font-semibold">الصف</th>
+                      <th className="px-4 py-2.5 font-semibold">تاريخ الانضمام</th>
+                      <th className="px-4 py-2.5 font-semibold">امتحانات المعلم</th>
+                      <th className="px-4 py-2.5 font-semibold">المتوسط</th>
+                      <th className="px-4 py-2.5 font-semibold">تواصل / إجراء</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {approvedList.map((e) => {
+                      const stats = statsByEnrollmentId.get(e.id) || {count: 0, avg: null};
+                      const isConfirming = confirmRemoveId === e.id;
+                      return (
+                        <tr key={e.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2.5">
+                              <UserAvatar name={e.studentName} photoURL={e.studentPhotoURL} size="xs" />
+                              <span className="font-bold text-slate-900 dark:text-white">{e.studentName}</span>
+                            </div>
+                          </td>
+                          {isFullAdmin && (
+                            <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{e.teacherName}</td>
+                          )}
+                          <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{getGradeShort(e.gradeId)}</td>
+                          <td className="px-4 py-3 text-slate-500">
+                            {e.decidedAt ? formatArabicDate(e.decidedAt) : e.requestedAt ? formatArabicDate(e.requestedAt) : '—'}
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                            {stats.count}
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums font-bold">
+                            {stats.avg === null ? (
+                              <span className="text-slate-400">—</span>
+                            ) : (
+                              <span
+                                className={
+                                  stats.avg >= 75
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : stats.avg >= 50
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-red-600 dark:text-red-400'
+                                }
+                              >
+                                {stats.avg}%
+                              </span>
                             )}
                           </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                          <td className="px-4 py-3">
+                            <div className="inline-flex items-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  dispatchOpenTeacherStudentChat({
+                                    teacherUid: e.teacherUid,
+                                    teacherName: e.teacherName || adminDisplayName || 'المعلم',
+                                    studentUid: e.studentUid,
+                                    studentName: e.studentName,
+                                    studentPhotoURL: e.studentPhotoURL,
+                                    studentGradeId: e.gradeId,
+                                  })
+                                }
+                                title="فتح محادثة مع الطالب"
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                              >
+                                <MessageSquare className="w-3 h-3" />
+                                محادثة
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void startCall({
+                                    uid: e.studentUid,
+                                    name: e.studentName,
+                                    photoURL: e.studentPhotoURL,
+                                    role: 'student',
+                                    context: 'teacher_student',
+                                    threadId: `${e.teacherUid}__${e.studentUid}`,
+                                  })
+                                }
+                                title="مكالمة صوتية عبر LiveKit"
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                              >
+                                <Phone className="w-3 h-3" />
+                                مكالمة
+                              </button>
+                              {canDecide && (
+                                isConfirming ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={busyId === e.id}
+                                      onClick={() => void handleRemove(e)}
+                                      className="rounded bg-red-600 px-2 py-1 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                    >
+                                      تأكيد الإزالة
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmRemoveId(null)}
+                                      className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
+                                    >
+                                      إلغاء
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRemoveId(e.id)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 dark:text-slate-300 dark:hover:text-red-400 dark:hover:border-red-900 dark:hover:bg-red-950/30 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    إزالة
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </section>
       )}

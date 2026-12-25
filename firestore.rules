@@ -370,6 +370,80 @@ service cloud.firestore {
       );
     }
 
+    function isTeacherStudentEnrollmentApproved(teacherUid, studentUid) {
+      return isValidId(teacherUid) &&
+        isValidId(studentUid) &&
+        exists(/databases/$(database)/documents/teacherEnrollments/$(teacherUid + '_' + studentUid)) &&
+        get(/databases/$(database)/documents/teacherEnrollments/$(teacherUid + '_' + studentUid)).data.status == 'approved';
+    }
+
+    function isValidTeacherStudentThread(data) {
+      return data.keys().hasAll(['threadId', 'teacherUid', 'teacherName', 'studentUid', 'studentName', 'gradeId', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForTeacher', 'unreadForStudent', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['threadId', 'teacherUid', 'teacherName', 'teacherPhotoURL', 'studentUid', 'studentName', 'studentPhotoURL', 'gradeId', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForTeacher', 'unreadForStudent', 'teacherLastReadAt', 'studentLastReadAt', 'createdAt', 'updatedAt']) &&
+        data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 160 &&
+        data.threadId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isValidId(data.teacherUid) &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
+        (!('teacherPhotoURL' in data) || isOptString(data.teacherPhotoURL, 500)) &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        (!('studentPhotoURL' in data) || isOptString(data.studentPhotoURL, 500)) &&
+        isValidGrade(data.gradeId) &&
+        isOptString(data.lastMessageText, 400) &&
+        isValidId(data.lastSenderUid) &&
+        isOptString(data.lastSenderName, 120) &&
+        data.unreadForTeacher is int && data.unreadForTeacher >= 0 && data.unreadForTeacher <= 9999 &&
+        data.unreadForStudent is int && data.unreadForStudent >= 0 && data.unreadForStudent <= 9999 &&
+        (!('teacherLastReadAt' in data) || data.teacherLastReadAt is timestamp) &&
+        (!('studentLastReadAt' in data) || data.studentLastReadAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherStudentMessage(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['senderUid', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        isValidRoleTag(data.senderRole) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isTeacherStudentChatParticipant(threadId) {
+      let path = /databases/$(database)/documents/teacherStudentThreads/$(threadId);
+      return exists(path) && (
+        isViewerOrAdmin() ||
+        ((isActiveTeacher() && get(path).data.teacherUid == request.auth.uid) && isTeacherStudentEnrollmentApproved(get(path).data.teacherUid, get(path).data.studentUid)) ||
+        (get(path).data.studentUid == request.auth.uid && isTeacherStudentEnrollmentApproved(get(path).data.teacherUid, get(path).data.studentUid))
+      );
+    }
+
+    function isValidVoiceCall(data) {
+      return data.keys().hasAll(['callId', 'roomName', 'callerUid', 'callerName', 'callerRole', 'calleeUid', 'calleeName', 'calleeRole', 'context', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['callId', 'roomName', 'callerUid', 'callerName', 'callerPhotoURL', 'callerRole', 'calleeUid', 'calleeName', 'calleePhotoURL', 'calleeRole', 'context', 'threadId', 'status', 'endedBy', 'durationSeconds', 'acceptedAt', 'endedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.callId) &&
+        isValidId(data.roomName) &&
+        isValidId(data.callerUid) &&
+        data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 120 &&
+        (!('callerPhotoURL' in data) || isOptString(data.callerPhotoURL, 500)) &&
+        isValidRoleTag(data.callerRole) &&
+        isValidId(data.calleeUid) &&
+        data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 120 &&
+        (!('calleePhotoURL' in data) || isOptString(data.calleePhotoURL, 500)) &&
+        isValidRoleTag(data.calleeRole) &&
+        data.callerUid != data.calleeUid &&
+        data.context in ['support', 'library', 'teacher_student', 'direct'] &&
+        (!('threadId' in data) || isOptString(data.threadId, 160)) &&
+        data.status in ['ringing', 'accepted', 'rejected', 'missed', 'ended', 'busy'] &&
+        (!('endedBy' in data) || isValidId(data.endedBy)) &&
+        (!('durationSeconds' in data) || (data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400)) &&
+        (!('acceptedAt' in data) || data.acceptedAt is timestamp) &&
+        (!('endedAt' in data) || data.endedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidPrintOrder(data) {
       return data.keys().hasAll(['requesterUid', 'requesterName', 'requesterRole', 'fileName', 'fileSource', 'hasStoredFile', 'copies', 'colorMode', 'sides', 'paperSize', 'pickupAtMs', 'pickupLabel', 'status', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['requesterUid', 'requesterName', 'requesterRole', 'requesterPhone', 'gradeId', 'fileName', 'fileSource', 'fileUrl', 'fileMimeType', 'fileSizeBytes', 'hasStoredFile', 'files', 'libraryUid', 'libraryName', 'driveFileId', 'drivePath', 'copies', 'pagesCount', 'colorMode', 'sides', 'paperSize', 'pickupAtMs', 'pickupLabel', 'pickupCode', 'notes', 'status', 'estimatedPrice', 'libraryNote', 'handledByUid', 'handledByName', 'receivedAt', 'readyAt', 'deliveredAt', 'createdAt', 'updatedAt']) &&
@@ -1181,6 +1255,95 @@ service cloud.firestore {
         allow create: if isVerifiedUser() && isValidId(threadId) && isValidId(messageId) && isValidLibraryChatMessage(incoming()) && incoming().senderUid == request.auth.uid && incoming().createdAt == request.time && isLibraryChatParticipant(threadId);
         allow delete: if isFullAdmin() && isValidId(threadId) && isValidId(messageId);
       }
+    }
+
+    match /teacherStudentThreads/{threadId} {
+      allow get: if isSignedIn() && isValidId(threadId) && (
+        isViewerOrAdmin() ||
+        (resource == null && threadId.matches('^[a-zA-Z0-9_\\-]+__' + request.auth.uid + '$')) ||
+        (resource != null && resource.data.studentUid == request.auth.uid) ||
+        (isActiveTeacher() && (
+          (resource == null && threadId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$')) ||
+          (resource != null && resource.data.teacherUid == request.auth.uid)
+        ))
+      );
+      allow list: if isSignedIn() && (
+        isViewerOrAdmin() ||
+        resource.data.studentUid == request.auth.uid ||
+        (isActiveTeacher() && resource.data.teacherUid == request.auth.uid)
+      );
+      allow create: if isVerifiedUser() && isValidId(threadId) && isValidTeacherStudentThread(incoming()) &&
+        incoming().threadId == threadId &&
+        threadId == incoming().teacherUid + '__' + incoming().studentUid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isTeacherStudentEnrollmentApproved(incoming().teacherUid, incoming().studentUid) && (
+          isFullAdmin() ||
+          (isActiveTeacher() && incoming().teacherUid == request.auth.uid) ||
+          (!isStaff() && incoming().studentUid == request.auth.uid)
+        );
+      allow update: if isVerifiedUser() && isValidId(threadId) && isValidTeacherStudentThread(incoming()) &&
+        incoming().threadId == existing().threadId &&
+        incoming().teacherUid == existing().teacherUid &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isFullAdmin() ||
+          (isActiveTeacher() && existing().teacherUid == request.auth.uid && isTeacherStudentEnrollmentApproved(existing().teacherUid, existing().studentUid) && incoming().diff(existing()).affectedKeys().hasOnly(['teacherName', 'teacherPhotoURL', 'studentName', 'studentPhotoURL', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForTeacher', 'unreadForStudent', 'teacherLastReadAt', 'updatedAt'])) ||
+          (existing().studentUid == request.auth.uid && isTeacherStudentEnrollmentApproved(existing().teacherUid, existing().studentUid) && incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentPhotoURL', 'gradeId', 'lastMessageText', 'lastSenderUid', 'lastSenderName', 'unreadForTeacher', 'unreadForStudent', 'studentLastReadAt', 'updatedAt']))
+        );
+      allow delete: if isFullAdmin() && isValidId(threadId);
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(threadId) && isValidId(messageId) && isTeacherStudentChatParticipant(threadId);
+        allow list: if isSignedIn() && isValidId(threadId) && isTeacherStudentChatParticipant(threadId);
+        allow create: if isVerifiedUser() && isValidId(threadId) && isValidId(messageId) && isValidTeacherStudentMessage(incoming()) && incoming().senderUid == request.auth.uid && incoming().createdAt == request.time && isTeacherStudentChatParticipant(threadId);
+        allow delete: if isFullAdmin() && isValidId(threadId) && isValidId(messageId);
+      }
+    }
+
+    match /voiceCalls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) && (
+        isViewerOrAdmin() ||
+        resource.data.callerUid == request.auth.uid ||
+        resource.data.calleeUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isViewerOrAdmin() ||
+        resource.data.callerUid == request.auth.uid ||
+        resource.data.calleeUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(callId) && isValidVoiceCall(incoming()) &&
+        incoming().callId == callId &&
+        incoming().roomName == 'voice_' + callId &&
+        incoming().callerUid == request.auth.uid &&
+        incoming().calleeUid != request.auth.uid &&
+        incoming().status == 'ringing' &&
+        !('acceptedAt' in incoming()) &&
+        !('endedAt' in incoming()) &&
+        !('endedBy' in incoming()) &&
+        !('durationSeconds' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(callId) && isValidVoiceCall(incoming()) &&
+        incoming().callId == existing().callId &&
+        incoming().roomName == existing().roomName &&
+        incoming().callerUid == existing().callerUid &&
+        incoming().calleeUid == existing().calleeUid &&
+        incoming().context == existing().context &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isFullAdmin() ||
+          // Callee accepts an incoming ringing call
+          (existing().status == 'ringing' && existing().calleeUid == request.auth.uid && incoming().status == 'accepted' && incoming().acceptedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedAt', 'updatedAt'])) ||
+          // Callee rejects or signals busy on an incoming ringing call
+          (existing().status == 'ringing' && existing().calleeUid == request.auth.uid && incoming().status in ['rejected', 'busy'] && incoming().endedAt == request.time && incoming().endedBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'endedBy', 'updatedAt'])) ||
+          // Caller cancels or times out a ringing call
+          (existing().status == 'ringing' && existing().callerUid == request.auth.uid && incoming().status in ['missed', 'ended'] && incoming().endedAt == request.time && incoming().endedBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'endedBy', 'updatedAt'])) ||
+          // Either participant ends an accepted call
+          (existing().status == 'accepted' && (existing().callerUid == request.auth.uid || existing().calleeUid == request.auth.uid) && incoming().status == 'ended' && incoming().endedAt == request.time && incoming().endedBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'endedBy', 'durationSeconds', 'updatedAt']))
+        );
+      allow delete: if isFullAdmin() && isValidId(callId);
     }
 
     match /printOrders/{orderId} {

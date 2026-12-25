@@ -23,9 +23,11 @@ import {
   CheckCheck,
   CheckCircle2,
   Clock,
+  GraduationCap,
   Headphones,
   Loader2,
   MessageCircle,
+  Phone,
   Plus,
   Search,
   Send,
@@ -51,6 +53,7 @@ import {
 } from '../utils/browserNotifications';
 import {authedFetch, db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
+import {useVoiceCall} from '../contexts/VoiceCallContext';
 import {
   getCategoryLabel,
   getExamTypeLabel,
@@ -81,6 +84,12 @@ import {
 import {AdminLibraryChatsPanel} from '../pages/admin/AdminLibraryChatsPanel';
 import {deleteChatThreadWithMessages} from '../utils/chatCleanup';
 import {UserLibraryChatsPanel, type PendingLibraryTarget} from './UserLibraryChatsPanel';
+import {TeacherStudentChatsPanel} from './TeacherStudentChatsPanel';
+import {
+  OPEN_TEACHER_STUDENT_CHAT_EVENT,
+  OPEN_TEACHER_STUDENT_INBOX_EVENT,
+  type TeacherStudentChatTarget,
+} from '../utils/teacherStudentChat';
 
 const STARTER_QUICK_REPLIES: Array<{id: string; label: string; text: string}> = [
   {
@@ -165,19 +174,23 @@ export const FloatingSupportChat: React.FC = () => {
     profile,
     isAdmin,
     isFullAdmin,
+    isTeacher,
     adminRole,
     adminDisplayName,
     adminPhotoURL,
     activeSubjectNames,
     showToast,
   } = useApp();
+  const {startCall} = useVoiceCall();
   const location = useLocation();
 
   const [isOpen, setIsOpen] = useState(false);
-  const [chatSection, setChatSection] = useState<'support' | 'libraries'>('support');
+  const [chatSection, setChatSection] = useState<'support' | 'libraries' | 'teacher_student'>('support');
   const [libraryThreads, setLibraryThreads] = useState<LibraryChatThread[]>([]);
   const [activeLibraryThreadId, setActiveLibraryThreadId] = useState<string | null>(null);
   const [pendingLibraryTarget, setPendingLibraryTarget] = useState<PendingLibraryTarget | null>(null);
+  const [teacherStudentTarget, setTeacherStudentTarget] = useState<TeacherStudentChatTarget | null>(null);
+  const [teacherStudentUnreadCount, setTeacherStudentUnreadCount] = useState(0);
 
   // Student state
   const [studentChat, setStudentChat] = useState<SupportChat | null>(null);
@@ -390,11 +403,28 @@ export const FloatingSupportChat: React.FC = () => {
       setChatSection('libraries');
     };
 
+    const handleOpenTeacherStudent = (e: Event) => {
+      const detail = (e as CustomEvent<TeacherStudentChatTarget>).detail;
+      if (!detail?.teacherUid || !detail?.studentUid) return;
+      setIsOpen(true);
+      setChatSection('teacher_student');
+      setTeacherStudentTarget(detail);
+    };
+
+    const handleOpenTeacherStudentInbox = () => {
+      setIsOpen(true);
+      setChatSection('teacher_student');
+    };
+
     window.addEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpenLibrary);
     window.addEventListener(OPEN_LIBRARY_CHAT_INBOX_EVENT, handleOpenLibraryInbox);
+    window.addEventListener(OPEN_TEACHER_STUDENT_CHAT_EVENT, handleOpenTeacherStudent);
+    window.addEventListener(OPEN_TEACHER_STUDENT_INBOX_EVENT, handleOpenTeacherStudentInbox);
     return () => {
       window.removeEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpenLibrary);
       window.removeEventListener(OPEN_LIBRARY_CHAT_INBOX_EVENT, handleOpenLibraryInbox);
+      window.removeEventListener(OPEN_TEACHER_STUDENT_CHAT_EVENT, handleOpenTeacherStudent);
+      window.removeEventListener(OPEN_TEACHER_STUDENT_INBOX_EVENT, handleOpenTeacherStudentInbox);
     };
   }, [authReady, userUid, isFullAdmin, adminDisplayName, user?.displayName, showToast]);
 
@@ -824,7 +854,7 @@ export const FloatingSupportChat: React.FC = () => {
     return libraryThreads.reduce((acc, t) => acc + (t.unreadForUser || 0), 0);
   }, [isAdmin, libraryThreads, userUid]);
 
-  const badgeCount = supportUnreadCount + libraryUnreadCount;
+  const badgeCount = supportUnreadCount + libraryUnreadCount + teacherStudentUnreadCount;
 
   // Filtered & sorted admin conversation list
   const filteredAdminChats = useMemo(() => {
@@ -1430,7 +1460,9 @@ export const FloatingSupportChat: React.FC = () => {
           className={`fixed inset-0 z-50 flex flex-col overflow-hidden bg-white shadow-2xl dark:bg-slate-900 h-[100dvh] w-full rounded-none border-0 sm:static sm:z-auto sm:rounded-2xl sm:border sm:border-slate-200 dark:sm:border-slate-800 sm:max-w-[calc(100vw-1.5rem)] ${
             isAdmin || chatSection === 'libraries'
               ? 'sm:h-[590px] sm:max-h-[82vh] sm:w-[760px]'
-              : 'sm:h-[540px] sm:max-h-[80vh] sm:w-[400px]'
+              : chatSection === 'teacher_student'
+                ? 'sm:h-[560px] sm:max-h-[82vh] sm:w-[440px]'
+                : 'sm:h-[540px] sm:max-h-[80vh] sm:w-[400px]'
           }`}
         >
           {/* Header */}
@@ -1485,6 +1517,26 @@ export const FloatingSupportChat: React.FC = () => {
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              {!isAdmin && adminPresence?.adminUid && adminPresence.adminUid !== user.uid && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void startCall({
+                      uid: adminPresence.adminUid!,
+                      name: adminPresence.displayName || 'إدارة المنصة',
+                      photoURL: adminPresence.photoURL || undefined,
+                      role: 'admin',
+                      context: 'support',
+                      threadId: user.uid,
+                    })
+                  }
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/90 text-white transition hover:bg-emerald-500 cursor-pointer"
+                  title="مكالمة صوتية مع الإدارة"
+                  aria-label="مكالمة صوتية مع الإدارة"
+                >
+                  <Phone className="h-4 w-4" />
+                </button>
+              )}
               {notifPerm !== 'unsupported' && (
                 <button
                   type="button"
@@ -1552,48 +1604,70 @@ export const FloatingSupportChat: React.FC = () => {
           </div>
 
           {/* Unified Chat Category Switcher (Admin, Student, Teacher) */}
-          <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/70 shrink-0">
+          <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/70 shrink-0">
             <button
               type="button"
               onClick={() => setChatSection('support')}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-bold border-b-2 transition cursor-pointer ${
+              className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
                 chatSection === 'support'
                   ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
                   : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <MessageCircle className="h-3.5 w-3.5" />
-              <span>{isAdmin ? 'الطلاب والدعم' : 'الدعم والإدارة'}</span>
+              <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{isAdmin ? 'الدعم' : 'الإدارة'}</span>
               {supportUnreadCount > 0 && (
-                <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono text-white">
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
                   {supportUnreadCount > 99 ? '99+' : supportUnreadCount}
                 </span>
               )}
             </button>
             <button
               type="button"
+              onClick={() => setChatSection('teacher_student')}
+              className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
+                chatSection === 'teacher_student'
+                  ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <GraduationCap className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{isTeacher ? 'الطلاب' : isAdmin ? 'المعلم/الطالب' : 'المعلمون'}</span>
+              {teacherStudentUnreadCount > 0 && (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
+                  {teacherStudentUnreadCount > 99 ? '99+' : teacherStudentUnreadCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setChatSection('libraries')}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-bold border-b-2 transition cursor-pointer ${
+              className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
                 chatSection === 'libraries'
                   ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
                   : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <Store className="h-3.5 w-3.5" />
-              <span>المكتبات</span>
-              {libraryThreads.length > 0 && (
-                <span className="text-[10px] font-mono opacity-70">({libraryThreads.length})</span>
-              )}
+              <Store className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">المكتبات</span>
               {libraryUnreadCount > 0 && (
-                <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono text-white">
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
                   {libraryUnreadCount > 99 ? '99+' : libraryUnreadCount}
                 </span>
               )}
             </button>
           </div>
 
-          {/* Body: Libraries unified inbox OR Admin/Student Support view */}
-          {chatSection === 'libraries' ? (
+          {/* Body: Libraries unified inbox, Teacher-Student direct chat, OR Admin/Student Support view */}
+          {chatSection === 'teacher_student' ? (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <TeacherStudentChatsPanel
+                externalTarget={teacherStudentTarget}
+                onExternalTargetConsumed={() => setTeacherStudentTarget(null)}
+                onUnreadChange={setTeacherStudentUnreadCount}
+              />
+            </div>
+          ) : chatSection === 'libraries' ? (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               {isAdmin ? (
                 <AdminLibraryChatsPanel
@@ -1894,39 +1968,66 @@ export const FloatingSupportChat: React.FC = () => {
                         </div>
                       </div>
 
-                      {isFullAdmin && selectedAdminChat && (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {selectedAdminChat.status !== 'resolved' && (
-                            <button
-                              type="button"
-                              onClick={() => void handleAdminResolve()}
-                              disabled={resolving}
-                              className="flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50 cursor-pointer"
-                            >
-                              {resolving ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                              )}
-                              <span className="hidden sm:inline">إنهاء وتفعيل AI</span>
-                            </button>
-                          )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {targetUid && targetUid !== user.uid && (
                           <button
                             type="button"
                             onClick={() =>
-                              setChatToDelete({
-                                uid: selectedAdminChat.studentUid,
+                              void startCall({
+                                uid: targetUid,
                                 name: targetName,
+                                photoURL: targetPhoto || undefined,
+                                role: targetRoleLabel?.includes('معلم')
+                                  ? 'teacher'
+                                  : targetRoleLabel?.includes('مكتبة')
+                                    ? 'librarian'
+                                    : 'student',
+                                context: 'support',
+                                threadId: targetUid,
                               })
                             }
-                            aria-label="حذف المحادثة"
-                            title="حذف المحادثة نهائيًا"
-                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-200/80 bg-red-50/70 text-red-600 transition hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/35 dark:text-red-400 dark:hover:bg-red-950/60 cursor-pointer"
+                            aria-label={`مكالمة صوتية مع ${targetName}`}
+                            title="مكالمة صوتية عبر LiveKit"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 text-[11px] font-bold transition cursor-pointer"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Phone className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">اتصال</span>
                           </button>
-                        </div>
-                      )}
+                        )}
+                        {isFullAdmin && selectedAdminChat && (
+                          <>
+                            {selectedAdminChat.status !== 'resolved' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleAdminResolve()}
+                                disabled={resolving}
+                                className="flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50 cursor-pointer"
+                              >
+                                {resolving ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                )}
+                                <span className="hidden sm:inline">إنهاء وتفعيل AI</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setChatToDelete({
+                                  uid: selectedAdminChat.studentUid,
+                                  name: targetName,
+                                })
+                              }
+                              aria-label="حذف المحادثة"
+                              title="حذف المحادثة نهائيًا"
+                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-200/80 bg-red-50/70 text-red-600 transition hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/35 dark:text-red-400 dark:hover:bg-red-950/60 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
 
                     {/* Messages */}

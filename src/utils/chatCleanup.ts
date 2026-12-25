@@ -16,7 +16,7 @@ const DELETE_BATCH_SIZE = 400;
  * security rule checks keep passing), then deletes the parent thread document.
  */
 export async function deleteChatThreadWithMessages(
-  collectionName: 'supportChats' | 'libraryChatThreads',
+  collectionName: 'supportChats' | 'libraryChatThreads' | 'teacherStudentThreads',
   threadId: string,
 ): Promise<void> {
   const safeId = threadId.trim();

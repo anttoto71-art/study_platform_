@@ -34,6 +34,7 @@ import {triggerPushForPrintOrder} from '../../utils/browserNotifications';
 import {formatNameWithRole} from '../../utils/printFiles';
 import {UserAvatar} from '../../components/UserAvatar';
 import {deleteChatThreadWithMessages} from '../../utils/chatCleanup';
+import {useVoiceCall} from '../../contexts/VoiceCallContext';
 
 interface Props {
   threads: LibraryChatThread[];
@@ -125,6 +126,7 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
+  const {startCall} = useVoiceCall();
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [threadToDelete, setThreadToDelete] = useState<{id: string; name: string} | null>(null);
   const [deletingThread, setDeletingThread] = useState(false);
@@ -702,6 +704,34 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                {(() => {
+                  const peerUid = selectedAsCustomer ? selectedThread.libraryUid : selectedThread.userUid;
+                  const peerName = selectedAsCustomer
+                    ? selectedThread.libraryName || 'المكتبة'
+                    : selectedThread.userName || 'عميل';
+                  const peerRole = selectedAsCustomer ? 'librarian' : selectedThread.userRole || 'student';
+                  if (!peerUid || peerUid === 'main' || peerUid === actorUid) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void startCall({
+                          uid: peerUid,
+                          name: peerName,
+                          role: peerRole,
+                          context: 'library',
+                          threadId: selectedThread.threadId,
+                        })
+                      }
+                      aria-label={`مكالمة صوتية مع ${peerName}`}
+                      title={`مكالمة صوتية عبر LiveKit`}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 text-[11px] font-bold cursor-pointer transition-colors"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">اتصال</span>
+                    </button>
+                  );
+                })()}
                 {!selectedAsCustomer && selectedThread.userPhone && (
                   <a
                     href={`tel:${selectedThread.userPhone.replace(/\s+/g, '')}`}

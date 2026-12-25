@@ -415,3 +415,19 @@ export function triggerPushForPrintOrder(params: {
     }),
   }).catch(() => {});
 }
+
+export function triggerPushForVoiceCall(params: {
+  callId: string;
+  notifyAdmin?: boolean;
+  url?: string;
+}): void {
+  void authedFetch('/api/push/notify-call', {
+    method: 'POST',
+    body: JSON.stringify({
+      callId: params.callId,
+      notifyAdmin: Boolean(params.notifyAdmin),
+      url: params.url || '/',
+    }),
+  }).catch(() => {});
+}
+

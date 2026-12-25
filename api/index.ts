@@ -2586,6 +2586,122 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.post('/api/push/notify-call', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken?.uid || 'anon';
+    const rawToken = req.rawIdToken!;
+    if (!consumeRateLimit(`push_call_${uid}`, 30, 15 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم إرسال تنبيهات مكالمات كثيرة. انتظر قليلًا.'});
+      return;
+    }
+
+    const vapid = getVapidConfig();
+    if (!vapid) {
+      res.json({ok: true, configured: false, sent: 0, skipped: 'vapid_not_configured'});
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      callId?: unknown;
+      notifyAdmin?: unknown;
+      url?: unknown;
+    };
+    const callId = String(body.callId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(callId)) {
+      res.status(400).json({ok: false, error: 'معرّف المكالمة غير صالح.'});
+      return;
+    }
+
+    try {
+      const callFields = await readFirestoreDocRest(`voiceCalls/${encodeURIComponent(callId)}`, rawToken);
+      if (!callFields) {
+        res.status(404).json({ok: false, error: 'لم يتم العثور على المكالمة.'});
+        return;
+      }
+      const callerUid = callFields.callerUid?.stringValue || '';
+      const calleeUid = callFields.calleeUid?.stringValue || '';
+      const status = callFields.status?.stringValue || '';
+      if (callerUid !== uid) {
+        res.status(403).json({ok: false, error: 'غير مصرح بإرسال إشعار لهذه المكالمة.'});
+        return;
+      }
+      if (status !== 'ringing') {
+        res.json({ok: true, configured: true, sent: 0, skipped: 'not_ringing'});
+        return;
+      }
+
+      const callerName = (callFields.callerName?.stringValue || 'مستخدم').trim().slice(0, 80);
+      const notifyAdmin = Boolean(body.notifyAdmin) || callFields.calleeRole?.stringValue === 'admin';
+      const title = `مكالمة صوتية واردة من ${callerName}`;
+      const msgBody = 'اضغط لفتح المنصة والرد على المكالمة الصوتية';
+      const url = sanitizePushUrl(body.url || '/');
+      const tag = `voice-call-${callId}`;
+
+      let targets: Array<{endpoint: string; keys: {p256dh: string; auth: string}; docName?: string}> = [];
+      let cleanupToken: string | null = null;
+
+      if (notifyAdmin) {
+        const resolved = await resolveAdminPushSubscriptions();
+        targets = resolved.subs;
+        cleanupToken = resolved.authToken;
+      } else if (calleeUid) {
+        const saToken = await getServiceAccountAccessToken();
+        if (!saToken) {
+          res.json({ok: true, configured: true, sent: 0, skipped: 'service_account_missing'});
+          return;
+        }
+        cleanupToken = saToken;
+        const allSubs = await listPushSubscriptionsViaRest(saToken);
+        targets = allSubs
+          .filter((s) => s.uid === calleeUid)
+          .map((s) => ({endpoint: s.endpoint, keys: {p256dh: s.p256dh, auth: s.auth}, docName: s.docName}));
+      }
+
+      if (targets.length === 0) {
+        res.json({ok: true, configured: true, sent: 0});
+        return;
+      }
+
+      setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+      const payloadStr = JSON.stringify({
+        title,
+        body: msgBody,
+        url,
+        tag,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        image: '/pwa-512x512.png',
+      });
+      let sent = 0;
+      let failed = 0;
+      const expiredDocs: string[] = [];
+      await Promise.allSettled(
+        targets.map(async (sub) => {
+          try {
+            await sendNotification(
+              {endpoint: sub.endpoint, keys: sub.keys},
+              payloadStr,
+              {TTL: 60, urgency: 'high'},
+            );
+            sent += 1;
+          } catch (err) {
+            failed += 1;
+            const statusCode = (err as {statusCode?: number})?.statusCode;
+            if ((statusCode === 404 || statusCode === 410) && sub.docName && cleanupToken) {
+              expiredDocs.push(sub.docName);
+            }
+          }
+        }),
+      );
+      if (expiredDocs.length > 0 && cleanupToken) {
+        await Promise.allSettled(expiredDocs.map((docName) => deleteFirestoreDocViaRest(docName, cleanupToken!)));
+      }
+      res.json({ok: true, configured: true, sent, failed});
+    } catch (error) {
+      console.error('Voice call push error:', error instanceof Error ? error.message : 'unknown');
+      res.status(502).json({ok: false, error: 'تعذر إرسال تنبيه المكالمة حاليًا.'});
+    }
+  });
+
   // Live Groq / OpenAI-compatible connectivity check (Admin only)
   app.get('/api/ai-health', requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
     const uid = req.decodedToken?.uid || 'anon';
@@ -3417,6 +3533,104 @@ export function createApiApp(): express.Express {
       allowStudentCamera: allowCam,
       allowStudentScreenShare: allowScreen,
       livekitConfigured: true,
+    });
+  });
+
+  app.post('/api/voice/token', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+    const uid = req.decodedToken!.uid;
+    const idToken = req.rawIdToken!;
+
+    if (!consumeRateLimit(`voice_token_${uid}`, 40, 15 * 60 * 1000)) {
+      res.status(429).json({ok: false, error: 'تم إرسال طلبات كثيرة للمكالمة الصوتية. انتظر قليلًا ثم حاول مجددًا.'});
+      return;
+    }
+
+    const body = (req.body || {}) as {callId?: unknown; displayName?: unknown; photoURL?: unknown};
+    const callId = String(body.callId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(callId)) {
+      res.status(400).json({ok: false, error: 'معرّف المكالمة غير صالح.'});
+      return;
+    }
+
+    const livekitCfg = getLiveKitConfig();
+    if (!livekitCfg) {
+      res.status(503).json({ok: false, error: 'خدمة المكالمات الصوتية (LiveKit) غير مفعلة حاليًا على الخادم.'});
+      return;
+    }
+
+    const callFields = await readFirestoreDocRest(`voiceCalls/${encodeURIComponent(callId)}`, idToken);
+    if (!callFields) {
+      res.status(404).json({ok: false, error: 'لم يتم العثور على المكالمة المطلوبة.'});
+      return;
+    }
+
+    const callerUid = callFields.callerUid?.stringValue || '';
+    const calleeUid = callFields.calleeUid?.stringValue || '';
+    const status = callFields.status?.stringValue || '';
+    const storedRoom = callFields.roomName?.stringValue || '';
+    const expectedRoom = `voice_${callId}`;
+
+    if (callerUid !== uid && calleeUid !== uid) {
+      res.status(403).json({ok: false, error: 'أنت لست طرفًا في هذه المكالمة.'});
+      return;
+    }
+    if (status !== 'ringing' && status !== 'accepted') {
+      res.status(403).json({ok: false, error: 'هذه المكالمة انتهت بالفعل.'});
+      return;
+    }
+    if (storedRoom && storedRoom !== expectedRoom) {
+      res.status(403).json({ok: false, error: 'معرّف غرفة المكالمة غير مطابق.'});
+      return;
+    }
+
+    const roomName = expectedRoom;
+    const tokenName = typeof req.decodedToken?.name === 'string' ? req.decodedToken.name : '';
+    const displayName = String(
+      body.displayName || tokenName || req.decodedToken?.email?.split('@')[0] || 'مشارك',
+    )
+      .trim()
+      .slice(0, 80);
+
+    const safeAvatarUrl = (() => {
+      const candidate =
+        (typeof req.decodedToken?.picture === 'string' && req.decodedToken.picture) ||
+        (typeof body.photoURL === 'string' && body.photoURL) ||
+        '';
+      if (!candidate || candidate.length > 500) return '';
+      try {
+        const parsed = new URL(candidate);
+        return parsed.protocol === 'https:' ? parsed.toString() : '';
+      } catch {
+        return '';
+      }
+    })();
+
+    const metadata = JSON.stringify({
+      kind: 'voice_call',
+      callId,
+      isCaller: callerUid === uid,
+      ...(safeAvatarUrl ? {avatarUrl: safeAvatarUrl} : {}),
+    });
+
+    const token = signLiveKitJwt(
+      livekitCfg.apiKey,
+      livekitCfg.apiSecret,
+      uid,
+      displayName,
+      roomName,
+      {
+        roomAdmin: false,
+        canPublish: true,
+        canPublishSources: ['microphone'],
+      },
+      metadata,
+    );
+
+    res.json({
+      ok: true,
+      url: livekitCfg.wsUrl,
+      token,
+      roomName,
     });
   });
 

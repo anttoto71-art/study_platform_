@@ -7,6 +7,7 @@ import {
   Clock,
   Loader2,
   MessageCircle,
+  Phone,
   Search,
   Send,
   Store,
@@ -25,6 +26,7 @@ import {
 } from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
+import {useVoiceCall} from '../contexts/VoiceCallContext';
 import type {LibraryChatMessage, LibraryChatThread, TimestampLike, UserRoleTag} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {triggerPushForPrintOrder} from '../utils/browserNotifications';
@@ -65,6 +67,7 @@ export const UserLibraryChatsPanel: React.FC<Props> = ({
   onClearPendingLibrary,
 }) => {
   const {user, profile, adminRole, adminDisplayName, showToast} = useApp();
+  const {startCall} = useVoiceCall();
   const [search, setSearch] = useState('');
   const [threadData, setThreadData] = useState<LibraryChatThread | null>(null);
   const [messages, setMessages] = useState<LibraryChatMessage[]>([]);
@@ -597,6 +600,27 @@ export const UserLibraryChatsPanel: React.FC<Props> = ({
                   {formatNameWithRole(senderName, senderRole)}
                 </div>
               </div>
+              {activeTarget.uid && activeTarget.uid !== 'main' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void startCall({
+                      uid: activeTarget.uid,
+                      name: activeTarget.name || 'المكتبة',
+                      photoURL: activeTarget.photoURL,
+                      role: 'librarian',
+                      context: 'library',
+                      threadId: selectedThreadId || undefined,
+                    })
+                  }
+                  aria-label={`مكالمة صوتية مع ${activeTarget.name}`}
+                  title={`مكالمة صوتية مع ${activeTarget.name}`}
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 text-[11px] font-bold cursor-pointer transition-colors"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">اتصال</span>
+                </button>
+              )}
             </div>
 
             {/* Messages Area */}

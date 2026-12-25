@@ -12,6 +12,8 @@ import {
   FileText,
   FolderOpen,
   GraduationCap,
+  MessageSquare,
+  Phone,
   Search,
   UserCheck,
   UserMinus,
@@ -47,6 +49,8 @@ import {getBookmarks, setRecentFile, toggleBookmark, type SavedBookmark} from '.
 import {UserAvatar} from '../components/UserAvatar';
 import {matchesSubjectName} from '../components/SubjectBar';
 import {ProtectedPdfModal} from '../components/ProtectedPdfModal';
+import {useVoiceCall} from '../contexts/VoiceCallContext';
+import {dispatchOpenTeacherStudentChat} from '../utils/teacherStudentChat';
 
 type ContentTab = 'library' | 'exams' | 'live';
 
@@ -157,6 +161,7 @@ interface TeacherAggregate {
 export const TeachersPage: React.FC = () => {
   const {teacherUid: routeTeacherUid} = useParams<{teacherUid?: string}>();
   const {user, profile, isStaff, publicStaff, loginWithGoogle, showToast} = useApp();
+  const {startCall} = useVoiceCall();
   const {approvedTeacherUids, enrollmentByTeacher} = useStudentEnrollments();
 
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
@@ -478,6 +483,45 @@ export const TeachersPage: React.FC = () => {
             <UserCheck className="w-3.5 h-3.5 shrink-0" />
             منضم
           </span>
+          {user && !isStaff && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  dispatchOpenTeacherStudentChat({
+                    teacherUid: teacher.uid,
+                    teacherName: teacher.displayName || 'المعلم',
+                    teacherPhotoURL: teacher.photoURL,
+                    studentUid: user.uid,
+                    studentName: profile?.displayName || user.displayName || 'طالب',
+                    studentPhotoURL: profile?.photoURL || user.photoURL || '',
+                    studentGradeId: profile?.gradeId || 7,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+              >
+                <MessageSquare className="w-3 h-3" />
+                مراسلة
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void startCall({
+                    uid: teacher.uid,
+                    name: teacher.displayName || 'المعلم',
+                    photoURL: teacher.photoURL,
+                    role: 'teacher',
+                    context: 'teacher_student',
+                    threadId: `${teacher.uid}__${user.uid}`,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+              >
+                <Phone className="w-3 h-3" />
+                مكالمة
+              </button>
+            </>
+          )}
           <button
             type="button"
             disabled={busy}

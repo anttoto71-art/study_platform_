@@ -10,6 +10,8 @@ import {AppUpdateBanner} from './components/AppUpdateBanner';
 import {TimedExamBanner} from './components/TimedExamBanner';
 import {SectionUpdateAlert} from './components/SectionUpdateAlert';
 import {SectionUpdatesProvider} from './contexts/SectionUpdatesContext';
+import {VoiceCallProvider} from './contexts/VoiceCallContext';
+import {VoiceCallOverlay} from './components/VoiceCallOverlay';
 import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
 import {StaffPrintMobileRail} from './components/StaffPrintMobileRail';
 import {HomePage} from './pages/HomePage';
@@ -165,7 +167,10 @@ export default function App() {
         <BrowserRouter>
           <ScrollToTop />
           <SectionUpdatesProvider>
-            <AppShell />
+            <VoiceCallProvider>
+              <AppShell />
+              <VoiceCallOverlay />
+            </VoiceCallProvider>
           </SectionUpdatesProvider>
         </BrowserRouter>
       </AppProvider>
