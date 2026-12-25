@@ -1,5 +1,6 @@
 import React, {lazy, Suspense, useCallback, useEffect, useMemo, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
+import {scrollPageToTop} from '../utils/scroll';
 import {
   Activity,
   AlertCircle,
@@ -283,6 +284,7 @@ export const AdminPage: React.FC = () => {
       if (next === defaultTab) sp.delete('tab');
       else sp.set('tab', next);
       setSearchParams(sp, {replace: true});
+      scrollPageToTop(true);
     },
     [searchParams, setSearchParams, defaultTab],
   );

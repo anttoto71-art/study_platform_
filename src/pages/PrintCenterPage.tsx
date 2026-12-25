@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Link, useParams, useSearchParams} from 'react-router-dom';
+import {scrollPageToTop} from '../utils/scroll';
 import {
   ArrowRight,
   Calculator,
@@ -1388,7 +1389,10 @@ export const PrintCenterPage: React.FC = () => {
         {!isLibrarian && (
           <button
             type="button"
-            onClick={() => setDetailTab('upload')}
+            onClick={() => {
+              setDetailTab('upload');
+              scrollPageToTop();
+            }}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
               detailTab === 'upload'
                 ? 'bg-[#0B57D0] text-white'
@@ -1401,7 +1405,10 @@ export const PrintCenterPage: React.FC = () => {
         )}
         <button
           type="button"
-          onClick={() => setDetailTab('products')}
+          onClick={() => {
+            setDetailTab('products');
+            scrollPageToTop();
+          }}
           className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
             detailTab === 'products'
               ? 'bg-[#0B57D0] text-white'
@@ -1414,7 +1421,10 @@ export const PrintCenterPage: React.FC = () => {
         {!isLibrarian && (
           <button
             type="button"
-            onClick={() => setDetailTab('orders')}
+            onClick={() => {
+              setDetailTab('orders');
+              scrollPageToTop();
+            }}
             className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
               detailTab === 'orders'
                 ? 'bg-[#0B57D0] text-white'

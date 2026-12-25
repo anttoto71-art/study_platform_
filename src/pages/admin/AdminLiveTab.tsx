@@ -1001,360 +1001,369 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         </form>
       )}
 
-      {/* Sessions Mobile Cards — End & Delete immediately visible */}
-      <div className="md:hidden space-y-3">
-        <div className="flex items-center justify-between px-1 font-bold text-sm text-slate-900 dark:text-white">
-          <span>{isFullAdmin ? `الحصص المسجلة (${sessions.length})` : `طلبات وحصصي المباشرة (${sessions.length})`}</span>
-          {pendingApprovalCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2.5 py-0.5 text-xs font-bold">
-              <Clock className="w-3.5 h-3.5" />
-              {pendingApprovalCount} بانتظار الموافقة
-            </span>
-          )}
-        </div>
-        {loading ? (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs text-slate-500">
-            جاري التحميل...
-          </div>
-        ) : sessions.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs text-slate-500">
-            لا توجد حصص مباشرة بعد.
-          </div>
-        ) : (
-          sessions.map((s) => {
-            const confirming = confirmDeleteId === s.id;
-            const canManage = canEndOrDeleteOwn(s);
+      {(() => {
+        const renderSessionStatusBadges = (s: LiveSession) => (
+          <>
+            {s.approvalStatus === 'pending' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2 py-0.5 font-bold">
+                <Clock className="w-3 h-3 shrink-0" />
+                بانتظار موافقة الإدارة
+              </span>
+            ) : s.approvalStatus === 'rejected' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2 py-0.5 font-bold">
+                <XCircle className="w-3 h-3 shrink-0" />
+                مرفوضة
+              </span>
+            ) : s.status === 'live' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2 py-0.5 font-bold">
+                <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse shrink-0" />
+                مباشر
+              </span>
+            ) : s.status === 'scheduled' ? (
+              <span className="rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 px-2 py-0.5 font-semibold">
+                معتمدة · مجدولة
+              </span>
+            ) : (
+              <span className="rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 px-2 py-0.5 font-semibold">
+                منتهية
+              </span>
+            )}
+            {s.visibility === 'teacher_students' && (
+              <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                لطلابي فقط
+              </span>
+            )}
+          </>
+        );
+
+        const renderSessionHostControl = (s: LiveSession) => {
+          const editingHost = editingHostSessionId === s.id;
+          if (editingHost && isFullAdmin) {
             return (
-              <div
-                key={s.id}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 text-xs"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-bold text-sm text-slate-900 dark:text-white">{s.title}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      {s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)} · {s.subject} · {s.durationMinutes} د
-                    </div>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      s.status === 'live'
-                        ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
-                        : s.status === 'ended'
-                          ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                          : 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/60 dark:text-blue-300'
-                    }`}
-                  >
-                    {s.status === 'live' ? 'مباشر' : s.status === 'ended' ? 'منتهية' : 'مجدولة'}
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-500 tabular-nums">
-                  {formatArabicDate(s.scheduledAt)} · المضيف: {s.hostName || 'الإدارة'}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  {(!s.approvalStatus || s.approvalStatus === 'approved' || isFullAdmin) && (
-                    <Link
-                      to="/live"
-                      className="rounded-lg border border-blue-200 dark:border-blue-900 px-2.5 py-1.5 font-semibold text-[#0B57D0] dark:text-blue-400"
-                    >
-                      دخول
-                    </Link>
-                  )}
-                  {isFullAdmin && s.status === 'scheduled' && s.approvalStatus !== 'pending' && s.approvalStatus !== 'rejected' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleStatusChange(s, 'live')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-bold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 cursor-pointer"
-                    >
-                      <Play className="w-3 h-3" />
-                      بدء
-                    </button>
-                  )}
-                  {canManage && s.status !== 'ended' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleStatusChange(s, 'ended')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
-                    >
-                      <Square className="w-3 h-3" />
-                      إنهاء
-                    </button>
-                  )}
-                  {canManage && (confirming ? (
-                    <span className="inline-flex items-center gap-1 mr-auto">
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(s.id)}
-                        className="rounded-lg bg-red-600 px-2.5 py-1.5 font-bold text-white cursor-pointer"
-                      >
-                        تأكيد الحذف
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1.5 cursor-pointer"
-                      >
-                        إلغاء
-                      </button>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(s.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 px-2.5 py-1.5 font-semibold text-red-700 dark:text-red-400 cursor-pointer mr-auto"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      حذف
-                    </button>
+              <div className="flex items-center gap-1 flex-wrap">
+                <select
+                  defaultValue={s.hostUid || userUid}
+                  onChange={(e) => void handleReassignHost(s, e.target.value)}
+                  className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] max-w-full"
+                >
+                  {hostOptions.map((h) => (
+                    <option key={h.uid} value={h.uid}>{h.label}</option>
                   ))}
-                </div>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setEditingHostSessionId(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="إلغاء"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             );
-          })
-        )}
-      </div>
+          }
+          return (
+            <div className="inline-flex items-center gap-1.5 flex-wrap">
+              <span className="inline-flex items-center gap-1 font-semibold text-[#0B57D0] dark:text-blue-400">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                {s.hostName || 'الإدارة'}
+              </span>
+              {isFullAdmin && s.status !== 'ended' && (
+                <button
+                  type="button"
+                  onClick={() => setEditingHostSessionId(s.id)}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-[#0B57D0] hover:underline cursor-pointer"
+                >
+                  تغيير
+                </button>
+              )}
+            </div>
+          );
+        };
 
-      {/* Sessions Table (Desktop) */}
-      <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 font-bold text-sm">
-          <span>{isFullAdmin ? `الحصص المسجلة (${sessions.length})` : `طلبات وحصصي المباشرة (${sessions.length})`}</span>
-          {pendingApprovalCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2.5 py-0.5 text-xs font-bold">
-              <Clock className="w-3.5 h-3.5" />
-              {pendingApprovalCount} بانتظار الموافقة
-            </span>
-          )}
-        </div>
-        <div className="overflow-x-auto">
-        <table className="w-full text-xs text-right">
-          <thead>
-            <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-              <th className="py-3 px-4">الحصة</th>
-              <th className="py-3 px-4">المضيف (Host)</th>
-              <th className="py-3 px-4">الصف والمادة</th>
-              <th className="py-3 px-4">الموعد</th>
-              <th className="py-3 px-4">الحالة</th>
-              <th className="py-3 px-4">إجراءات</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {loading ? (
-              <tr>
-                <td colSpan={6} className="py-8 text-center text-slate-500">جاري التحميل...</td>
-              </tr>
-            ) : sessions.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="py-8 text-center text-slate-500">
-                  لا توجد حصص مباشرة بعد. أنشئ أول حصة من النموذج بالأعلى.
-                </td>
-              </tr>
-            ) : (
-              sessions.map((s) => {
-                const confirming = confirmDeleteId === s.id;
-                const editingHost = editingHostSessionId === s.id;
-                return (
-                  <tr key={s.id}>
-                    <td className="py-3 px-4">
-                      <div className="font-bold text-slate-900 dark:text-white">{s.title}</div>
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                        <span>{s.teacherName} · {s.durationMinutes} د</span>
+        const renderSessionActions = (s: LiveSession, layout: 'mobile' | 'desktop') => {
+          const isMobile = layout === 'mobile';
+          const confirming = confirmDeleteId === s.id;
+          const canManage = canEndOrDeleteOwn(s);
+          const showApprovedTools = !s.approvalStatus || s.approvalStatus === 'approved' || isFullAdmin;
+
+          return (
+            <div className={isMobile ? 'flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800' : 'inline-flex items-center gap-2'}>
+              {isFullAdmin && s.approvalStatus === 'pending' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleApproveSession(s, true)}
+                    className={`inline-flex items-center justify-center gap-1 bg-emerald-600 font-bold text-white hover:bg-emerald-700 cursor-pointer ${
+                      isMobile ? 'rounded-lg px-3 py-2 min-h-[36px] text-xs flex-1 sm:flex-initial' : 'rounded-md px-2.5 py-1 text-[11px]'
+                    }`}
+                  >
+                    <CheckCircle2 className={isMobile ? 'w-3.5 h-3.5 shrink-0' : 'w-3 h-3 shrink-0'} />
+                    موافقة وتأكيد
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleApproveSession(s, false)}
+                    className={`inline-flex items-center justify-center gap-1 border border-red-300 bg-red-50 dark:border-red-800 dark:bg-red-950/40 font-bold text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer ${
+                      isMobile ? 'rounded-lg px-3 py-2 min-h-[36px] text-xs flex-1 sm:flex-initial' : 'rounded-md px-2 py-1 text-[11px]'
+                    }`}
+                  >
+                    <XCircle className={isMobile ? 'w-3.5 h-3.5 shrink-0' : 'w-3 h-3 shrink-0'} />
+                    رفض
+                  </button>
+                </>
+              )}
+              {showApprovedTools && (
+                <Link
+                  to="/live"
+                  className={
+                    isMobile
+                      ? 'inline-flex items-center justify-center rounded-lg border border-blue-200 dark:border-blue-900 px-3 py-1.5 min-h-[36px] font-semibold text-[#0B57D0] dark:text-blue-400'
+                      : 'font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline'
+                  }
+                >
+                  دخول
+                </Link>
+              )}
+              {showApprovedTools && (
+                <button
+                  type="button"
+                  onClick={() => void openRoster(s)}
+                  className={
+                    isMobile
+                      ? 'inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 min-h-[36px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer'
+                      : 'inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200 hover:underline cursor-pointer'
+                  }
+                >
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  الحضور
+                </button>
+              )}
+              {canManage && s.status === 'scheduled' && (!s.approvalStatus || s.approvalStatus === 'approved') && (
+                <button
+                  type="button"
+                  disabled={remindingId === s.id}
+                  onClick={() => void handleSendReminder(s)}
+                  className={
+                    isMobile
+                      ? 'inline-flex items-center justify-center gap-1 rounded-lg border border-amber-200 dark:border-amber-800 px-3 py-1.5 min-h-[36px] font-semibold text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-50'
+                      : 'inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer disabled:opacity-50'
+                  }
+                  title="إرسال تذكير فوري للطلاب"
+                >
+                  <Bell className="w-3.5 h-3.5 shrink-0" />
+                  تذكير
+                </button>
+              )}
+              {isFullAdmin && s.status === 'scheduled' && s.approvalStatus !== 'pending' && s.approvalStatus !== 'rejected' && (
+                <button
+                  type="button"
+                  onClick={() => void handleStatusChange(s, 'live')}
+                  className={
+                    isMobile
+                      ? 'inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 min-h-[36px] font-bold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 cursor-pointer'
+                      : 'inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer'
+                  }
+                >
+                  <Play className="w-3 h-3 shrink-0" />
+                  بدء
+                </button>
+              )}
+              {canManage && s.status !== 'ended' && (
+                <button
+                  type="button"
+                  onClick={() => void handleStatusChange(s, 'ended')}
+                  className={
+                    isMobile
+                      ? 'inline-flex items-center justify-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 min-h-[36px] font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer'
+                      : 'inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer'
+                  }
+                >
+                  <Square className="w-3 h-3 shrink-0" />
+                  إنهاء
+                </button>
+              )}
+              {canManage && (confirming ? (
+                <span className={`inline-flex items-center gap-1 ${isMobile ? 'mr-auto' : ''}`}>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(s.id)}
+                    className={
+                      isMobile
+                        ? 'rounded-lg bg-red-600 px-3 py-1.5 min-h-[36px] font-bold text-white cursor-pointer'
+                        : 'rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white cursor-pointer'
+                    }
+                  >
+                    {isMobile ? 'تأكيد الحذف' : 'تأكيد'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(null)}
+                    className={
+                      isMobile
+                        ? 'rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 min-h-[36px] cursor-pointer'
+                        : 'rounded border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 text-[11px] cursor-pointer'
+                    }
+                  >
+                    إلغاء
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(s.id)}
+                  className={
+                    isMobile
+                      ? 'inline-flex items-center justify-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 px-3 py-1.5 min-h-[36px] font-semibold text-red-700 dark:text-red-400 cursor-pointer mr-auto'
+                      : 'inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/60 px-2 py-0.5 text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer'
+                  }
+                  aria-label="حذف الحصة"
+                  title="حذف الحصة"
+                >
+                  <Trash2 className={isMobile ? 'w-3.5 h-3.5 shrink-0' : 'w-3 h-3 shrink-0'} />
+                  حذف
+                </button>
+              ))}
+            </div>
+          );
+        };
+
+        return (
+          <>
+            {/* Sessions Mobile Cards — Full parity with desktop table via shared helpers */}
+            <div className="md:hidden space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 font-bold text-sm text-slate-900 dark:text-white">
+                <span>{isFullAdmin ? `الحصص المسجلة (${sessions.length})` : `طلبات وحصصي المباشرة (${sessions.length})`}</span>
+                {pendingApprovalCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2.5 py-0.5 text-xs font-bold">
+                    <Clock className="w-3.5 h-3.5" />
+                    {pendingApprovalCount} بانتظار الموافقة
+                  </span>
+                )}
+              </div>
+              {loading ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs text-slate-500">
+                  جاري التحميل...
+                </div>
+              ) : sessions.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs text-slate-500">
+                  لا توجد حصص مباشرة بعد.
+                </div>
+              ) : (
+                sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    className={`rounded-xl border bg-white dark:bg-slate-900 p-4 space-y-3 text-xs ${
+                      s.approvalStatus === 'pending' && isFullAdmin
+                        ? 'border-amber-300 dark:border-amber-700/80 ring-1 ring-amber-200/70 dark:ring-amber-900/50'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="font-bold text-sm text-slate-900 dark:text-white leading-snug">{s.title}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {renderSessionStatusBadges(s)}
                         {isFullAdmin && (
                           <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
                             {getProviderBadgeText(s.activeProvider || s.provider || 'auto')}
                           </span>
                         )}
                       </div>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      {editingHost && isFullAdmin ? (
-                        <div className="flex items-center gap-1">
-                          <select
-                            defaultValue={s.hostUid || userUid}
-                            onChange={(e) => void handleReassignHost(s, e.target.value)}
-                            className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px]"
-                          >
-                            {hostOptions.map((h) => (
-                              <option key={h.uid} value={h.uid}>{h.label}</option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() => setEditingHostSessionId(null)}
-                            className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                            aria-label="إلغاء"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 font-semibold text-[#0B57D0] dark:text-blue-400">
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            {s.hostName || 'الإدارة'}
-                          </span>
-                          {isFullAdmin && s.status !== 'ended' && (
-                            <button
-                              type="button"
-                              onClick={() => setEditingHostSessionId(s.id)}
-                              className="text-[10px] text-slate-500 hover:text-[#0B57D0] hover:underline cursor-pointer"
-                            >
-                              تغيير
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <div>{s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)}</div>
-                      <div className="text-slate-500">{s.subject}</div>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap text-slate-500 tabular-nums">
-                      {formatArabicDate(s.scheduledAt)}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <div className="flex flex-col gap-1 items-start">
-                        {s.approvalStatus === 'pending' ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2 py-0.5 font-bold">
-                            <Clock className="w-3 h-3" />
-                            بانتظار موافقة الإدارة
-                          </span>
-                        ) : s.approvalStatus === 'rejected' ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2 py-0.5 font-bold">
-                            <XCircle className="w-3 h-3" />
-                            مرفوضة
-                          </span>
-                        ) : s.status === 'live' ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 px-2 py-0.5 font-bold">
-                            <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
-                            مباشر
-                          </span>
-                        ) : s.status === 'scheduled' ? (
-                          <span className="rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 px-2 py-0.5 font-semibold">
-                            معتمدة · مجدولة
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 px-2 py-0.5 font-semibold">
-                            منتهية
-                          </span>
-                        )}
-                        {s.visibility === 'teacher_students' && (
-                          <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
-                            لطلابي فقط
-                          </span>
-                        )}
+                      <div className="text-[11px] text-slate-500">
+                        {s.teacherName} · {s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)} · {s.subject} · {s.durationMinutes} د
                       </div>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
-                        {isFullAdmin && s.approvalStatus === 'pending' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void handleApproveSession(s, true)}
-                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3 h-3" />
-                              موافقة وتأكيد
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleApproveSession(s, false)}
-                              className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-50 dark:border-red-800 dark:bg-red-950/40 px-2 py-1 text-[11px] font-bold text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer"
-                            >
-                              <XCircle className="w-3 h-3" />
-                              رفض
-                            </button>
-                          </>
-                        )}
-                        {(!s.approvalStatus || s.approvalStatus === 'approved' || isFullAdmin) && (
-                          <Link
-                            to="/live"
-                            className="font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
-                          >
-                            دخول
-                          </Link>
-                        )}
-                        {(!s.approvalStatus || s.approvalStatus === 'approved' || isFullAdmin) && (
-                          <button
-                            type="button"
-                            onClick={() => void openRoster(s)}
-                            className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200 hover:underline cursor-pointer"
-                          >
-                            <Users className="w-3.5 h-3.5" />
-                            الحضور
-                          </button>
-                        )}
-                        {canEndOrDeleteOwn(s) && s.status === 'scheduled' && (!s.approvalStatus || s.approvalStatus === 'approved') && (
-                          <button
-                            type="button"
-                            disabled={remindingId === s.id}
-                            onClick={() => void handleSendReminder(s)}
-                            className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer disabled:opacity-50"
-                            title="إرسال تذكير فوري للطلاب"
-                          >
-                            <Bell className="w-3.5 h-3.5" />
-                            تذكير
-                          </button>
-                        )}
-                        {isFullAdmin && s.status === 'scheduled' && s.approvalStatus !== 'pending' && s.approvalStatus !== 'rejected' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleStatusChange(s, 'live')}
-                            className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                          >
-                            <Play className="w-3 h-3" />
-                            بدء
-                          </button>
-                        )}
-                        {canEndOrDeleteOwn(s) && s.status !== 'ended' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleStatusChange(s, 'ended')}
-                            className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
-                          >
-                            <Square className="w-3 h-3" />
-                            إنهاء
-                          </button>
-                        )}
-                        {canEndOrDeleteOwn(s) && (confirming ? (
-                          <span className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => void handleDelete(s.id)}
-                              className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white cursor-pointer"
-                            >
-                              تأكيد
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 text-[11px] cursor-pointer"
-                            >
-                              إلغاء
-                            </button>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(s.id)}
-                            className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/60 px-2 py-0.5 text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                            aria-label="حذف الحصة"
-                            title="حذف الحصة"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            حذف
-                          </button>
-                        ))}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="tabular-nums">{formatArabicDate(s.scheduledAt)}</span>
+                      <div className="inline-flex items-center gap-1.5 flex-wrap">
+                        <span>المضيف:</span>
+                        {renderSessionHostControl(s)}
                       </div>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-        </div>
-      </div>
+                    </div>
+                    {renderSessionActions(s, 'mobile')}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Sessions Table (Desktop) */}
+            <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 font-bold text-sm">
+                <span>{isFullAdmin ? `الحصص المسجلة (${sessions.length})` : `طلبات وحصصي المباشرة (${sessions.length})`}</span>
+                {pendingApprovalCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2.5 py-0.5 text-xs font-bold">
+                    <Clock className="w-3.5 h-3.5" />
+                    {pendingApprovalCount} بانتظار الموافقة
+                  </span>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-right">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <th className="py-3 px-4">الحصة</th>
+                      <th className="py-3 px-4">المضيف (Host)</th>
+                      <th className="py-3 px-4">الصف والمادة</th>
+                      <th className="py-3 px-4">الموعد</th>
+                      <th className="py-3 px-4">الحالة</th>
+                      <th className="py-3 px-4">إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {loading ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-500">جاري التحميل...</td>
+                      </tr>
+                    ) : sessions.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-500">
+                          لا توجد حصص مباشرة بعد. أنشئ أول حصة من النموذج بالأعلى.
+                        </td>
+                      </tr>
+                    ) : (
+                      sessions.map((s) => (
+                        <tr
+                          key={s.id}
+                          className={s.approvalStatus === 'pending' && isFullAdmin ? 'bg-amber-50/40 dark:bg-amber-950/15' : undefined}
+                        >
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900 dark:text-white">{s.title}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                              <span>{s.teacherName} · {s.durationMinutes} د</span>
+                              {isFullAdmin && (
+                                <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                                  {getProviderBadgeText(s.activeProvider || s.provider || 'auto')}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {renderSessionHostControl(s)}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div>{s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)}</div>
+                            <div className="text-slate-500">{s.subject}</div>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap text-slate-500 tabular-nums">
+                            {formatArabicDate(s.scheduledAt)}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div className="flex flex-col gap-1 items-start">
+                              {renderSessionStatusBadges(s)}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {renderSessionActions(s, 'desktop')}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        );
+      })()}
 
       {/* Attendance Modal */}
       {rosterSession && (

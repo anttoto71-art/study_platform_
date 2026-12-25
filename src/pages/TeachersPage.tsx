@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useParams} from 'react-router-dom';
+import {scrollPageToTop} from '../utils/scroll';
 import {
   AlertTriangle,
   ArrowRight,
@@ -716,7 +717,10 @@ export const TeachersPage: React.FC = () => {
               type="button"
               role="tab"
               aria-selected={detailTab === 'library'}
-              onClick={() => setDetailTab('library')}
+              onClick={() => {
+                setDetailTab('library');
+                scrollPageToTop();
+              }}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 detailTab === 'library'
                   ? 'bg-white dark:bg-slate-800 text-[#0B57D0] dark:text-blue-400 shadow-xs'
@@ -731,7 +735,10 @@ export const TeachersPage: React.FC = () => {
               type="button"
               role="tab"
               aria-selected={detailTab === 'exams'}
-              onClick={() => setDetailTab('exams')}
+              onClick={() => {
+                setDetailTab('exams');
+                scrollPageToTop();
+              }}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 detailTab === 'exams'
                   ? 'bg-white dark:bg-slate-800 text-[#0B57D0] dark:text-blue-400 shadow-xs'
@@ -746,7 +753,10 @@ export const TeachersPage: React.FC = () => {
               type="button"
               role="tab"
               aria-selected={detailTab === 'live'}
-              onClick={() => setDetailTab('live')}
+              onClick={() => {
+                setDetailTab('live');
+                scrollPageToTop();
+              }}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 detailTab === 'live'
                   ? 'bg-white dark:bg-slate-800 text-[#0B57D0] dark:text-blue-400 shadow-xs'

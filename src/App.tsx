@@ -1,5 +1,6 @@
-import React, {Suspense, lazy} from 'react';
+import React, {Suspense, lazy, useEffect, useMemo} from 'react';
 import {BrowserRouter, Navigate, Route, Routes, useLocation} from 'react-router-dom';
+import {scrollPageToTop} from './utils/scroll';
 import {AppProvider, useApp} from './contexts/AppContext';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {Header} from './components/Header';
@@ -45,6 +46,48 @@ const RouteFallback: React.FC = () => (
     </div>
   </div>
 );
+
+const TAB_QUERY_KEYS = ['tab', 'section', 'category', 'libraryUid', 'teacherUid', 'attemptId', 'examId'] as const;
+
+const ScrollToTop: React.FC = () => {
+  const {pathname, search} = useLocation();
+
+  const navKey = useMemo(() => {
+    if (!search) return pathname;
+    const sp = new URLSearchParams(search);
+    const parts: string[] = [];
+    for (const key of TAB_QUERY_KEYS) {
+      const val = sp.get(key);
+      if (val) parts.push(`${key}=${val}`);
+    }
+    return parts.length > 0 ? `${pathname}?${parts.join('&')}` : pathname;
+  }, [pathname, search]);
+
+  useEffect(() => {
+    scrollPageToTop(true);
+  }, [navKey]);
+
+  useEffect(() => {
+    const onNavClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
+      if (!anchor || anchor.target === '_blank' || anchor.hasAttribute('download')) return;
+      if (!anchor.closest('header, nav, aside, [role="dialog"]')) return;
+      const rawHref = anchor.getAttribute('href') || '';
+      if (!rawHref.startsWith('/') || rawHref.startsWith('//')) return;
+      if (anchor.pathname === window.location.pathname && anchor.search === window.location.search) {
+        scrollPageToTop(true);
+      }
+    };
+    document.addEventListener('click', onNavClick);
+    return () => document.removeEventListener('click', onNavClick);
+  }, []);
+
+  return null;
+};
 
 const AppShell: React.FC = () => {
   const {user, isStaff, isLibrarian, staffRequest} = useApp();
@@ -120,6 +163,7 @@ export default function App() {
     <ErrorBoundary>
       <AppProvider>
         <BrowserRouter>
+          <ScrollToTop />
           <SectionUpdatesProvider>
             <AppShell />
           </SectionUpdatesProvider>
