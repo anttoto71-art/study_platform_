@@ -11,7 +11,6 @@ import {
   LogOut,
   Menu,
   Moon,
-  Phone,
   Printer,
   RotateCcw,
   Shield,
@@ -22,7 +21,6 @@ import {
 } from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
 import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
-import {formatCallDuration, useVoiceCall} from '../contexts/VoiceCallContext';
 import {ADMIN_ROLE_LABELS} from '../types';
 import {UserAvatar} from './UserAvatar';
 import {NavIcon, NavIconKey} from './NavIcons';
@@ -101,7 +99,6 @@ export const Header: React.FC = () => {
   } = useApp();
   const location = useLocation();
   const {counts: updateCounts, hasLiveNow} = useSectionUpdates();
-  const {phase: callPhase, elapsedSeconds: callElapsed, openCallHub, setMinimized: setCallMinimized} = useVoiceCall();
   const [menuOpen, setMenuOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -471,40 +468,6 @@ export const Header: React.FC = () => {
                     </>
                   )}
                 </div>
-                {!isPendingStaff && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (callPhase === 'connected' || callPhase === 'connecting' || callPhase === 'calling') {
-                        setCallMinimized(false);
-                      } else {
-                        openCallHub();
-                      }
-                    }}
-                    aria-label={
-                      callPhase === 'connected'
-                        ? `مكالمة صوتية نشطة (${formatCallDuration(callElapsed)})`
-                        : callPhase === 'ringing_incoming'
-                          ? 'مكالمة صوتية واردة'
-                          : 'المكالمات الصوتية'
-                    }
-                    title={callPhase === 'connected' ? 'عرض المكالمة النشطة' : 'المكالمات الصوتية'}
-                    className={`relative inline-flex items-center justify-center gap-1 rounded-lg border min-h-[40px] sm:min-h-[38px] transition-colors shrink-0 cursor-pointer ${
-                      callPhase === 'connected'
-                        ? 'border-emerald-600 bg-emerald-600 text-white px-2.5 hover:bg-emerald-700'
-                        : callPhase === 'ringing_incoming' || callPhase === 'calling' || callPhase === 'connecting'
-                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 h-10 w-10 sm:h-9 sm:w-9 animate-pulse'
-                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 h-10 w-10 sm:h-9 sm:w-9'
-                    }`}
-                  >
-                    <Phone className="h-4.5 w-4.5 shrink-0" />
-                    {callPhase === 'connected' && (
-                      <span className="hidden sm:inline text-[11px] font-mono font-bold tabular-nums leading-none">
-                        {formatCallDuration(callElapsed)}
-                      </span>
-                    )}
-                  </button>
-                )}
               </div>
             ) : (
               <div className="flex items-center gap-2">
