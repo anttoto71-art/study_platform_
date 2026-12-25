@@ -290,8 +290,8 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
 
       {/* Urgent Pending Join Requests Banner */}
       {!loading && pendingEnrollmentsCount > 0 && (
-        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/35 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="rounded-2xl sm:rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/35 p-3.5 sm:px-4 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
             <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white">
               <BellRing className="w-4 h-4" />
               <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
@@ -303,7 +303,7 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
               <div className="text-sm font-extrabold text-amber-950 dark:text-amber-100">
                 لديك {pendingEnrollmentsCount} طلب انضمام معلّق من الطلاب
               </div>
-              <div className="text-xs text-amber-800 dark:text-amber-300">
+              <div className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
                 يرجى مراجعة الطلبات والموافقة أو الرفض ليتمكن الطلاب المقبولون من رؤية محتواك الخاص.
               </div>
             </div>
@@ -312,14 +312,14 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('my_students')}
-              className="rounded-lg bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white cursor-pointer shrink-0"
+              className="inline-flex min-h-[40px] w-full sm:w-auto items-center justify-center rounded-xl sm:rounded-lg bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white cursor-pointer shrink-0"
             >
               مراجعة الطلبات الآن
             </button>
           ) : (
             <Link
               to="/admin?tab=my_students"
-              className="rounded-lg bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white shrink-0"
+              className="inline-flex min-h-[40px] w-full sm:w-auto items-center justify-center rounded-xl sm:rounded-lg bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white shrink-0"
             >
               مراجعة الطلبات الآن
             </Link>
@@ -328,10 +328,10 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
       )}
 
       {/* 4-Column Flat KPI Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
-        <div className="space-y-1">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
+        <div className="space-y-1 min-w-0">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">امتحاناتي</div>
-          <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+          <div className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
             {loading ? '—' : exams.length}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -339,9 +339,9 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
           </div>
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">ملفاتي وملازمي</div>
-          <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+          <div className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
             {loading ? '—' : libraryItems.length}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -349,10 +349,10 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
           </div>
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">بانتظار التصحيح</div>
           <div
-            className={`text-3xl font-bold font-mono tabular-nums ${
+            className={`text-2xl sm:text-3xl font-bold font-mono tabular-nums ${
               pendingAttempts.length > 0
                 ? 'text-amber-700 dark:text-amber-400'
                 : 'text-slate-900 dark:text-white'
@@ -365,10 +365,10 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
           </div>
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">بلاغات الأسئلة</div>
           <div
-            className={`text-3xl font-bold font-mono tabular-nums ${
+            className={`text-2xl sm:text-3xl font-bold font-mono tabular-nums ${
               openQuestionReports.length > 0
                 ? 'text-red-700 dark:text-red-400'
                 : 'text-slate-900 dark:text-white'
@@ -392,9 +392,9 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
       )}
 
       {/* Main 2-Column Workspace */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
         {/* Right / Primary: Pending Actions */}
-        <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col gap-5">
+        <div className="lg:col-span-7 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col gap-4 sm:gap-5 min-w-0">
           <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">مهام تحتاج متابعة</h2>
@@ -522,7 +522,7 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
         </div>
 
         {/* Left / Secondary: Quick Tools & Live Classes */}
-        <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between gap-6">
+        <div className="lg:col-span-5 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col justify-between gap-5 sm:gap-6 min-w-0">
           <div className="space-y-3">
             <h2 className="text-lg font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
               أدوات المعلم
@@ -576,8 +576,8 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
       </section>
 
       {/* Bottom 2-Column Content Lists */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 min-w-0">
           <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-3">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">أحدث امتحاناتي</h2>
             {onNavigateTab ? (
@@ -626,7 +626,7 @@ export const TeacherWorkspaceHome: React.FC<TeacherWorkspaceHomeProps> = ({
           )}
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 min-w-0">
           <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-3">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">أحدث ملفاتي وملازمي</h2>
             {onNavigateTab ? (

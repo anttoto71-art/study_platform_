@@ -1071,7 +1071,7 @@ export const TeachersPage: React.FC = () => {
       )}
 
       {filteredAggregates.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-10 text-center space-y-2">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {activeTeachers.length === 0
               ? 'لا يوجد معلمون مسجّلون حاليًا على المنصة.'
@@ -1091,7 +1091,7 @@ export const TeachersPage: React.FC = () => {
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
           {filteredAggregates.map(({teacher, library, exams: teacherExams, sessions: teacherSessions, lastActivityLabel}) => {
             const bio = buildTeacherBio(teacher);
             const previewFiles = library.slice(0, 2);
@@ -1100,52 +1100,52 @@ export const TeachersPage: React.FC = () => {
             return (
               <article
                 key={teacher.uid}
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 flex flex-col justify-between gap-4 hover:border-[#0B57D0]/60 transition-colors"
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col justify-between gap-4 min-w-0 hover:border-[#0B57D0]/60 transition-colors"
               >
-                <div className="space-y-4">
+                <div className="space-y-4 min-w-0">
                   {/* Header */}
-                  <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
                     <UserAvatar name={teacher.displayName} photoURL={teacher.photoURL} size="lg" />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <Link
                         to={`/teachers/${encodeURIComponent(teacher.uid)}`}
-                        className="text-lg font-extrabold text-slate-900 dark:text-white hover:text-[#0B57D0] dark:hover:text-blue-400 transition-colors block truncate"
+                        className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white hover:text-[#0B57D0] dark:hover:text-blue-400 transition-colors block truncate"
                       >
                         {teacher.displayName}
                       </Link>
-                      <p className="text-xs sm:text-sm font-semibold text-[#0B57D0] dark:text-blue-400">
+                      <p className="text-xs sm:text-sm font-semibold text-[#0B57D0] dark:text-blue-400 break-words">
                         {teacher.specialty || 'معلم بالمنصة'}
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
                         {formatTeacherGrades(teacher.allowedGrades)}
                       </p>
                     </div>
                   </div>
 
                   {/* Bio */}
-                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
                     {bio}
                   </p>
 
                   {/* Activity Stats */}
-                  <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 text-center">
-                    <div>
+                  <div className="grid grid-cols-3 gap-1.5 sm:gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 text-center">
+                    <div className="min-w-0">
                       <div className="text-base font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
                         {library.length}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">ملزمة وملف</div>
+                      <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">ملزمة وملف</div>
                     </div>
-                    <div className="border-x border-slate-200 dark:border-slate-700">
+                    <div className="border-x border-slate-200 dark:border-slate-700 min-w-0 px-1">
                       <div className="text-base font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
                         {teacherExams.length}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">امتحان</div>
+                      <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">امتحان</div>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-base font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
                         {user ? teacherSessions.length : '—'}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">حصة مباشرة</div>
+                      <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">حصة مباشرة</div>
                     </div>
                   </div>
 
@@ -1155,13 +1155,13 @@ export const TeachersPage: React.FC = () => {
                       <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                         أحدث المحتوى المضاف:
                       </div>
-                      <ul className="space-y-1.5">
+                      <ul className="space-y-1">
                         {previewFiles.map((item) => (
-                          <li key={item.id} className="flex items-center justify-between gap-2 text-xs">
+                          <li key={item.id} className="flex min-h-[32px] items-center justify-between gap-2 text-xs min-w-0">
                             <button
                               type="button"
                               onClick={() => handleOpenItem(item)}
-                              className="flex items-center gap-1.5 min-w-0 text-right font-medium text-slate-700 dark:text-slate-200 hover:text-[#0B57D0] dark:hover:text-blue-400 cursor-pointer"
+                              className="flex items-center gap-1.5 min-w-0 flex-1 text-right font-medium text-slate-700 dark:text-slate-200 hover:text-[#0B57D0] dark:hover:text-blue-400 cursor-pointer"
                             >
                               <FileText className="w-3.5 h-3.5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
                               <span className="truncate">{item.title}</span>
@@ -1172,10 +1172,10 @@ export const TeachersPage: React.FC = () => {
                           </li>
                         ))}
                         {previewExams.map((exam) => (
-                          <li key={exam.id} className="flex items-center justify-between gap-2 text-xs">
+                          <li key={exam.id} className="flex min-h-[32px] items-center justify-between gap-2 text-xs min-w-0">
                             <Link
                               to={`/exams/${encodeURIComponent(exam.id)}`}
-                              className="flex items-center gap-1.5 min-w-0 font-medium text-slate-700 dark:text-slate-200 hover:text-[#0B57D0] dark:hover:text-blue-400"
+                              className="flex items-center gap-1.5 min-w-0 flex-1 font-medium text-slate-700 dark:text-slate-200 hover:text-[#0B57D0] dark:hover:text-blue-400"
                             >
                               <ClipboardCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                               <span className="truncate">{exam.title}</span>
@@ -1191,7 +1191,7 @@ export const TeachersPage: React.FC = () => {
                 </div>
 
                 {/* Footer Action */}
-                <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-100 dark:border-slate-800 pt-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-t border-slate-100 dark:border-slate-800 pt-3">
                   <div className="flex items-center gap-2 flex-wrap">
                     {renderFollowButton(teacher, true)}
                     {isStaff && (
@@ -1202,10 +1202,10 @@ export const TeachersPage: React.FC = () => {
                   </div>
                   <Link
                     to={`/teachers/${encodeURIComponent(teacher.uid)}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] transition-colors shrink-0"
+                    className="inline-flex min-h-[40px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl sm:rounded-lg bg-[#0B57D0] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0842A0] transition-colors shrink-0"
                   >
                     عرض الملف والمحتوى
-                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
                   </Link>
                 </div>
               </article>

@@ -369,13 +369,13 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+    <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
             طلبات انضمام المعلمين والمكتبات
             {pendingCount > 0 && (
-              <span className="inline-flex items-center justify-center rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-bold font-mono text-white">
+              <span className="inline-flex items-center justify-center rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-bold font-mono text-white shrink-0">
                 {pendingCount}
               </span>
             )}
@@ -385,7 +385,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-nowrap sm:flex-wrap gap-1.5 overflow-x-auto no-scrollbar w-full sm:w-auto pb-0.5">
           {(
             [
               ['pending', `قيد المراجعة (${pendingCount})`],
@@ -398,7 +398,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
               key={id}
               type="button"
               onClick={() => setFilter(id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
+              className={`min-h-[36px] whitespace-nowrap shrink-0 rounded-xl sm:rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
                 filter === id
                   ? 'bg-[#0B57D0] text-white'
                   : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
@@ -428,14 +428,14 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
             return (
               <div
                 key={req.uid}
-                className={`rounded-xl border p-4 space-y-3 ${
+                className={`rounded-2xl sm:rounded-xl border p-3.5 sm:p-4 space-y-3 min-w-0 ${
                   req.status === 'pending'
                     ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/30 dark:bg-amber-950/10'
                     : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30'
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
                     {!isTeacherReq && imgUrl ? (
                       <img
                         src={imgUrl}
@@ -445,9 +445,9 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                     ) : (
                       <UserAvatar name={req.displayName} photoURL={req.photoURL} size="md" />
                     )}
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-extrabold text-sm text-slate-900 dark:text-white">
+                        <span className="font-extrabold text-sm text-slate-900 dark:text-white break-words">
                           {isTeacherReq ? req.displayName : req.libraryName || req.displayName}
                         </span>
                         {isFullAdmin && (
@@ -462,13 +462,13 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                           />
                         )}
                         <span
-                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold ${
+                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold shrink-0 ${
                             isTeacherReq
                               ? 'bg-blue-100 text-[#0B57D0] dark:bg-blue-950/60 dark:text-blue-300'
                               : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                           }`}
                         >
-                          {isTeacherReq ? <GraduationCap className="h-3 w-3" /> : <Printer className="h-3 w-3" />}
+                          {isTeacherReq ? <GraduationCap className="h-3 w-3 shrink-0" /> : <Printer className="h-3 w-3 shrink-0" />}
                           {isTeacherReq ? 'طلب معلم' : 'طلب مكتبة'}
                         </span>
                         <span className="text-[11px] text-slate-400">
@@ -477,7 +477,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                       </div>
                       <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
                         {!isTeacherReq && <span>المسؤول: {req.displayName}</span>}
-                        <span dir="ltr" className="font-mono text-slate-500">
+                        <span dir="ltr" className="font-mono text-slate-500 break-all">
                           {req.email}
                         </span>
                         {req.phone && (
@@ -485,7 +485,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                             href={`tel:${req.phone.replace(/\s+/g, '')}`}
                             className="inline-flex items-center gap-1 font-mono font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline"
                           >
-                            <Phone className="h-3 w-3" />
+                            <Phone className="h-3 w-3 shrink-0" />
                             <span dir="ltr">{req.phone}</span>
                           </a>
                         )}
@@ -496,7 +496,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
                           >
-                            <MessageCircle className="h-3 w-3" />
+                            <MessageCircle className="h-3 w-3 shrink-0" />
                             واتساب
                           </a>
                         )}

@@ -203,11 +203,11 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
   return (
     <section className="space-y-5">
       {/* Header + Window Filter + Parent Report Actions */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5">
+      <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-5 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-              <TrendingUp className="w-5 h-5 text-[#0B57D0] dark:text-blue-400" />
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <TrendingUp className="w-5 h-5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
               تقرير الأداء والتحفيز
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -215,8 +215,8 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 no-print">
-            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
+          <div className="flex flex-wrap items-center gap-2 no-print w-full sm:w-auto">
+            <div className="inline-flex rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
               {([
                 ['week', 'أسبوع'],
                 ['month', 'شهر'],
@@ -226,7 +226,7 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
                   key={key}
                   type="button"
                   onClick={() => setWindowMode(key)}
-                  className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  className={`min-h-[34px] px-3 py-1 text-xs font-semibold rounded-lg sm:rounded-md cursor-pointer transition-colors ${
                     windowMode === key
                       ? 'bg-[#0B57D0] text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
@@ -239,17 +239,17 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
             <button
               type="button"
               onClick={() => void handleShareSummary()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <Share2 className="w-3.5 h-3.5" />
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
               مشاركة لولي الأمر
             </button>
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <Printer className="w-3.5 h-3.5" />
+              <Printer className="w-3.5 h-3.5 shrink-0" />
               طباعة التقرير
             </button>
           </div>
@@ -364,16 +364,16 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
 
       {/* Badges + Weekly Study Plan */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 min-w-0">
           <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
-            <Award className="w-4 h-4 text-amber-500" />
+            <Award className="w-4 h-4 text-amber-500 shrink-0" />
             أوسمة الإنجاز
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             {badges.map((b) => (
               <div
                 key={b.id}
-                className={`rounded-lg border p-2.5 text-center space-y-1 transition-colors ${
+                className={`rounded-xl sm:rounded-lg border p-2.5 text-center space-y-1 min-w-0 transition-colors ${
                   b.unlocked
                     ? 'border-amber-200 bg-amber-50/70 dark:border-amber-800/60 dark:bg-amber-950/30'
                     : 'border-slate-200 bg-slate-50/60 opacity-60 dark:border-slate-800 dark:bg-slate-950/40'
@@ -386,38 +386,38 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
                     }`}
                   />
                 </div>
-                <div className="text-[11px] font-bold text-slate-900 dark:text-white">{b.title}</div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400">{b.desc}</div>
+                <div className="text-[11px] font-bold text-slate-900 dark:text-white break-words">{b.title}</div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug break-words">{b.desc}</div>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 min-w-0">
           <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
-            <CalendarDays className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
+            <CalendarDays className="w-4 h-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
             خطتك المقترحة هذا الأسبوع
           </div>
           <div className="space-y-2.5">
             {studyPlan.map((step, i) => (
               <div
                 key={i}
-                className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 min-w-0"
               >
                 <div className="space-y-0.5 min-w-0">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5 min-w-0">
                     {i === 0 ? (
                       <Target className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                     ) : (
                       <BookOpen className="w-3.5 h-3.5 text-[#0B57D0] shrink-0" />
                     )}
-                    <span>{step.title}</span>
+                    <span className="break-words">{step.title}</span>
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">{step.desc}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed break-words">{step.desc}</p>
                 </div>
                 <Link
                   to={step.link}
-                  className="no-print shrink-0 rounded-md bg-[#0B57D0] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0842A0] whitespace-nowrap"
+                  className="no-print inline-flex min-h-[36px] w-full sm:w-auto items-center justify-center shrink-0 rounded-lg sm:rounded-md bg-[#0B57D0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] whitespace-nowrap"
                 >
                   {step.cta}
                 </Link>

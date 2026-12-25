@@ -126,9 +126,9 @@ export const TeachersStrip: React.FC<Props> = ({
   return (
     <section aria-label={title} className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div className="space-y-1">
-          <div className="flex items-baseline gap-3">
-            <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
               {title}
             </h2>
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
@@ -144,14 +144,14 @@ export const TeachersStrip: React.FC<Props> = ({
           <div
             role="tablist"
             aria-label="تصفية المعلمين حسب المادة"
-            className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 w-fit max-w-full"
+            className="flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl sm:rounded-lg bg-slate-100 dark:bg-slate-900 w-full sm:w-fit max-w-full overflow-x-auto no-scrollbar"
           >
             <button
               type="button"
               role="tab"
               aria-selected={selectedTab === 'all'}
               onClick={() => setSelectedTab('all')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 selectedTab === 'all'
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -168,7 +168,7 @@ export const TeachersStrip: React.FC<Props> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setSelectedTab(sub)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -183,7 +183,7 @@ export const TeachersStrip: React.FC<Props> = ({
       </div>
 
       {visibleTeachers.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-2">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 text-center space-y-2">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             لا يوجد معلمون مسجّلون في مادة «{activeFilter}» حاليًا.
           </p>
@@ -196,7 +196,7 @@ export const TeachersStrip: React.FC<Props> = ({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {visibleTeachers.map((t) => {
             const subjectsText =
               t.allowedSubjects && t.allowedSubjects.length > 0
@@ -209,19 +209,19 @@ export const TeachersStrip: React.FC<Props> = ({
             return (
               <article
                 key={t.uid}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4 hover:border-[#0B57D0]/60 transition-colors"
+                className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0 hover:border-[#0B57D0]/60 transition-colors"
               >
-                <div className="space-y-3">
+                <div className="space-y-3 min-w-0">
                   <Link
                     to={`/teachers/${encodeURIComponent(t.uid)}`}
-                    className="flex items-start gap-3.5 min-w-0 group/head"
+                    className="flex items-start gap-3 sm:gap-3.5 min-w-0 group/head"
                   >
                     <UserAvatar name={t.displayName} photoURL={t.photoURL} size="lg" />
                     <div className="min-w-0 flex-1 space-y-0.5 pt-0.5">
                       <h3 className="text-base font-extrabold text-slate-900 dark:text-white group-hover/head:text-[#0B57D0] dark:group-hover/head:text-blue-400 transition-colors truncate">
                         {t.displayName}
                       </h3>
-                      <p className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 leading-snug">
+                      <p className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 leading-snug break-words">
                         {t.specialty || 'معلم بالمنصة'}
                       </p>
                     </div>
@@ -231,28 +231,28 @@ export const TeachersStrip: React.FC<Props> = ({
                     {subjectsText && (
                       <div className="flex items-baseline justify-between gap-3">
                         <dt className="text-slate-500 dark:text-slate-400 shrink-0">المواد</dt>
-                        <dd className="font-semibold text-slate-800 dark:text-slate-200 text-left truncate">
+                        <dd className="min-w-0 font-semibold text-slate-800 dark:text-slate-200 text-left break-words">
                           {subjectsText}
                         </dd>
                       </div>
                     )}
                     <div className="flex items-baseline justify-between gap-3">
                       <dt className="text-slate-500 dark:text-slate-400 shrink-0">الصفوف</dt>
-                      <dd className="font-medium text-slate-700 dark:text-slate-300 text-left">
+                      <dd className="min-w-0 font-medium text-slate-700 dark:text-slate-300 text-left break-words">
                         {gradesText}
                       </dd>
                     </div>
                   </dl>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-3 text-xs font-semibold">
-                  <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-100 dark:border-slate-800 pt-3 text-xs font-semibold">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <Link
                       to={`/library${subjectQuery}`}
                       onClick={() => {
                         if (primarySubject) setSelectedSubject(primarySubject);
                       }}
-                      className="text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
+                      className="inline-flex min-h-[32px] items-center text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
                     >
                       الملازم
                     </Link>
@@ -262,14 +262,14 @@ export const TeachersStrip: React.FC<Props> = ({
                       onClick={() => {
                         if (primarySubject) setSelectedSubject(primarySubject);
                       }}
-                      className="text-slate-700 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 hover:underline whitespace-nowrap"
+                      className="inline-flex min-h-[32px] items-center text-slate-700 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 hover:underline whitespace-nowrap"
                     >
                       الامتحانات
                     </Link>
                     <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
                     <Link
                       to="/live"
-                      className="text-slate-700 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 hover:underline whitespace-nowrap"
+                      className="inline-flex min-h-[32px] items-center text-slate-700 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 hover:underline whitespace-nowrap"
                     >
                       الحصص
                     </Link>
@@ -277,9 +277,9 @@ export const TeachersStrip: React.FC<Props> = ({
                   <Link
                     to={`/teachers/${encodeURIComponent(t.uid)}`}
                     aria-label={`عرض ملف ${t.displayName}`}
-                    className="text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400 transition-colors shrink-0"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0"
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <ArrowLeft className="w-4 h-4" />
                   </Link>
                 </div>
               </article>

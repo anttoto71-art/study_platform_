@@ -1107,18 +1107,18 @@ export const LiveClassesPage: React.FC = () => {
     return (
       <div
         key={s.id}
-        className={`rounded-2xl border p-5 space-y-3 bg-white dark:bg-slate-900 transition-colors ${
+        className={`rounded-2xl border p-4 sm:p-5 space-y-3 bg-white dark:bg-slate-900 min-w-0 transition-colors ${
           isLive
             ? 'border-red-300 dark:border-red-800/80 shadow-sm'
             : 'border-slate-200 dark:border-slate-800'
         }`}
       >
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="space-y-1 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               {isPending ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2.5 py-0.5 font-bold">
-                  <Clock className="w-3 h-3" />
+                  <Clock className="w-3 h-3 shrink-0" />
                   بانتظار موافقة الإدارة
                 </span>
               ) : isRejected ? (
@@ -1141,18 +1141,18 @@ export const LiveClassesPage: React.FC = () => {
               )}
               {s.isLocked && !isEnded && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 px-2 py-0.5 font-bold">
-                  <Lock className="w-3 h-3" />
+                  <Lock className="w-3 h-3 shrink-0" />
                   مقفولة
                 </span>
               )}
               {isAssignedHost && !isAdmin && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 text-[#0B57D0] dark:bg-blue-950/60 dark:text-blue-300 px-2 py-0.5 font-bold">
-                  <ShieldCheck className="w-3 h-3" />
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
                   أنت المضيف
                 </span>
               )}
               <span className="font-semibold text-slate-600 dark:text-slate-300">{s.subject}</span>
-              <span className="text-slate-400">·</span>
+              <span className="text-slate-400" aria-hidden="true">·</span>
               <span className="text-slate-500">{s.gradeId === 0 ? 'جميع الصفوف' : getGradeShort(s.gradeId)}</span>
               {s.activeProvider && (
                 <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
@@ -1160,9 +1160,9 @@ export const LiveClassesPage: React.FC = () => {
                 </span>
               )}
             </div>
-            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">{s.title}</h3>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug break-words">{s.title}</h3>
             {s.description && (
-              <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">{s.description}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 break-words">{s.description}</p>
             )}
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-500 shrink-0">
@@ -1170,43 +1170,45 @@ export const LiveClassesPage: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
           <span className="inline-flex items-center gap-1">
-            <CalendarClock className="w-3.5 h-3.5" />
+            <CalendarClock className="w-3.5 h-3.5 shrink-0" />
             {formatArabicDate(s.scheduledAt)}
           </span>
           <span>بواسطة: {s.teacherName}</span>
           {s.hostName && (
             <span className="inline-flex items-center gap-1 text-[#0B57D0] dark:text-blue-400 font-semibold">
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               المضيف: {s.hostName}
             </span>
           )}
           {s.status === 'scheduled' && schedMs > nowMs && (
             <span className={`inline-flex items-center gap-1 font-mono tabular-nums font-bold ${isStartingSoon ? 'text-amber-600 dark:text-amber-400' : 'text-[#0B57D0] dark:text-blue-400'}`}>
-              <Clock className="w-3.5 h-3.5" />
+              <Clock className="w-3.5 h-3.5 shrink-0" />
               تبدأ خلال {diffSec >= 86400 ? `${Math.floor(diffSec / 86400)} يوم` : formatCountdown(diffSec)}
             </span>
           )}
         </div>
 
         {isStartingSoon && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-800/70 dark:bg-amber-950/40 px-3 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+          <div className="rounded-xl sm:rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-800/70 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-800 dark:text-amber-300">
             تنبيه: تبدأ هذه الحصة خلال أقل من 15 دقيقة — يمكنك الدخول لغرفة الانتظار الآن.
           </div>
         )}
 
         {s.attachedResourceTitle && s.attachedResourceUrl && (
-          <div className="rounded-lg border border-blue-100 bg-blue-50/50 dark:border-blue-900/50 dark:bg-blue-950/20 px-3 py-2 text-xs flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200 truncate">
+          <div className="rounded-xl sm:rounded-lg border border-blue-100 bg-blue-50/50 dark:border-blue-900/50 dark:bg-blue-950/20 px-3 py-2 text-xs flex items-center justify-between gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200 truncate min-w-0">
               <Paperclip className="w-3.5 h-3.5 text-[#0B57D0] shrink-0" />
-              {s.attachedResourceType === 'exam' ? 'امتحان مرفق: ' : 'ملزمة مرفقة: '}
-              {s.attachedResourceTitle}
+              <span className="truncate">
+                {s.attachedResourceType === 'exam' ? 'امتحان مرفق: ' : 'ملزمة مرفقة: '}
+                {s.attachedResourceTitle}
+              </span>
             </span>
             {s.attachedResourceUrl.startsWith('/') ? (
               <Link
                 to={s.attachedResourceUrl}
-                className="shrink-0 font-bold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                className="inline-flex min-h-[28px] items-center shrink-0 font-bold text-[#0B57D0] dark:text-blue-400 hover:underline px-1"
               >
                 فتح
               </Link>
@@ -1215,10 +1217,10 @@ export const LiveClassesPage: React.FC = () => {
                 href={s.attachedResourceUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="shrink-0 inline-flex items-center gap-1 font-bold text-[#0B57D0] dark:text-blue-400 hover:underline"
+                className="inline-flex min-h-[28px] items-center gap-1 shrink-0 font-bold text-[#0B57D0] dark:text-blue-400 hover:underline px-1"
               >
                 فتح
-                <ExternalLink className="w-3 h-3" />
+                <ExternalLink className="w-3 h-3 shrink-0" />
               </a>
             )}
           </div>
@@ -1230,13 +1232,13 @@ export const LiveClassesPage: React.FC = () => {
               type="button"
               disabled={!canJoin || joiningId === s.id}
               onClick={() => void handleJoinSession(s)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+              className={`inline-flex min-h-[40px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl sm:rounded-lg px-4 py-2 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
                 isLive
                   ? 'bg-red-600 text-white hover:bg-red-700'
                   : 'bg-[#0B57D0] text-white hover:bg-[#0842A0]'
               }`}
             >
-              <Video className="w-4 h-4" />
+              <Video className="w-4 h-4 shrink-0" />
               {joiningId === s.id
                 ? 'جاري الدخول...'
                 : isPending && !isAdmin
@@ -1257,9 +1259,9 @@ export const LiveClassesPage: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleJoinSession(s)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <Users className="w-3.5 h-3.5" />
+              <Users className="w-3.5 h-3.5 shrink-0" />
               عرض كشف الحضور
             </button>
           ) : null}
@@ -1269,9 +1271,9 @@ export const LiveClassesPage: React.FC = () => {
               type="button"
               disabled={updatingStatusId === s.id}
               onClick={() => void handleToggleSessionStatus(s, 'live')}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40 px-3 py-2 text-xs font-bold text-emerald-800 dark:text-emerald-300 cursor-pointer"
+              className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl sm:rounded-lg border border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40 px-3 py-2 text-xs font-bold text-emerald-800 dark:text-emerald-300 cursor-pointer whitespace-nowrap"
             >
-              <Play className="w-3.5 h-3.5" />
+              <Play className="w-3.5 h-3.5 shrink-0" />
               بدء البث المباشر
             </button>
           )}
@@ -1280,9 +1282,9 @@ export const LiveClassesPage: React.FC = () => {
               type="button"
               disabled={updatingStatusId === s.id}
               onClick={() => void handleToggleSessionStatus(s, 'ended')}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/60 cursor-pointer disabled:opacity-50"
+              className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl sm:rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/60 cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
-              <Square className="w-3 h-3" />
+              <Square className="w-3 h-3 shrink-0" />
               إنهاء الحصة
             </button>
           )}
@@ -1292,15 +1294,15 @@ export const LiveClassesPage: React.FC = () => {
                 type="button"
                 disabled={deletingId === s.id}
                 onClick={() => void handleDeleteSession(s)}
-                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700 cursor-pointer disabled:opacity-60"
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl sm:rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700 cursor-pointer disabled:opacity-60 whitespace-nowrap"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 {deletingId === s.id ? 'جاري الحذف...' : 'تأكيد الحذف'}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmDeleteId(null)}
-                className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-2 text-xs font-semibold cursor-pointer"
+                className="min-h-[38px] rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-2 text-xs font-semibold cursor-pointer"
               >
                 إلغاء
               </button>
@@ -1309,9 +1311,9 @@ export const LiveClassesPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setConfirmDeleteId(s.id)}
-              className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl sm:rounded-lg border border-red-200 dark:border-red-900/60 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
               حذف
             </button>
           ))}
@@ -1321,7 +1323,7 @@ export const LiveClassesPage: React.FC = () => {
   };
 
   return (
-    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">

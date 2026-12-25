@@ -585,11 +585,11 @@ export const LibraryPage: React.FC = () => {
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {Array.from({length: 6}).map((_, i) => (
-            <div key={i} className="h-32 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+            <div key={i} className="h-32 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
           ))}
         </div>
       ) : grouped.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-3">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-12 text-center space-y-3">
           <FileText className="w-8 h-8 text-slate-400 mx-auto" />
           <h2 className="text-base font-bold text-slate-900 dark:text-white">لا توجد ملفات مطابقة حاليًا</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -601,7 +601,7 @@ export const LibraryPage: React.FC = () => {
             {activeSubject !== 'all' && (
               <button
                 onClick={() => handleSelectSubject('all')}
-                className="mt-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                className="mt-2 min-h-[40px] rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 عرض كل المواد
               </button>
@@ -609,7 +609,7 @@ export const LibraryPage: React.FC = () => {
             {studentGradeId === null && gradeFilter !== 'all' && (
               <button
                 onClick={() => setGradeFilter('all')}
-                className="mt-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                className="mt-2 min-h-[40px] rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 عرض كل الصفوف الدراسية
               </button>
@@ -617,7 +617,7 @@ export const LibraryPage: React.FC = () => {
             {teacherFilter !== 'all' && (
               <button
                 onClick={() => setTeacherFilter('all')}
-                className="mt-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                className="mt-2 min-h-[40px] rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 عرض كل المعلمين
               </button>
@@ -628,10 +628,10 @@ export const LibraryPage: React.FC = () => {
         <div className="space-y-8">
           {grouped.map(([folderName, folderItems]) => (
             <section key={folderName} className="space-y-3">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200">
-                <FolderOpen className="w-4 h-4 text-[#0B57D0] dark:text-blue-400" />
-                <span>{folderName}</span>
-                <span className="text-xs font-normal text-slate-500 tabular-nums">· {folderItems.length} ملف</span>
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200 min-w-0">
+                <FolderOpen className="w-4 h-4 text-[#0B57D0] dark:text-blue-400 shrink-0" />
+                <span className="truncate">{folderName}</span>
+                <span className="text-xs font-normal text-slate-500 tabular-nums shrink-0">· {folderItems.length} ملف</span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -641,15 +641,15 @@ export const LibraryPage: React.FC = () => {
                   return (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4 hover:border-[#0B57D0] transition-colors"
+                      className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0 hover:border-[#0B57D0] transition-colors"
                     >
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                          <span>
+                      <div className="space-y-2 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="min-w-0 break-words">
                             {getCategoryLabel(item.category)} · {item.subject}
                           </span>
                           {isViewed && (
-                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 shrink-0">
                               <Check className="w-3.5 h-3.5" />
                               شُوهد
                             </span>
@@ -657,7 +657,7 @@ export const LibraryPage: React.FC = () => {
                         </div>
                         <button
                           onClick={() => void openFile(item)}
-                          className="text-right text-base font-bold text-slate-900 dark:text-white hover:text-[#0B57D0] dark:hover:text-blue-400 transition-colors cursor-pointer leading-snug"
+                          className="block w-full min-w-0 text-right text-base font-bold text-slate-900 dark:text-white hover:text-[#0B57D0] dark:hover:text-blue-400 transition-colors cursor-pointer leading-snug break-words"
                         >
                           {item.title}
                         </button>
@@ -665,7 +665,7 @@ export const LibraryPage: React.FC = () => {
                           {getGradeName(item.gradeId)} · {item.pagesCount} صفحة{item.fileSizeMb ? ` · ${item.fileSizeMb} MB` : ''}
                         </div>
                         {item.teacherName && (
-                          <div className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[11px] font-semibold text-[#0B57D0] dark:text-blue-300">
+                          <div className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[11px] font-semibold text-[#0B57D0] dark:text-blue-300 max-w-full truncate">
                             أ/ {item.teacherName}
                           </div>
                         )}
@@ -675,7 +675,7 @@ export const LibraryPage: React.FC = () => {
                         <div className="flex items-center gap-1.5">
                           <button
                             onClick={() => void openFile(item)}
-                            className="rounded-lg bg-[#0B57D0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer"
+                            className="min-h-[38px] rounded-xl sm:rounded-lg bg-[#0B57D0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer whitespace-nowrap"
                           >
                             فتح الملف
                           </button>
@@ -685,19 +685,20 @@ export const LibraryPage: React.FC = () => {
                               fileName: item.title,
                               ...(item.pagesCount > 0 ? {pages: String(item.pagesCount)} : {}),
                             }).toString()}`}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:border-[#0B57D0] transition-colors"
+                            className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:border-[#0B57D0] transition-colors shrink-0"
                             title="اطبع هذه الملزمة مباشرةً"
+                            aria-label="اطبع هذه الملزمة مباشرةً"
                           >
-                            <Printer className="w-3.5 h-3.5" />
+                            <Printer className="w-4 h-4" />
                           </Link>
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
                           {canAttemptOfflineCache(item.fileUrl) && (
                             <button
                               type="button"
                               disabled={cachingId === item.id}
                               onClick={() => void handleToggleOfflineCache(item)}
-                              className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded cursor-pointer transition-colors ${
+                              className={`inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
                                 offlineIds.has(item.id)
                                   ? 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
                                   : 'text-slate-500 dark:text-slate-400 hover:text-[#0B57D0] hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -710,7 +711,7 @@ export const LibraryPage: React.FC = () => {
                           )}
                           <button
                             onClick={() => handleToggleBookmark(item)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] cursor-pointer px-2 py-1"
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer px-2.5 py-1 whitespace-nowrap"
                             aria-label="حفظ في المفضلة"
                           >
                             {isSaved ? <BookmarkCheck className="w-4 h-4 text-[#0B57D0]" /> : <Bookmark className="w-4 h-4" />}
@@ -736,7 +737,7 @@ export const LibraryPage: React.FC = () => {
                                 }
                               }}
                               aria-label="إضافة لقائمة"
-                              className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1 text-[10px] font-semibold text-slate-600 dark:text-slate-300 max-w-[90px]"
+                              className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 max-w-[125px]"
                             >
                               <option value="">+ قائمة</option>
                               {collections.map((c) => (

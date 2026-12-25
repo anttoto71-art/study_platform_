@@ -420,8 +420,8 @@ export const NotificationsPage: React.FC = () => {
 
       <PushNotificationsPanel compact />
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {[
             {id: 'all', label: 'الكل'},
             ...(!isAdmin ? [{id: 'unread', label: unreadCount > 0 ? `غير مقروء (${unreadCount})` : 'غير مقروء'}] : []),
@@ -437,7 +437,7 @@ export const NotificationsPage: React.FC = () => {
               key={tab.id}
               type="button"
               onClick={() => setTypeFilter(tab.id)}
-              className={`rounded-lg border px-2.5 py-1 font-semibold cursor-pointer ${
+              className={`min-h-[36px] whitespace-nowrap shrink-0 rounded-xl sm:rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
                 typeFilter === tab.id
                   ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'
                   : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
@@ -450,7 +450,7 @@ export const NotificationsPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowPrefs((v) => !v)}
-          className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          className="min-h-[36px] w-full sm:w-auto shrink-0 rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
         >
           {showPrefs ? 'إخفاء التفضيلات' : 'تفضيلات وساعات الهدوء'}
         </button>
@@ -470,12 +470,12 @@ export const NotificationsPage: React.FC = () => {
       {loading ? (
         <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
       ) : visibleItems.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-2">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-12 text-center space-y-2">
           <Bell className="w-8 h-8 text-slate-400 mx-auto" />
           <h2 className="text-base font-bold text-slate-900 dark:text-white">لا توجد إشعارات حاليًا</h2>
         </div>
       ) : (
-        <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           {visibleItems.map((n) => {
             const isUnreadStudent = !isAdmin && !readIds.has(n.id);
             const isConfirmingDelete = confirmDeleteNotifId === n.id;
@@ -485,7 +485,7 @@ export const NotificationsPage: React.FC = () => {
                 id={`notif-card-${n.id}`}
                 key={n.id}
                 onClick={isAdmin ? undefined : () => void markRead(n.id)}
-                className={`p-5 transition-colors ${
+                className={`p-4 sm:p-5 transition-colors ${
                   isHighlighted
                     ? 'bg-amber-50/80 dark:bg-amber-950/30 ring-2 ring-inset ring-amber-400/70'
                     : isAdmin

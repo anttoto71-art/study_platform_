@@ -1399,22 +1399,22 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
   return (
     <div className="space-y-6">
       {/* KPI Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-4">
-          <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">طلبات جديدة</div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-amber-900 dark:text-amber-200">{pendingCount}</div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+        <div className="rounded-2xl sm:rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3.5 sm:p-4 min-w-0">
+          <div className="text-xs font-semibold text-amber-700 dark:text-amber-300 truncate">طلبات جديدة</div>
+          <div className="mt-0.5 text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-amber-900 dark:text-amber-200">{pendingCount}</div>
         </div>
-        <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/20 p-4">
-          <div className="text-xs font-semibold text-[#0B57D0] dark:text-blue-300">جاري الطباعة</div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{receivedCount}</div>
+        <div className="rounded-2xl sm:rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/20 p-3.5 sm:p-4 min-w-0">
+          <div className="text-xs font-semibold text-[#0B57D0] dark:text-blue-300 truncate">جاري الطباعة</div>
+          <div className="mt-0.5 text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{receivedCount}</div>
         </div>
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-4">
-          <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">جاهز للاستلام</div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-emerald-800 dark:text-emerald-200">{readyCount}</div>
+        <div className="rounded-2xl sm:rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3.5 sm:p-4 min-w-0">
+          <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 truncate">جاهز للاستلام</div>
+          <div className="mt-0.5 text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-emerald-800 dark:text-emerald-200">{readyCount}</div>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="text-xs font-semibold text-slate-500">منتجات معروضة</div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{visibleProducts.length}</div>
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
+          <div className="text-xs font-semibold text-slate-500 truncate">منتجات معروضة</div>
+          <div className="mt-0.5 text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{visibleProducts.length}</div>
         </div>
       </div>
 
@@ -1426,42 +1426,42 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
       />
 
       {/* Sub-navigation */}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-nowrap sm:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-0.5 max-w-full">
         <button
           type="button"
           onClick={() => setInnerTab('orders')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+          className={`inline-flex items-center gap-2 rounded-xl sm:rounded-lg px-3.5 sm:px-4 py-2 min-h-[38px] text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
             innerTab === 'orders'
               ? 'bg-[#0B57D0] text-white'
               : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
           }`}
         >
-          <Printer className="w-4 h-4" />
+          <Printer className="w-4 h-4 shrink-0" />
           طلبات الطباعة ({orders.length})
         </button>
         <button
           type="button"
           onClick={() => setInnerTab('products')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+          className={`inline-flex items-center gap-2 rounded-xl sm:rounded-lg px-3.5 sm:px-4 py-2 min-h-[38px] text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
             innerTab === 'products'
               ? 'bg-[#0B57D0] text-white'
               : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
           }`}
         >
-          <ShoppingBag className="w-4 h-4" />
+          <ShoppingBag className="w-4 h-4 shrink-0" />
           المنتجات والأسعار ({visibleProducts.length})
         </button>
         {isFullAdmin && (
           <button
             type="button"
             onClick={() => setInnerTab('messages')}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+            className={`inline-flex items-center gap-2 rounded-xl sm:rounded-lg px-3.5 sm:px-4 py-2 min-h-[38px] text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
               innerTab === 'messages'
                 ? 'bg-[#0B57D0] text-white'
                 : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
             }`}
           >
-            <MessageCircle className="w-4 h-4" />
+            <MessageCircle className="w-4 h-4 shrink-0" />
             المحادثات ({chatThreads.length})
             {unreadChatCount > 0 && (
               <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono text-white">
@@ -1473,13 +1473,13 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         <button
           type="button"
           onClick={() => setInnerTab('info')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+          className={`inline-flex items-center gap-2 rounded-xl sm:rounded-lg px-3.5 sm:px-4 py-2 min-h-[38px] text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
             innerTab === 'info'
               ? 'bg-[#0B57D0] text-white'
               : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
           }`}
         >
-          <Phone className="w-4 h-4" />
+          <Phone className="w-4 h-4 shrink-0" />
           رقم وبيانات المكتبة
         </button>
       </div>

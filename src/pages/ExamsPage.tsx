@@ -400,20 +400,20 @@ export const ExamsPage: React.FC = () => {
             return (
               <div
                 key={ex.id}
-                className={`rounded-xl border bg-white dark:bg-slate-900 p-6 flex flex-col justify-between gap-5 transition-colors ${
+                className={`rounded-2xl sm:rounded-xl border bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col justify-between gap-4 sm:gap-5 min-w-0 transition-colors ${
                   isTimed && !isExpired && !isUpcoming && !alreadyEntered
                     ? 'border-emerald-500 ring-1 ring-emerald-500/20'
                     : 'border-slate-200 dark:border-slate-800 hover:border-[#0B57D0]'
                 }`}
               >
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span>
+                <div className="space-y-2 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="min-w-0 break-words">
                       {getExamTypeLabel(ex.examType)} · {ex.subject}
                     </span>
                     {isTimed && (
                       <span
-                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-bold ${
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-bold shrink-0 ${
                           alreadyEntered
                             ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                             : isUpcoming
@@ -428,26 +428,26 @@ export const ExamsPage: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">{ex.title}</h2>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-3 tabular-nums pt-1">
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug break-words">{ex.title}</h2>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums pt-0.5">
                     <span>{getGradeName(ex.gradeId)}</span>
-                    <span>·</span>
+                    <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1">
                       <Clock className="w-3.5 h-3.5" />
                       {ex.durationMinutes} دقيقة
                     </span>
-                    <span>·</span>
+                    <span aria-hidden="true">·</span>
                     <span>{ex.questionsCount} سؤال</span>
-                    <span>·</span>
+                    <span aria-hidden="true">·</span>
                     <span>{ex.totalMarks} درجة</span>
                   </div>
                   {ex.teacherName && (
-                    <div className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[11px] font-semibold text-[#0B57D0] dark:text-blue-300">
+                    <div className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[11px] font-semibold text-[#0B57D0] dark:text-blue-300 max-w-full truncate">
                       أ/ {ex.teacherName}
                     </div>
                   )}
                   {isTimed && (
-                    <div className="mt-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
+                    <div className="mt-2 rounded-xl sm:rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5 tabular-nums">
                       <div>من: {formatWindow(ex.availableFromMs!)}</div>
                       <div>إلى: {formatWindow(ex.availableUntilMs!)}</div>
                       <div className="font-semibold text-amber-700 dark:text-amber-400">
@@ -461,46 +461,46 @@ export const ExamsPage: React.FC = () => {
                   attemptByExam.get(ex.id) ? (
                     <Link
                       to={`/results/${attemptByExam.get(ex.id)}`}
-                      className="inline-flex items-center justify-center gap-2 rounded-lg border border-[#0B57D0] bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/40 px-4 py-2.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg border border-[#0B57D0] bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/40 px-4 py-2.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
                     >
                       مراجعة النتيجة والتفاصيل
-                      <ArrowLeft className="w-4 h-4" />
+                      <ArrowLeft className="w-4 h-4 shrink-0" />
                     </Link>
                   ) : (
                     <button
                       type="button"
                       disabled
-                      className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-200 dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-slate-200 dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed"
                     >
-                      <Lock className="w-4 h-4" />
+                      <Lock className="w-4 h-4 shrink-0" />
                       تم دخول الامتحان مسبقًا
                     </button>
                   )
                 ) : isUpcoming && !isAdmin ? (
                   <Link
                     to={`/exams/${ex.id}`}
-                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40 px-4 py-2.5 text-sm font-semibold text-amber-900 dark:text-amber-200"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40 px-4 py-2.5 text-sm font-semibold text-amber-900 dark:text-amber-200"
                   >
-                    <Clock className="w-4 h-4" />
-                    يبدأ خلال <span className="font-mono" dir="ltr">{formatShortLeft(ex.availableFromMs! - nowMs)}</span>
+                    <Clock className="w-4 h-4 shrink-0" />
+                    يبدأ خلال <span className="font-mono tabular-nums" dir="ltr">{formatShortLeft(ex.availableFromMs! - nowMs)}</span>
                   </Link>
                 ) : isExpired && !isAdmin ? (
                   <button
                     type="button"
                     disabled
-                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-200 dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-slate-200 dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed"
                   >
                     انتهى موعد الامتحان
                   </button>
                 ) : (
                   <Link
                     to={`/exams/${ex.id}`}
-                    className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition-colors ${
+                    className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition-colors ${
                       isTimed ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-[#0B57D0] hover:bg-[#0842A0]'
                     }`}
                   >
                     {isTimed ? 'بدء الامتحان المؤقت' : 'بدء الامتحان'}
-                    <ArrowLeft className="w-4 h-4" />
+                    <ArrowLeft className="w-4 h-4 shrink-0" />
                   </Link>
                 )}
               </div>

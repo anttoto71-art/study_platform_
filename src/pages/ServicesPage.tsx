@@ -70,13 +70,13 @@ export const ServicesPage: React.FC = () => {
   return (
     <main className="mx-auto max-w-7xl px-4 sm:px-6 py-5 sm:py-12 space-y-8 sm:space-y-14">
       {/* Intro Highlights */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-10 space-y-6">
-        <div className="max-w-3xl space-y-3">
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-10 space-y-5 sm:space-y-6">
+        <div className="max-w-3xl space-y-2.5 sm:space-y-3">
           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B57D0] dark:text-blue-400">
-            <Sparkles className="w-4 h-4" />
+            <Sparkles className="w-4 h-4 shrink-0" />
             خدمات متكاملة للتعليم الحديث
           </div>
-          <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white leading-tight">
+          <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white leading-tight">
             كل ما يحتاجه الطالب والمعلم ومكتبة الطباعة في منصة واحدة
           </h1>
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -84,7 +84,7 @@ export const ServicesPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 pt-1 sm:pt-2">
           {[
             {icon: CheckCircle2, title: 'تصحيح فوري وذكي', desc: 'نتائج لحظية للموضوعي وتصحيح AI للمقالي مع مراجعة المعلم.'},
             {icon: ShieldCheck, title: 'حماية وخصوصية', desc: 'عزل كامل لبيانات الطلاب مع علامة مائية لحماية الملازم.'},
@@ -94,9 +94,9 @@ export const ServicesPage: React.FC = () => {
             return (
               <div
                 key={feat.title}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 p-4 space-y-1.5"
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 p-3.5 sm:p-4 space-y-1.5 min-w-0"
               >
-                <Icon className="w-5 h-5 text-[#0B57D0] dark:text-blue-400" />
+                <Icon className="w-5 h-5 text-[#0B57D0] dark:text-blue-400 shrink-0" />
                 <div className="text-sm font-bold text-slate-900 dark:text-white">{feat.title}</div>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{feat.desc}</p>
               </div>
@@ -109,36 +109,36 @@ export const ServicesPage: React.FC = () => {
       <RoleShowcase />
 
       {/* Onboarding Steps per Role */}
-      <section className="space-y-5">
+      <section className="space-y-4 sm:space-y-5">
         <div className="space-y-1">
-          <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white">كيف تبدأ في 3 خطوات؟</h2>
+          <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">كيف تبدأ في 3 خطوات؟</h2>
           <p className="text-sm text-slate-600 dark:text-slate-400">خطوات واضحة للانضمام حسب دورك داخل المنصة.</p>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
           {ONBOARDING_STEPS.map((group) => (
             <div
               key={group.title}
-              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between gap-5"
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col justify-between gap-4 sm:gap-5 min-w-0"
             >
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">{group.title}</h3>
-                <ol className="space-y-3 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+              <div className="space-y-3 sm:space-y-4">
+                <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">{group.title}</h3>
+                <ol className="space-y-2.5 sm:space-y-3 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
                   {group.steps.map((s, idx) => (
                     <li key={s} className="flex items-start gap-2.5">
                       <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-50 dark:bg-blue-950/50 text-[11px] font-bold font-mono text-[#0B57D0] dark:text-blue-400">
                         {idx + 1}
                       </span>
-                      <span className="leading-relaxed">{s}</span>
+                      <span className="leading-relaxed min-w-0">{s}</span>
                     </li>
                   ))}
                 </ol>
               </div>
               <Link
                 to={group.cta.to}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 {group.cta.label}
-                <ArrowLeft className="w-3.5 h-3.5" />
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
               </Link>
             </div>
           ))}
@@ -146,9 +146,9 @@ export const ServicesPage: React.FC = () => {
       </section>
 
       {/* FAQ Accordion */}
-      <section className="max-w-4xl mx-auto space-y-5">
+      <section className="max-w-4xl mx-auto space-y-4 sm:space-y-5">
         <div className="text-center space-y-1">
-          <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white">الأسئلة الشائعة</h2>
+          <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">الأسئلة الشائعة</h2>
           <p className="text-sm text-slate-600 dark:text-slate-400">إجابات سريعة لأكثر الأسئلة التي تصلنا.</p>
         </div>
         <div className="space-y-2.5">
@@ -157,20 +157,20 @@ export const ServicesPage: React.FC = () => {
             return (
               <div
                 key={faq.q}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
               >
                 <button
                   type="button"
                   onClick={() => setOpenFaq(isOpen ? null : idx)}
-                  className="w-full flex items-center justify-between gap-4 px-5 py-4 text-right text-sm font-bold text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
+                  className="w-full min-h-[52px] flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 text-right text-sm font-bold text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
                 >
-                  <span>{faq.q}</span>
+                  <span className="min-w-0 leading-snug">{faq.q}</span>
                   <ChevronDown
                     className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
                   />
                 </button>
                 {isOpen && (
-                  <div className="px-5 pb-4 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed border-t border-slate-100 dark:border-slate-800 pt-3">
+                  <div className="px-4 sm:px-5 pb-4 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed border-t border-slate-100 dark:border-slate-800 pt-3">
                     {faq.a}
                   </div>
                 )}

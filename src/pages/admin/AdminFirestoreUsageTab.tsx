@@ -507,12 +507,12 @@ export const AdminFirestoreUsageTab: React.FC = () => {
           return (
             <div
               key={card.label}
-              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4"
+              className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0"
             >
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug">
                 {card.label}
               </div>
-              <div className={`mt-1 text-2xl font-extrabold tabular-nums ${card.text}`}>
+              <div className={`mt-1 text-xl sm:text-2xl font-extrabold tabular-nums ${card.text}`}>
                 {card.value.toLocaleString('en-US')}
               </div>
               {card.limit > 0 ? (
@@ -520,7 +520,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
                   <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                     <div className={`h-full rounded-full ${card.color}`} style={{width: `${pct}%`}} />
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     <span>{formatPct(card.value, card.limit)} من الحد</span>
                     <span>/ {card.limit.toLocaleString('en-US')}</span>
                   </div>
@@ -536,9 +536,9 @@ export const AdminFirestoreUsageTab: React.FC = () => {
       </div>
 
       {/* 24-Hour Pacific Time Graph */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+      <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div>
+          <div className="min-w-0">
             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
               منحنى الاستهلاك بالساعة (24 ساعة بتوقيت Pacific Time)
             </h3>
@@ -548,7 +548,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
                 : 'يعرض نشاط العمليات المرصودة من هذا المتصفح لحظة بلحظة. للأرقام الإجمالية لكل المستخدمين استخدم زر Firebase Console أعلاه.'}
             </p>
           </div>
-          <div className="flex items-center gap-3 text-[11px] font-bold">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold">
             <span className="inline-flex items-center gap-1 text-[#0B57D0]">
               <span className="w-2.5 h-2.5 rounded-full bg-[#0B57D0]" /> قراءات
             </span>
@@ -561,7 +561,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
           </div>
         </div>
 
-        <div className="h-72 w-full" dir="ltr">
+        <div className="h-56 sm:h-72 w-full" dir="ltr">
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={chartData} margin={{top: 8, right: 12, left: -12, bottom: 0}}>
               <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
@@ -610,7 +610,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
 
       {/* Top Sources & Active Protections */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
           <h3 className="text-sm font-extrabold text-slate-900 dark:text-white mb-3">
             أكثر المصادر استهلاكًا اليوم
           </h3>
@@ -622,11 +622,11 @@ export const AdminFirestoreUsageTab: React.FC = () => {
             <div className="space-y-2.5">
               {topSources.map(([name, count]) => (
                 <div key={name} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 truncate" dir="ltr">
+                  <div className="flex items-center justify-between gap-2 text-xs min-w-0">
+                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 truncate min-w-0" dir="ltr">
                       {name}
                     </span>
-                    <span className="font-extrabold text-slate-900 dark:text-white tabular-nums">
+                    <span className="font-extrabold text-slate-900 dark:text-white tabular-nums shrink-0">
                       {count.toLocaleString('en-US')}
                     </span>
                   </div>
@@ -642,7 +642,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
           )}
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
           <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 mb-3">
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
             طبقات التوفير والحماية المفعّلة

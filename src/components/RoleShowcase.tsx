@@ -95,14 +95,14 @@ export const RoleShowcase: React.FC = () => {
         {roles.map((role) => (
           <article
             key={role.id}
-            className="group grid grid-cols-1 md:grid-cols-12 items-stretch rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden hover:border-[#0B57D0]/60 transition-colors"
+            className="group grid grid-cols-1 md:grid-cols-12 items-stretch rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden hover:border-[#0B57D0]/60 transition-colors min-w-0"
           >
-            <div className="md:col-span-5 lg:col-span-4 aspect-[4/3] md:aspect-auto md:h-[196px] overflow-hidden bg-slate-100 dark:bg-slate-800">
+            <div className="md:col-span-5 lg:col-span-4 aspect-[16/10] md:aspect-auto md:h-[196px] overflow-hidden bg-slate-100 dark:bg-slate-800">
               <RoleImage src={role.image} alt={role.alt} fallbackIcon={role.fallbackIcon} />
             </div>
 
-            <div className="md:col-span-7 lg:col-span-8 p-5 sm:p-6 flex flex-col justify-center gap-2.5 min-w-0">
-              <h3 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+            <div className="md:col-span-7 lg:col-span-8 p-4 sm:p-6 flex flex-col justify-center gap-2 min-w-0">
+              <h3 className="text-base sm:text-xl font-extrabold text-slate-900 dark:text-white">
                 {role.title}
               </h3>
               <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed max-w-2xl">
@@ -114,10 +114,10 @@ export const RoleShowcase: React.FC = () => {
               <div className="pt-1">
                 <Link
                   to={role.to}
-                  className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap"
                 >
                   {role.ctaLabel}
-                  <ArrowLeft className="w-4 h-4" />
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
                 </Link>
               </div>
             </div>

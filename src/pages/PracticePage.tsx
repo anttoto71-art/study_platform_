@@ -196,11 +196,11 @@ export const PracticePage: React.FC = () => {
         label="تصفية التدريب حسب المادة:"
       />
 
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 text-xs">
         <button
           type="button"
           onClick={() => setSrFilter('all')}
-          className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+          className={`min-h-[38px] whitespace-nowrap shrink-0 rounded-xl sm:rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
             srFilter === 'all'
               ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300'
               : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
@@ -211,7 +211,7 @@ export const PracticePage: React.FC = () => {
         <button
           type="button"
           onClick={() => setSrFilter('due')}
-          className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+          className={`min-h-[38px] whitespace-nowrap shrink-0 rounded-xl sm:rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
             srFilter === 'due'
               ? 'border-amber-500 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
               : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
@@ -222,7 +222,7 @@ export const PracticePage: React.FC = () => {
         <button
           type="button"
           onClick={() => setSrFilter('repeated')}
-          className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+          className={`min-h-[38px] whitespace-nowrap shrink-0 rounded-xl sm:rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
             srFilter === 'repeated'
               ? 'border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
               : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
@@ -235,7 +235,7 @@ export const PracticePage: React.FC = () => {
       {loading ? (
         <div className="h-48 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
       ) : visibleMistakes.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-3">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-12 text-center space-y-3">
           <CheckCircle2 className="w-9 h-9 text-emerald-600 mx-auto" />
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">
             {subjectFilter === 'all' ? 'لا توجد أخطاء معلّقة حاليًا' : `لا توجد أخطاء معلّقة في مادة ${subjectFilter}`}
@@ -274,11 +274,11 @@ export const PracticePage: React.FC = () => {
             return (
               <section
                 key={m.id}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
+                className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 min-w-0"
               >
                 <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       <span>سؤال {idx + 1} · {m.subject} · تكرر الخطأ {m.wrongCount} مرة</span>
                       {(() => {
                         const sr = getSrStageLabel(m.id);
@@ -297,7 +297,7 @@ export const PracticePage: React.FC = () => {
                         );
                       })()}
                     </div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white leading-relaxed">{m.prompt}</h2>
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-relaxed break-words">{m.prompt}</h2>
                   </div>
                 </div>
 
@@ -309,7 +309,7 @@ export const PracticePage: React.FC = () => {
                         type="button"
                         disabled={isChecked && isOk}
                         onClick={() => setAnswers((p) => ({...p, [m.id]: opt}))}
-                        className={`text-right rounded-lg border px-4 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
+                        className={`min-h-[46px] text-right rounded-xl sm:rounded-lg border px-4 py-2.5 text-sm font-medium cursor-pointer transition-colors break-words ${
                           answers[m.id] === opt
                             ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300 font-semibold'
                             : 'border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -324,26 +324,28 @@ export const PracticePage: React.FC = () => {
                     {orderItems.map((it, itemIdx) => (
                       <div
                         key={`${it}_${itemIdx}`}
-                        className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm"
+                        className="flex items-center justify-between gap-3 rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm min-w-0"
                       >
-                        <span className="text-slate-900 dark:text-white">
+                        <span className="text-slate-900 dark:text-white min-w-0 break-words">
                           <span className="font-mono text-xs text-slate-500 ml-2">{itemIdx + 1}.</span>
                           {it}
                         </span>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             onClick={() => moveOrder(m, itemIdx, -1)}
                             disabled={itemIdx === 0 || (isChecked && isOk)}
-                            className="p-1 rounded border border-slate-300 dark:border-slate-600 disabled:opacity-30 cursor-pointer"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 dark:border-slate-600 disabled:opacity-30 cursor-pointer"
+                            aria-label="نقل لأعلى"
                           >
-                            <ArrowUp className="w-3.5 h-3.5" />
+                            <ArrowUp className="w-4 h-4" />
                           </button>
                           <button
                             onClick={() => moveOrder(m, itemIdx, 1)}
                             disabled={itemIdx === orderItems.length - 1 || (isChecked && isOk)}
-                            className="p-1 rounded border border-slate-300 dark:border-slate-600 disabled:opacity-30 cursor-pointer"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 dark:border-slate-600 disabled:opacity-30 cursor-pointer"
+                            aria-label="نقل لأسفل"
                           >
-                            <ArrowDown className="w-3.5 h-3.5" />
+                            <ArrowDown className="w-4 h-4" />
                           </button>
                         </div>
                       </div>
@@ -356,7 +358,7 @@ export const PracticePage: React.FC = () => {
                     type="button"
                     disabled={isChecked && isOk}
                     onClick={() => void checkAnswer(m)}
-                    className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer"
+                    className="min-h-[42px] w-full sm:w-auto rounded-xl sm:rounded-lg bg-[#0B57D0] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-50 cursor-pointer"
                   >
                     تحقق من الإجابة
                   </button>

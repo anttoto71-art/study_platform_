@@ -42,7 +42,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
   return (
     <section
       aria-label={title}
-      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
+      className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 min-w-0"
     >
       <div className="flex items-start gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3">
         <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/50 text-[#0B57D0] dark:text-blue-400 mt-0.5">
@@ -64,24 +64,24 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
           <span>{emptyText}</span>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-3.5">
           {items.map((item) => {
             const tone: SuggestionTone = item.tone || 'primary';
             const inner = (
               <>
                 <div className="space-y-1.5 min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     <span className={`h-2 w-2 rounded-full shrink-0 ${TONE_ACCENT[tone]}`} aria-hidden="true" />
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug break-words min-w-0">
                       {item.title}
                     </h3>
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pr-4">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pr-4 break-words">
                     {item.description}
                   </p>
                 </div>
                 <div
-                  className={`inline-flex items-center gap-1 text-xs font-bold pt-2 pr-4 whitespace-nowrap ${TONE_CTA[tone]}`}
+                  className={`inline-flex min-h-[28px] items-center gap-1 text-xs font-bold pt-2 pr-4 whitespace-nowrap ${TONE_CTA[tone]}`}
                 >
                   <span>{item.ctaLabel}</span>
                   <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
@@ -90,7 +90,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
             );
 
             const cls =
-              'group flex flex-col justify-between gap-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 text-right hover:border-[#0B57D0]/50 dark:hover:border-blue-500/50 transition-colors';
+              'group flex flex-col justify-between gap-2 min-w-0 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4 text-right hover:border-[#0B57D0]/50 dark:hover:border-blue-500/50 transition-colors';
 
             if (item.onClick) {
               return (

@@ -506,49 +506,49 @@ export const AdminMonitorTab: React.FC<Props> = ({
       )}
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 sm:gap-3">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
           <div className="text-xs text-slate-500 flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5" />
-            إجمالي الطلاب
+            <Users className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">إجمالي الطلاب</span>
           </div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+          <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
             {counts.total}
           </div>
         </div>
-        <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30 p-4">
+        <div className="rounded-2xl sm:rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30 p-3.5 sm:p-4 min-w-0">
           <div className="text-xs text-blue-800 dark:text-blue-300 flex items-center gap-1.5">
-            <Timer className="w-3.5 h-3.5" />
-            يحلّون الآن
+            <Timer className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">يحلّون الآن</span>
           </div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-300 mt-1">
+          <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-300 mt-1">
             {counts.in_progress}
           </div>
         </div>
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/60 dark:bg-emerald-950/30 p-4">
+        <div className="rounded-2xl sm:rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/60 dark:bg-emerald-950/30 p-3.5 sm:p-4 min-w-0">
           <div className="text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            أنهوا وسلّموا
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">أنهوا وسلّموا</span>
           </div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-300 mt-1">
+          <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-300 mt-1">
             {counts.finished}
           </div>
         </div>
-        <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/30 p-4">
+        <div className="rounded-2xl sm:rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/30 p-3.5 sm:p-4 min-w-0">
           <div className="text-xs text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-            <Lock className="w-3.5 h-3.5" />
-            دخلوا ولم يسلّموا
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">دخلوا ولم يسلّموا</span>
           </div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-amber-700 dark:text-amber-300 mt-1">
+          <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-amber-700 dark:text-amber-300 mt-1">
             {counts.left_without_submit}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 col-span-2 lg:col-span-1">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 col-span-2 xl:col-span-1 min-w-0">
           <div className="text-xs text-slate-500 flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5" />
-            لم يدخلوا بعد
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">لم يدخلوا بعد</span>
           </div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-700 dark:text-slate-300 mt-1">
+          <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-700 dark:text-slate-300 mt-1">
             {counts.not_entered}
           </div>
         </div>
@@ -556,7 +556,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
 
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-900">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 p-1 rounded-xl sm:rounded-lg bg-slate-100 dark:bg-slate-900 w-full sm:w-auto overflow-x-auto no-scrollbar">
           {(
             [
               {id: 'all', label: `الكل (${counts.total})`},
@@ -570,7 +570,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
               key={f.id}
               type="button"
               onClick={() => setFilter(f.id)}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+              className={`min-h-[36px] shrink-0 rounded-lg sm:rounded-md px-2.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 filter === f.id
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400'

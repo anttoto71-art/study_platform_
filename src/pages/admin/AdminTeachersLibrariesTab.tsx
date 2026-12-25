@@ -411,59 +411,59 @@ export const AdminTeachersLibrariesTab: React.FC<AdminTeachersLibrariesTabProps>
       </div>
 
       {/* KPI Summary */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-            <GraduationCap className="w-4 h-4 text-[#0B57D0]" />
-            المعلمون
+            <GraduationCap className="w-4 h-4 text-[#0B57D0] shrink-0" />
+            <span className="truncate">المعلمون</span>
           </div>
-          <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+          <div className="mt-1 text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
             {totals.teacherCount}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
             {totals.activeTeachers} نشط حاليًا
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-            <BookOpen className="w-4 h-4 text-emerald-600" />
-            نشاط المعلمين
+            <BookOpen className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="truncate">نشاط المعلمين</span>
           </div>
-          <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+          <div className="mt-1 text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
             {totals.teacherFiles + totals.teacherExams + totals.teacherSessions}
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
             {totals.teacherFiles} ملف · {totals.teacherExams} امتحان · {totals.teacherSessions} حصة
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-            <Store className="w-4 h-4 text-indigo-600" />
-            المكتبات
+            <Store className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span className="truncate">المكتبات</span>
           </div>
-          <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+          <div className="mt-1 text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
             {totals.libraryCount}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
             {totals.activeLibraries} نشطة حاليًا
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-            <Printer className="w-4 h-4 text-amber-600" />
-            طلبات الطباعة والمنتجات
+            <Printer className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="truncate">طلبات الطباعة</span>
           </div>
-          <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+          <div className="mt-1 text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
             {totals.libOrders}
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
             {totals.libPendingOrders} معلّق · {totals.libProducts} منتج
           </div>
         </div>
       </div>
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-fit">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full sm:w-fit overflow-x-auto no-scrollbar">
         {(
           [
             {id: 'all', label: `الكل (${totals.teacherCount + totals.libraryCount})`},
@@ -475,7 +475,7 @@ export const AdminTeachersLibrariesTab: React.FC<AdminTeachersLibrariesTabProps>
             key={item.id}
             type="button"
             onClick={() => setFilter(item.id)}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+            className={`min-h-[36px] whitespace-nowrap shrink-0 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
               filter === item.id
                 ? 'bg-white dark:bg-slate-800 text-[#0B57D0] dark:text-blue-400 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -511,7 +511,7 @@ export const AdminTeachersLibrariesTab: React.FC<AdminTeachersLibrariesTabProps>
                 return (
                   <article
                     key={member.uid}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                    className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden min-w-0"
                   >
                     <div className="p-4 sm:p-5 space-y-4">
                       <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
@@ -876,7 +876,7 @@ export const AdminTeachersLibrariesTab: React.FC<AdminTeachersLibrariesTabProps>
                 return (
                   <article
                     key={entry.uid}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                    className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden min-w-0"
                   >
                     <div className="p-4 sm:p-5 space-y-4">
                       <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">

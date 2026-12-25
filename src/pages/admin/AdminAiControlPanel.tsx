@@ -459,16 +459,16 @@ export const AdminAiControlPanel: React.FC<Props> = ({
       )}
 
       {/* Single Clean 4-KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
           <div className="text-xs text-slate-500">المفاتيح الجاهزة</div>
           <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums">
-            <span className="text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+            <span className="text-xl sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400">
               {status ? status.pool.available : '—'}
             </span>
             <span className="text-sm text-slate-400">/ {status ? status.pool.total : '—'}</span>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
+          <div className="mt-1 text-[11px] text-slate-500 leading-snug">
             {status
               ? status.pool.coolingDown > 0 || status.pool.manuallyDisabled > 0
                 ? `${status.pool.coolingDown} تهدئة · ${status.pool.manuallyDisabled} موقوف`
@@ -477,29 +477,29 @@ export const AdminAiControlPanel: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
           <div className="text-xs text-slate-500">المفتاح النشط الآن</div>
-          <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-2xl font-bold text-[#0B57D0] dark:text-blue-400">
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono tabular-nums">
+            <span className="text-xl sm:text-2xl font-bold text-[#0B57D0] dark:text-blue-400">
               {status?.pool.lastActiveKeyIndex ? `#${status.pool.lastActiveKeyIndex}` : '—'}
             </span>
             <span className="text-[11px] text-slate-400 font-sans">
               التالي: {status?.pool.nextKeyIndex ? `#${status.pool.nextKeyIndex}` : '—'}
             </span>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
+          <div className="mt-1 text-[11px] text-slate-500 leading-snug">
             {status?.pool.pinnedKeyIndex
               ? `مثبّت يدوياً على #${status.pool.pinnedKeyIndex}`
               : 'توزيع تلقائي بالتناوب'}
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>الحد اليومي</span>
-            {status && <span className="font-mono tabular-nums">{status.aiUsagePct}%</span>}
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+            <span className="truncate">الحد اليومي</span>
+            {status && <span className="font-mono tabular-nums shrink-0">{status.aiUsagePct}%</span>}
           </div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
+          <div className="mt-1 font-mono tabular-nums text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
             {status ? `${status.aiUsedToday}` : aiStats.total}
             <span className="text-sm font-normal text-slate-400">
               {status ? ` / ${status.aiDailyLimit || '∞'}` : ' نداء'}
@@ -519,12 +519,12 @@ export const AdminAiControlPanel: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 min-w-0">
           <div className="text-xs text-slate-500">التوكنز المستهلكة</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+          <div className="mt-1 text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white truncate">
             {status ? formatNum(status.totals.totalTokens) : `${aiStats.avgLatency}ms`}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums break-words">
             {status
               ? `نجح ${formatNum(status.totals.successCalls)} · فشل ${formatNum(status.totals.failedCalls)} · اليوم ${formatNum(status.totals.todayTokens)}`
               : `نجح ${aiStats.ok} · فشل ${aiStats.failed}`}

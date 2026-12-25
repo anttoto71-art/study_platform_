@@ -1873,7 +1873,7 @@ export const PrintCenterPage: React.FC = () => {
               ))}
             </div>
           ) : filteredProducts.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
+            <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-10 text-center space-y-2">
               <ShoppingBag className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
               <div className="font-bold text-slate-800 dark:text-slate-100">
                 لا توجد منتجات معروضة في {selectedLibrary.name} حاليًا
@@ -1899,7 +1899,7 @@ export const PrintCenterPage: React.FC = () => {
                 return (
                   <article
                     key={p.id}
-                    className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                    className="flex flex-col rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden min-w-0"
                   >
                     {imgSrc && (
                       <div className="h-44 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -1911,20 +1911,20 @@ export const PrintCenterPage: React.FC = () => {
                         />
                       </div>
                     )}
-                    <div className="p-4 flex-1 flex flex-col gap-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <div className="p-4 flex-1 flex flex-col gap-2 min-w-0">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 min-w-0 break-words">
                           {p.category}
                         </span>
-                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${stockClass}`}>
+                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md shrink-0 ${stockClass}`}>
                           {PRODUCT_STOCK_LABELS[stockKey]}
                         </span>
                       </div>
-                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug break-words">
                         {p.title}
                       </h3>
                       {p.description && (
-                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed flex-1">
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed flex-1 break-words">
                           {p.description}
                         </p>
                       )}
@@ -1939,9 +1939,9 @@ export const PrintCenterPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openChatWithLibrary(selectedLibrary)}
-                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-1.5 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/50 cursor-pointer"
+                            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl sm:rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-2 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/50 cursor-pointer"
                           >
-                            <MessageCircle className="w-3.5 h-3.5" />
+                            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                             احجز / استفسر عن التوفر
                           </button>
                         )}
@@ -1962,22 +1962,22 @@ export const PrintCenterPage: React.FC = () => {
       {!isLibrarian && detailTab === 'orders' && (
         <section className="space-y-4">
           {!user ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">
+            <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 text-center space-y-3">
               <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                 سجّل الدخول لعرض طلبات الطباعة الخاصة بك.
               </p>
               <button
                 type="button"
                 onClick={() => void loginWithGoogle()}
-                className="rounded-lg bg-[#0B57D0] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                className="min-h-[42px] rounded-xl sm:rounded-lg bg-[#0B57D0] px-5 py-2 text-sm font-bold text-white cursor-pointer"
               >
                 تسجيل الدخول
               </button>
             </div>
           ) : loadingOrders ? (
-            <div className="h-40 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+            <div className="h-40 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
           ) : libraryOrders.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-3">
+            <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-10 text-center space-y-3">
               <Package className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
               <div className="font-bold text-slate-800 dark:text-slate-100">
                 لا توجد لك طلبات طباعة في {selectedLibrary.name} بعد
@@ -1985,7 +1985,7 @@ export const PrintCenterPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setDetailTab('upload')}
-                className="rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                className="min-h-[40px] rounded-xl sm:rounded-lg bg-[#0B57D0] px-4 py-2 text-xs font-bold text-white cursor-pointer"
               >
                 رفع ملف للطباعة
               </button>
@@ -1995,10 +1995,10 @@ export const PrintCenterPage: React.FC = () => {
               {libraryOrders.map((order) => (
                 <div
                   key={order.id}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3"
+                  className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 min-w-0"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white break-words">
                           {order.fileName}
@@ -2014,7 +2014,7 @@ export const PrintCenterPage: React.FC = () => {
                           </span>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                         <span>{order.copies} نسخة</span>
                         {order.pagesCount ? <span>· {order.pagesCount} صفحة</span> : null}
                         <span>· {order.colorMode === 'color' ? 'ألوان' : 'أبيض وأسود'}</span>
@@ -2032,7 +2032,7 @@ export const PrintCenterPage: React.FC = () => {
                               className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-2 py-0.5 text-[11px] text-slate-700 dark:text-slate-200 max-w-full"
                             >
                               <span className="font-mono text-slate-400">{idx + 1}.</span>
-                              <span className="truncate max-w-[180px]">{f.fileName}</span>
+                              <span className="truncate max-w-[160px] sm:max-w-[180px]">{f.fileName}</span>
                               <span className="text-[10px] font-bold text-[#0B57D0] dark:text-blue-400">
                                 {getFileTypeLabel(f.fileMimeType, f.fileName)}
                               </span>
@@ -2072,7 +2072,7 @@ export const PrintCenterPage: React.FC = () => {
                   </div>
 
                   {order.status !== 'cancelled' && (
-                    <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    <div className="grid grid-cols-4 gap-1 sm:gap-1.5 pt-1">
                       {[
                         {key: 'pending', label: 'مُرسل'},
                         {key: 'received', label: 'تم الاستلام'},
