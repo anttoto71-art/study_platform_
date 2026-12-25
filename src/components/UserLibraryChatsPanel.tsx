@@ -460,7 +460,7 @@ export const UserLibraryChatsPanel: React.FC<Props> = ({
       {/* Sidebar: library threads list */}
       <aside
         className={`flex flex-col border-l border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60 ${
-          activeTarget ? 'hidden sm:flex sm:w-[255px] sm:shrink-0' : 'flex w-full sm:w-[255px] sm:shrink-0'
+          activeTarget ? 'hidden sm:flex sm:w-[275px] sm:shrink-0' : 'flex w-full sm:w-[275px] sm:shrink-0'
         }`}
       >
         <div className="border-b border-slate-200 p-2.5 dark:border-slate-800">

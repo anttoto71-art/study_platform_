@@ -84,7 +84,11 @@ import {
 import {AdminLibraryChatsPanel} from '../pages/admin/AdminLibraryChatsPanel';
 import {deleteChatThreadWithMessages} from '../utils/chatCleanup';
 import {UserLibraryChatsPanel, type PendingLibraryTarget} from './UserLibraryChatsPanel';
-import {TeacherStudentChatsPanel} from './TeacherStudentChatsPanel';
+import {
+  ADMIN_SUPPORT_THREAD_ID,
+  TeacherStudentChatsPanel,
+  type AdminSupportSidebarItem,
+} from './TeacherStudentChatsPanel';
 import {
   OPEN_TEACHER_STUDENT_CHAT_EVENT,
   OPEN_TEACHER_STUDENT_INBOX_EVENT,
@@ -191,6 +195,9 @@ export const FloatingSupportChat: React.FC = () => {
   const [pendingLibraryTarget, setPendingLibraryTarget] = useState<PendingLibraryTarget | null>(null);
   const [teacherStudentTarget, setTeacherStudentTarget] = useState<TeacherStudentChatTarget | null>(null);
   const [teacherStudentUnreadCount, setTeacherStudentUnreadCount] = useState(0);
+  const [activeUnifiedThreadId, setActiveUnifiedThreadId] = useState<string | null>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 640 ? ADMIN_SUPPORT_THREAD_ID : null,
+  );
 
   // Student state
   const [studentChat, setStudentChat] = useState<SupportChat | null>(null);
@@ -407,13 +414,18 @@ export const FloatingSupportChat: React.FC = () => {
       const detail = (e as CustomEvent<TeacherStudentChatTarget>).detail;
       if (!detail?.teacherUid || !detail?.studentUid) return;
       setIsOpen(true);
-      setChatSection('teacher_student');
+      setChatSection(isAdmin ? 'teacher_student' : 'support');
       setTeacherStudentTarget(detail);
     };
 
     const handleOpenTeacherStudentInbox = () => {
       setIsOpen(true);
-      setChatSection('teacher_student');
+      if (isAdmin) {
+        setChatSection('teacher_student');
+      } else {
+        setChatSection('support');
+        setActiveUnifiedThreadId(null);
+      }
     };
 
     window.addEventListener(OPEN_LIBRARY_CHAT_EVENT, handleOpenLibrary);
@@ -426,7 +438,7 @@ export const FloatingSupportChat: React.FC = () => {
       window.removeEventListener(OPEN_TEACHER_STUDENT_CHAT_EVENT, handleOpenTeacherStudent);
       window.removeEventListener(OPEN_TEACHER_STUDENT_INBOX_EVENT, handleOpenTeacherStudentInbox);
     };
-  }, [authReady, userUid, isFullAdmin, adminDisplayName, user?.displayName, showToast]);
+  }, [authReady, userUid, isAdmin, isFullAdmin, adminDisplayName, user?.displayName, showToast]);
 
   // Listen to admin aggregate online status for students
   useEffect(() => {
@@ -692,10 +704,12 @@ export const FloatingSupportChat: React.FC = () => {
     return maxMs;
   }, [studentMessages]);
 
-  // Reset student unread counter AND update studentLastReadAt when student actively views the chat
+  // Reset student unread counter AND update studentLastReadAt when student actively views the Admin/Support thread
   const lastStudentReadStampRef = useRef<string>('');
+  const isViewingAdminSupportThread =
+    !isAdmin && chatSection === 'support' && activeUnifiedThreadId === ADMIN_SUPPORT_THREAD_ID;
   useEffect(() => {
-    if (!isOpen || !isPageVisible || isAdmin || !userUid || !user?.emailVerified || !studentChat) return;
+    if (!isOpen || !isPageVisible || !isViewingAdminSupportThread || !userUid || !user?.emailVerified || !studentChat) return;
     const chatLastMs =
       studentChat.lastMessageSender !== 'student' ? tsToMs(studentChat.lastMessageAt) : 0;
     const latestIncomingMs = Math.max(latestAdminMsgForStudentMs, chatLastMs);
@@ -718,7 +732,7 @@ export const FloatingSupportChat: React.FC = () => {
   }, [
     isOpen,
     isPageVisible,
-    isAdmin,
+    isViewingAdminSupportThread,
     userUid,
     user?.emailVerified,
     latestAdminMsgForStudentMs,
@@ -834,7 +848,7 @@ export const FloatingSupportChat: React.FC = () => {
   useEffect(() => {
     if (!isOpen) return;
     messagesEndRef.current?.scrollIntoView({behavior: 'smooth'});
-  }, [isOpen, activeMessages.length, sending, selectedStudentUid]);
+  }, [isOpen, activeMessages.length, sending, selectedStudentUid, activeUnifiedThreadId, chatSection]);
 
   // Compute section unread counts and combined launcher badge count
   const supportUnreadCount = useMemo(() => {
@@ -1457,13 +1471,7 @@ export const FloatingSupportChat: React.FC = () => {
       {isOpen && (
         <div
           style={mobileViewportStyle}
-          className={`fixed inset-0 z-50 flex flex-col overflow-hidden bg-white shadow-2xl dark:bg-slate-900 h-[100dvh] w-full rounded-none border-0 sm:static sm:z-auto sm:rounded-2xl sm:border sm:border-slate-200 dark:sm:border-slate-800 sm:max-w-[calc(100vw-1.5rem)] ${
-            isAdmin || chatSection === 'libraries'
-              ? 'sm:h-[590px] sm:max-h-[82vh] sm:w-[760px]'
-              : chatSection === 'teacher_student'
-                ? 'sm:h-[560px] sm:max-h-[82vh] sm:w-[440px]'
-                : 'sm:h-[540px] sm:max-h-[80vh] sm:w-[400px]'
-          }`}
+          className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-white shadow-2xl dark:bg-slate-900 h-[100dvh] w-full rounded-none border-0 sm:static sm:z-auto sm:rounded-2xl sm:border sm:border-slate-200 dark:sm:border-slate-800 sm:max-w-[calc(100vw-1.5rem)] sm:h-[590px] sm:max-h-[82vh] sm:w-[760px]"
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-[#0B57D0] px-4 py-3 text-white dark:border-slate-800">
@@ -1484,7 +1492,11 @@ export const FloatingSupportChat: React.FC = () => {
               )}
               <div className="min-w-0">
                 <h2 className="truncate text-sm font-bold">
-                  {isAdmin ? 'مركز محادثات الطلاب والإدارة' : 'مساعد منصة المذاكرة'}
+                  {isAdmin
+                    ? 'مركز محادثات الطلاب والإدارة'
+                    : isTeacher
+                      ? 'مركز المحادثات (الإدارة والطلاب)'
+                      : 'مركز المحادثات (الإدارة والمعلمون)'}
                 </h2>
                 <p className="truncate text-[11px] text-blue-100 flex items-center gap-1.5">
                   {isAdmin ? (
@@ -1517,26 +1529,6 @@ export const FloatingSupportChat: React.FC = () => {
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              {!isAdmin && adminPresence?.adminUid && adminPresence.adminUid !== user.uid && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void startCall({
-                      uid: adminPresence.adminUid!,
-                      name: adminPresence.displayName || 'إدارة المنصة',
-                      photoURL: adminPresence.photoURL || undefined,
-                      role: 'admin',
-                      context: 'support',
-                      threadId: user.uid,
-                    })
-                  }
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/90 text-white transition hover:bg-emerald-500 cursor-pointer"
-                  title="مكالمة صوتية مع الإدارة"
-                  aria-label="مكالمة صوتية مع الإدارة"
-                >
-                  <Phone className="h-4 w-4" />
-                </button>
-              )}
               {notifPerm !== 'unsupported' && (
                 <button
                   type="button"
@@ -1603,63 +1595,104 @@ export const FloatingSupportChat: React.FC = () => {
             </div>
           </div>
 
-          {/* Unified Chat Category Switcher (Admin, Student, Teacher) */}
-          <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/70 shrink-0">
-            <button
-              type="button"
-              onClick={() => setChatSection('support')}
-              className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
-                chatSection === 'support'
-                  ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{isAdmin ? 'الدعم' : 'الإدارة'}</span>
-              {supportUnreadCount > 0 && (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
-                  {supportUnreadCount > 99 ? '99+' : supportUnreadCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setChatSection('teacher_student')}
-              className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
-                chatSection === 'teacher_student'
-                  ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <GraduationCap className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{isTeacher ? 'الطلاب' : isAdmin ? 'المعلم/الطالب' : 'المعلمون'}</span>
-              {teacherStudentUnreadCount > 0 && (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
-                  {teacherStudentUnreadCount > 99 ? '99+' : teacherStudentUnreadCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setChatSection('libraries')}
-              className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
-                chatSection === 'libraries'
-                  ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <Store className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">المكتبات</span>
-              {libraryUnreadCount > 0 && (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
-                  {libraryUnreadCount > 99 ? '99+' : libraryUnreadCount}
-                </span>
-              )}
-            </button>
-          </div>
+          {/* Unified Chat Category Switcher: 3 tabs for Admin, 2 merged tabs for Teacher & Student */}
+          {isAdmin ? (
+            <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/70 shrink-0">
+              <button
+                type="button"
+                onClick={() => setChatSection('support')}
+                className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
+                  chatSection === 'support'
+                    ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">الدعم</span>
+                {supportUnreadCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
+                    {supportUnreadCount > 99 ? '99+' : supportUnreadCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setChatSection('teacher_student')}
+                className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
+                  chatSection === 'teacher_student'
+                    ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <GraduationCap className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">المعلم/الطالب</span>
+                {teacherStudentUnreadCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
+                    {teacherStudentUnreadCount > 99 ? '99+' : teacherStudentUnreadCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setChatSection('libraries')}
+                className={`flex items-center justify-center gap-1 py-2.5 px-1.5 text-[11px] sm:text-xs font-bold border-b-2 transition cursor-pointer ${
+                  chatSection === 'libraries'
+                    ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Store className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">المكتبات</span>
+                {libraryUnreadCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
+                    {libraryUnreadCount > 99 ? '99+' : libraryUnreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/70 shrink-0">
+              <button
+                type="button"
+                onClick={() => setChatSection('support')}
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 text-xs font-bold border-b-2 transition cursor-pointer ${
+                  chatSection !== 'libraries'
+                    ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{isTeacher ? 'الإدارة والطلاب' : 'الإدارة والمعلمون'}</span>
+                {supportUnreadCount + teacherStudentUnreadCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
+                    {supportUnreadCount + teacherStudentUnreadCount > 99
+                      ? '99+'
+                      : supportUnreadCount + teacherStudentUnreadCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setChatSection('libraries')}
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 text-xs font-bold border-b-2 transition cursor-pointer ${
+                  chatSection === 'libraries'
+                    ? 'border-[#0B57D0] text-[#0B57D0] bg-white dark:bg-slate-900 dark:text-blue-400'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Store className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">المكتبات</span>
+                {libraryUnreadCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9.5px] font-bold font-mono text-white shrink-0">
+                    {libraryUnreadCount > 99 ? '99+' : libraryUnreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
 
-          {/* Body: Libraries unified inbox, Teacher-Student direct chat, OR Admin/Student Support view */}
-          {chatSection === 'teacher_student' ? (
+          {/* Body: Libraries unified inbox, Teacher-Student direct chat (Admin), OR Admin/Unified Student-Teacher view */}
+          {isAdmin && chatSection === 'teacher_student' ? (
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <TeacherStudentChatsPanel
                 externalTarget={teacherStudentTarget}
@@ -2171,107 +2204,209 @@ export const FloatingSupportChat: React.FC = () => {
                 })()}
               </section>
             </div>
-          ) : (
-            /* Student Single Thread */
-            <div className="flex min-h-0 flex-1 flex-col">
-              {/* Quick escalation banner */}
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
-                {studentChat?.status === 'waiting_admin' ? (
-                  <span className="flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-300">
-                    <Clock className="h-3.5 w-3.5 shrink-0" />
-                    تم إبلاغ الإدارة • والمساعد الذكي متاح لأسئلة المنصة
-                  </span>
-                ) : studentChat?.status === 'admin_active' ? (
-                  <span className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
-                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                    الإدارة تتابع المحادثة • والمساعد الذكي متاح لأسئلة المنصة
-                  </span>
-                ) : (
-                  <>
-                    <span className="truncate text-slate-600 dark:text-slate-400">
-                      أسئلة المنصة ومحتوياتها فقط
-                    </span>
+          ) : (() => {
+            /* Unified Student/Teacher view: Admin/Support + Peers inside one Admin-style sidebar */
+            const adminLabelName = adminPresence?.displayName || 'إدارة المنصة';
+            const adminOnline = isUserOnlineNow(adminPresence?.isOnline, adminPresence?.lastSeenAt, nowTick);
+            const adminStatusText = adminOnline
+              ? 'متصل الآن'
+              : adminPresence?.lastSeenAt
+                ? formatLastSeenArabic(adminPresence.lastSeenAt, nowTick)
+                : 'غير متصل حاليًا';
+            const adminCallTarget =
+              adminPresence?.adminUid && adminPresence.adminUid !== user.uid
+                ? {
+                    uid: adminPresence.adminUid,
+                    name: adminLabelName,
+                    photoURL: adminPresence.photoURL || undefined,
+                    role: 'admin' as const,
+                    threadId: user.uid,
+                  }
+                : undefined;
+
+            const adminSupportItem: AdminSupportSidebarItem = {
+              name: adminLabelName,
+              roleLabel: 'الإدارة',
+              photoURL: adminPresence?.photoURL || undefined,
+              preview: studentChat?.lastMessageText || 'المساعد الذكي والتواصل المباشر مع الإدارة',
+              timeLabel: studentChat?.lastMessageAt ? formatTimeShort(studentChat.lastMessageAt) : '',
+              unreadCount: studentChat?.unreadForStudent ?? 0,
+              online: adminOnline,
+              statusLabel: adminStatusText,
+              callTarget: adminCallTarget,
+            };
+
+            const adminSupportContent = (
+              <div className="flex min-h-0 flex-1 flex-col bg-slate-50/40 dark:bg-slate-900">
+                {/* Thread sub-header matching Admin chat & peer chats */}
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900 shrink-0">
+                  <div className="flex min-w-0 items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => void handleRequestAdminHandoff()}
-                      disabled={sending}
-                      className="shrink-0 font-semibold text-[#0B57D0] hover:underline disabled:opacity-50 dark:text-blue-400"
+                      onClick={() => setActiveUnifiedThreadId(null)}
+                      className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 sm:hidden dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                      aria-label="العودة للقائمة"
                     >
-                      تحدث مع الإدارة
+                      <ArrowRight className="h-4 w-4" />
                     </button>
-                  </>
-                )}
-              </div>
-
-              {/* Messages area */}
-              <div className="flex-1 space-y-2.5 overflow-y-auto bg-slate-50/40 px-3.5 py-3 dark:bg-slate-900">
-                {studentMessages.length === 0 ? (
-                  <div className="flex h-full flex-col items-center justify-center px-4 text-center">
-                    <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-[#0B57D0] dark:bg-blue-950 dark:text-blue-400">
-                      <Sparkles className="h-6 w-6" />
-                    </div>
-                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      أهلًا بك يا {studentNameClean.split(' ')[0]}!
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                      اسألني عن أي شيء يخص منصة المذاكرة أو الكتب والملازم والامتحانات المتاحة لصفك. وإذا كان سؤالك خارج المنصة أو تريد التحدث مع الإدارة سأحوّل رسالتك لهم فورًا مع حفظ المحادثة.
-                    </p>
-                    <div className="mt-4 flex flex-wrap justify-center gap-1.5">
-                      {['ما المواد المتاحة؟', 'كيف أحل الامتحان؟', 'أريد التحدث مع الإدارة'].map((suggestion) => (
-                        <button
-                          key={suggestion}
-                          type="button"
-                          onClick={() => setDraft(suggestion)}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-[#0B57D0] hover:text-[#0B57D0] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    <UserAvatar name={adminLabelName} photoURL={adminPresence?.photoURL} size="sm" />
+                    <div className="min-w-0">
+                      <div className="flex min-w-0 items-center gap-1 text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                        <span className="truncate">{adminLabelName}</span>
+                        <span className="shrink-0 text-[10.5px] font-bold text-[#0B57D0] dark:text-blue-400">
+                          (الإدارة)
+                        </span>
+                      </div>
+                      <p className="truncate text-[10.5px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                        <span
+                          className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                            adminOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                          }`}
+                        />
+                        <span
+                          className={
+                            adminOnline
+                              ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }
                         >
-                          {suggestion}
-                        </button>
-                      ))}
+                          {adminStatusText}
+                        </span>
+                      </p>
                     </div>
                   </div>
-                ) : (
-                  studentMessages.map((m, idx) => renderMessageBubble(m, idx, 'student'))
-                )}
-                {sending && (
-                  <div className="flex justify-end">
-                    <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-blue-200/80 bg-blue-50/70 px-3.5 py-2 text-xs text-slate-600 dark:border-blue-800/60 dark:bg-blue-950/35 dark:text-slate-300">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0B57D0]" />
-                      <span>جاري الرد...</span>
-                    </div>
-                  </div>
-                )}
-                <div ref={messagesEndRef} />
-              </div>
+                  {adminCallTarget && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void startCall({
+                          ...adminCallTarget,
+                          context: 'support',
+                        })
+                      }
+                      aria-label={`مكالمة صوتية مع ${adminLabelName}`}
+                      title={`مكالمة صوتية مع ${adminLabelName}`}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      <Phone className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">اتصال</span>
+                    </button>
+                  )}
+                </div>
 
-              {/* Student Composer */}
-              <div className="border-t border-slate-200 bg-white px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900 shrink-0">
-                <div className="flex items-end gap-2">
-                  <textarea
-                    rows={1}
-                    enterKeyHint="send"
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={handleKeyDown}
-                    placeholder="اكتب سؤالك عن المنصة أو رسالة للإدارة..."
-                    className="max-h-24 min-h-[40px] min-w-0 flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleStudentSend()}
-                    disabled={sending || !draft.trim()}
-                    className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-[#0B57D0] text-white transition hover:bg-[#0846ab] disabled:opacity-50"
-                    aria-label="إرسال الرسالة"
-                  >
-                    {sending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4 rotate-180" />
-                    )}
-                  </button>
+                {/* Quick escalation banner */}
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/60 shrink-0">
+                  {studentChat?.status === 'waiting_admin' ? (
+                    <span className="flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-300">
+                      <Clock className="h-3.5 w-3.5 shrink-0" />
+                      تم إبلاغ الإدارة • والمساعد الذكي متاح لأسئلة المنصة
+                    </span>
+                  ) : studentChat?.status === 'admin_active' ? (
+                    <span className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                      الإدارة تتابع المحادثة • والمساعد الذكي متاح لأسئلة المنصة
+                    </span>
+                  ) : (
+                    <>
+                      <span className="truncate text-slate-600 dark:text-slate-400">
+                        أسئلة المنصة ومحتوياتها فقط
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRequestAdminHandoff()}
+                        disabled={sending}
+                        className="shrink-0 font-semibold text-[#0B57D0] hover:underline disabled:opacity-50 dark:text-blue-400 cursor-pointer"
+                      >
+                        تحدث مع الإدارة
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* Messages area */}
+                <div className="flex-1 space-y-2.5 overflow-y-auto bg-slate-50/40 px-3.5 py-3 dark:bg-slate-900 min-h-0">
+                  {studentMessages.length === 0 ? (
+                    <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+                      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-[#0B57D0] dark:bg-blue-950 dark:text-blue-400">
+                        <Sparkles className="h-6 w-6" />
+                      </div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        أهلًا بك يا {studentNameClean.split(' ')[0]}!
+                      </p>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                        اسألني عن أي شيء يخص منصة المذاكرة أو الكتب والملازم والامتحانات المتاحة لصفك. وإذا كان سؤالك خارج المنصة أو تريد التحدث مع الإدارة سأحوّل رسالتك لهم فورًا مع حفظ المحادثة.
+                      </p>
+                      <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+                        {['ما المواد المتاحة؟', 'كيف أحل الامتحان؟', 'أريد التحدث مع الإدارة'].map((suggestion) => (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() => setDraft(suggestion)}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-[#0B57D0] hover:text-[#0B57D0] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                          >
+                            {suggestion}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    studentMessages.map((m, idx) => renderMessageBubble(m, idx, 'student'))
+                  )}
+                  {sending && (
+                    <div className="flex justify-end">
+                      <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-blue-200/80 bg-blue-50/70 px-3.5 py-2 text-xs text-slate-600 dark:border-blue-800/60 dark:bg-blue-950/35 dark:text-slate-300">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0B57D0]" />
+                        <span>جاري الرد...</span>
+                      </div>
+                    </div>
+                  )}
+                  <div ref={messagesEndRef} />
+                </div>
+
+                {/* Composer */}
+                <div className="border-t border-slate-200 bg-white px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900 shrink-0">
+                  <div className="flex items-end gap-2">
+                    <textarea
+                      rows={1}
+                      enterKeyHint="send"
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={handleKeyDown}
+                      placeholder="اكتب سؤالك عن المنصة أو رسالة للإدارة..."
+                      className="max-h-24 min-h-[40px] min-w-0 flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:bg-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleStudentSend()}
+                      disabled={sending || !draft.trim()}
+                      className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-[#0B57D0] text-white transition hover:bg-[#0846ab] disabled:opacity-50 cursor-pointer"
+                      aria-label="إرسال الرسالة"
+                    >
+                      {sending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Send className="h-4 w-4 rotate-180" />
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+
+            return (
+              <div className="flex min-h-0 flex-1 overflow-hidden">
+                <TeacherStudentChatsPanel
+                  externalTarget={teacherStudentTarget}
+                  onExternalTargetConsumed={() => setTeacherStudentTarget(null)}
+                  onUnreadChange={setTeacherStudentUnreadCount}
+                  activeThreadId={activeUnifiedThreadId}
+                  onActiveThreadIdChange={setActiveUnifiedThreadId}
+                  adminSupportItem={adminSupportItem}
+                  adminSupportContent={adminSupportContent}
+                />
+              </div>
+            );
+          })()}
         </div>
       )}
 

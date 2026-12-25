@@ -41,10 +41,34 @@ import {
   type UserRoleTag,
 } from '../types';
 
+export const ADMIN_SUPPORT_THREAD_ID = '__admin_support__';
+
+export interface AdminSupportSidebarItem {
+  name: string;
+  roleLabel: string;
+  photoURL?: string;
+  preview: string;
+  timeLabel?: string;
+  unreadCount: number;
+  online?: boolean;
+  statusLabel?: string;
+  callTarget?: {
+    uid: string;
+    name: string;
+    photoURL?: string;
+    role: UserRoleTag;
+    threadId: string;
+  };
+}
+
 interface TeacherStudentChatsPanelProps {
   externalTarget?: TeacherStudentChatTarget | null;
   onExternalTargetConsumed?: () => void;
   onUnreadChange?: (count: number) => void;
+  activeThreadId?: string | null;
+  onActiveThreadIdChange?: (id: string | null) => void;
+  adminSupportItem?: AdminSupportSidebarItem;
+  adminSupportContent?: React.ReactNode;
 }
 
 interface ThreadEntry {
@@ -70,10 +94,29 @@ function safeGradeId(g?: number): number {
   return typeof g === 'number' && g >= 4 && g <= 9 ? g : 7;
 }
 
+function formatThreadTimeShort(ts?: TeacherStudentMessage['createdAt']): string {
+  const ms = timestampToMs(ts);
+  if (!ms) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString('ar-EG', {hour: '2-digit', minute: '2-digit'});
+  }
+  return d.toLocaleDateString('ar-EG', {day: 'numeric', month: 'short'});
+}
+
 export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> = ({
   externalTarget,
   onExternalTargetConsumed,
   onUnreadChange,
+  activeThreadId,
+  onActiveThreadIdChange,
+  adminSupportItem,
+  adminSupportContent,
 }) => {
   const {
     user,
@@ -90,13 +133,23 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
 
   const [threads, setThreads] = useState<TeacherStudentThread[]>([]);
   const [enrollments, setEnrollments] = useState<TeacherEnrollment[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<TeacherStudentMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [search, setSearch] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [pendingTarget, setPendingTarget] = useState<TeacherStudentChatTarget | null>(null);
+
+  const isControlled = onActiveThreadIdChange !== undefined;
+  const selectedId = isControlled ? (activeThreadId ?? null) : internalSelectedId;
+  const setSelectedId = (id: string | null) => {
+    if (isControlled) {
+      onActiveThreadIdChange(id);
+    } else {
+      setInternalSelectedId(id);
+    }
+  };
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const myRole: UserRoleTag = isFullAdmin ? 'admin' : isAdmin ? 'viewer' : isTeacher ? 'teacher' : 'student';
@@ -251,14 +304,14 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
   }, [externalTarget, onExternalTargetConsumed]);
 
   const activeEntry = useMemo(
-    () => entries.find((e) => e.threadId === selectedId) || null,
+    () => (selectedId && selectedId !== ADMIN_SUPPORT_THREAD_ID ? entries.find((e) => e.threadId === selectedId) || null : null),
     [entries, selectedId],
   );
 
   // Subscribe to messages for the active thread (only if thread doc exists in Firestore)
   const activeThreadExists = Boolean(activeEntry?.thread);
   useEffect(() => {
-    if (!selectedId || !activeThreadExists) {
+    if (!selectedId || selectedId === ADMIN_SUPPORT_THREAD_ID || !activeThreadExists) {
       setMessages([]);
       return;
     }
@@ -314,13 +367,23 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
     const q = search.trim().toLowerCase();
     if (!q) return entries;
     return entries.filter((e) => {
+      const roleHint = isTeacher ? 'طالب' : isAdmin ? 'معلم طالب' : 'معلم';
       return (
         e.teacherName.toLowerCase().includes(q) ||
         e.studentName.toLowerCase().includes(q) ||
+        roleHint.includes(q) ||
         (e.thread?.lastMessageText || '').toLowerCase().includes(q)
       );
     });
-  }, [entries, search]);
+  }, [entries, isAdmin, isTeacher, search]);
+
+  const showAdminSupportRow = useMemo(() => {
+    if (!adminSupportItem) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    const haystack = `${adminSupportItem.name} ${adminSupportItem.roleLabel} ${adminSupportItem.preview} اداره الاداره الإدارة ادارة دعم مساعد`.toLowerCase();
+    return haystack.includes(q);
+  }, [adminSupportItem, search]);
 
   const canReply = Boolean(activeEntry && (isFullAdmin || isTeacher || !isStaff));
 
@@ -421,6 +484,7 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
       return {
         uid: entry.studentUid,
         name: entry.studentName,
+        roleTag: 'طالب',
         photoURL: entry.studentPhotoURL,
         role: 'student' as UserRoleTag,
         subtitle: getGradeShort(entry.gradeId),
@@ -430,23 +494,51 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
       return {
         uid: entry.teacherUid,
         name: entry.teacherName,
+        roleTag: 'معلم',
         photoURL: entry.teacherPhotoURL,
         role: 'teacher' as UserRoleTag,
         subtitle: 'معلم منضم لديه',
       };
     }
-    // Admin sees both names
+    // Admin sees both names with roles
     return {
       uid: entry.teacherUid,
-      name: `${entry.teacherName} ↔ ${entry.studentName}`,
+      name: `${entry.teacherName} (معلم) ↔ ${entry.studentName} (طالب)`,
+      roleTag: '',
       photoURL: entry.teacherPhotoURL,
       role: 'teacher' as UserRoleTag,
       subtitle: getGradeShort(entry.gradeId),
     };
   };
 
-  // Detail view
-  if (activeEntry) {
+  const isAdminSupportActive = Boolean(
+    adminSupportItem && adminSupportContent && selectedId === ADMIN_SUPPORT_THREAD_ID,
+  );
+  const hasActivePane = Boolean(activeEntry || isAdminSupportActive);
+
+  const renderDetailPane = () => {
+    if (isAdminSupportActive) {
+      return adminSupportContent;
+    }
+
+    if (!activeEntry) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center px-6 text-center text-slate-500 dark:text-slate-400">
+          <MessageSquare className="mb-3 h-10 w-10 opacity-30" />
+          <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+            اختر محادثة من القائمة لعرضها
+          </p>
+          <p className="mt-1 text-xs leading-relaxed">
+            {adminSupportItem
+              ? isTeacher
+                ? 'يمكنك مراسلة الإدارة أو أي طالب منضم لديك من القائمة الجانبية مباشرة.'
+                : 'يمكنك مراسلة الإدارة أو أي معلم منضم إليه من القائمة الجانبية مباشرة.'
+              : 'اختر محادثة معلم–طالب من القائمة لعرض كامل الرسائل.'}
+          </p>
+        </div>
+      );
+    }
+
     const peer = getPeer(activeEntry);
     const callTarget = isTeacher
       ? {
@@ -464,20 +556,27 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
 
     return (
       <div className="flex flex-1 min-h-0 flex-col bg-slate-50/70 dark:bg-slate-950/60">
-        {/* Sub-header with back button, peer name, and Voice Call button on the left side (RTL end) */}
-        <div className="flex items-center justify-between gap-2 px-3 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        {/* Sub-header with mobile back button, peer name + (role), and Voice Call button */}
+        <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSelectedId(null)}
               aria-label="العودة للقائمة"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 sm:hidden"
             >
               <ArrowRight className="w-4 h-4" />
             </button>
-            <UserAvatar name={peer.name} photoURL={peer.photoURL} size="xs" />
+            <UserAvatar name={peer.name} photoURL={peer.photoURL} size="sm" />
             <div className="min-w-0">
-              <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{peer.name}</div>
+              <div className="flex min-w-0 items-center gap-1 text-xs font-extrabold text-slate-900 dark:text-white">
+                <span className="truncate">{peer.name}</span>
+                {peer.roleTag && (
+                  <span className="shrink-0 text-[10.5px] font-bold text-[#0B57D0] dark:text-blue-400">
+                    ({peer.roleTag})
+                  </span>
+                )}
+              </div>
               <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">{peer.subtitle}</div>
             </div>
           </div>
@@ -515,11 +614,13 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
         </div>
 
         {/* Messages */}
-        <div ref={listRef} className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5 min-h-0">
+        <div ref={listRef} className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5 min-h-0">
           {messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8 text-slate-500 dark:text-slate-400">
               <MessageSquare className="w-8 h-8 mb-2 opacity-40" />
-              <p className="text-xs font-bold">ابدأ المحادثة مع {callTarget.name}</p>
+              <p className="text-xs font-bold">
+                ابدأ المحادثة مع {callTarget.name} {peer.roleTag ? `(${peer.roleTag})` : ''}
+              </p>
               <p className="text-[11px] mt-0.5">يمكنك إرسال رسالة نصية أو إجراء مكالمة صوتية مباشرة.</p>
             </div>
           ) : (
@@ -559,7 +660,7 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
         {canReply ? (
           <form
             onSubmit={(e) => void handleSend(e)}
-            className="flex items-center gap-2 p-2.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0"
+            className="flex items-center gap-2 px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0"
           >
             <input
               type="text"
@@ -567,13 +668,13 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
               onChange={(e) => setDraft(e.target.value)}
               maxLength={1000}
               placeholder="اكتب رسالتك..."
-              className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30"
+              className="flex-1 min-w-0 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:border-[#0B57D0] focus:bg-white dark:focus:bg-slate-900 focus:outline-none"
             />
             <button
               type="submit"
               disabled={!draft.trim() || sending}
               aria-label="إرسال الرسالة"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] text-white cursor-pointer disabled:opacity-40 shrink-0"
+              className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] text-white cursor-pointer disabled:opacity-40 shrink-0"
             >
               <Send className="w-4 h-4 rotate-180" />
             </button>
@@ -585,105 +686,254 @@ export const TeacherStudentChatsPanel: React.FC<TeacherStudentChatsPanelProps> =
         )}
       </div>
     );
-  }
+  };
 
-  // Master list view
+  // Admin-style split master/detail layout (always side-by-side on desktop sm+)
   return (
-    <div className="flex flex-1 min-h-0 flex-col bg-slate-50/50 dark:bg-slate-950/40">
-      <div className="p-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={isTeacher ? 'ابحث باسم الطالب المنضم...' : isAdmin ? 'ابحث باسم المعلم أو الطالب...' : 'ابحث باسم المعلم...'}
-            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 pr-8 pl-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/25"
-          />
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 min-h-0">
-        {filteredEntries.length === 0 ? (
-          <div className="flex flex-col items-center justify-center px-5 py-12 text-center text-slate-500 dark:text-slate-400">
-            <GraduationCap className="w-9 h-9 mb-2 opacity-35" />
-            <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
-              {isTeacher ? 'لا يوجد طلاب منضمون حاليًا' : isAdmin ? 'لا توجد محادثات معلم–طالب بعد' : 'لم تنضم لأي معلم بعد'}
-            </p>
-            <p className="text-[11px] mt-1 leading-relaxed">
-              {isTeacher
-                ? 'أي طالب توافق على انضمامه سيظهر هنا فورًا لبدء شات أو مكالمة صوتية مباشرة.'
-                : 'بعد قبول انضمامك لدى المعلم ستتمكن من مراسلته والاتصال به صوتيًا من هنا.'}
-            </p>
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* Sidebar list pane */}
+      <aside
+        className={`flex flex-col border-l border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60 ${
+          hasActivePane ? 'hidden sm:flex sm:w-[275px] sm:shrink-0' : 'flex w-full sm:w-[275px] sm:shrink-0'
+        }`}
+      >
+        <div className="border-b border-slate-200 p-2.5 dark:border-slate-800 shrink-0">
+          <div className="relative">
+            <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={
+                adminSupportItem
+                  ? isTeacher
+                    ? 'ابحث عن الإدارة أو طالب...'
+                    : 'ابحث عن الإدارة أو معلم...'
+                  : isAdmin
+                    ? 'ابحث باسم المعلم أو الطالب...'
+                    : 'ابحث باسم المعلم...'
+              }
+              className="w-full rounded-lg border border-slate-200 bg-white py-2 pr-8 pl-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B57D0] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
           </div>
-        ) : (
-          filteredEntries.map((entry) => {
-            const peer = getPeer(entry);
-            const unread = isTeacher
-              ? entry.thread?.unreadForTeacher || 0
-              : !isStaff
-                ? entry.thread?.unreadForStudent || 0
-                : 0;
-            const callTarget = isTeacher
-              ? {
-                  uid: entry.studentUid,
-                  name: entry.studentName,
-                  photoURL: entry.studentPhotoURL,
-                  role: 'student' as UserRoleTag,
-                }
-              : {
-                  uid: entry.teacherUid,
-                  name: entry.teacherName,
-                  photoURL: entry.teacherPhotoURL,
-                  role: 'teacher' as UserRoleTag,
-                };
+        </div>
 
-            return (
-              <div
-                key={entry.threadId}
-                className="flex items-center gap-2 px-3 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800 min-h-0">
+          {/* Pinned Admin / Support thread entry for Teacher & Student */}
+          {showAdminSupportRow && adminSupportItem && (
+            <div
+              className={`group flex items-center gap-1.5 px-2.5 py-2.5 transition-colors ${
+                isAdminSupportActive
+                  ? 'bg-blue-50/90 dark:bg-blue-950/40'
+                  : 'bg-white/60 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-900'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedId(ADMIN_SUPPORT_THREAD_ID)}
+                className="flex flex-1 items-start gap-2 min-w-0 text-right cursor-pointer"
               >
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(entry.threadId)}
-                  className="flex flex-1 items-center gap-2.5 min-w-0 text-right cursor-pointer"
-                >
-                  <UserAvatar name={peer.name} photoURL={peer.photoURL} size="sm" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{peer.name}</span>
-                      {unread > 0 && (
-                        <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[#0B57D0] px-1 text-[10px] font-bold font-mono tabular-nums text-white shrink-0">
-                          {unread > 99 ? '99+' : unread}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {entry.thread?.lastMessageText || `${peer.subtitle} · اضغط لبدء محادثة`}
-                    </div>
+                <div className="relative shrink-0 mt-0.5">
+                  <UserAvatar
+                    name={adminSupportItem.name}
+                    photoURL={adminSupportItem.photoURL}
+                    size="sm"
+                  />
+                  <span
+                    className={`absolute -bottom-0.5 -left-0.5 inline-block h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
+                      adminSupportItem.online ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="flex min-w-0 items-center gap-1 text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <span className="truncate">{adminSupportItem.name}</span>
+                      <span className="shrink-0 text-[10.5px] font-semibold text-[#0B57D0] dark:text-blue-400">
+                        ({adminSupportItem.roleLabel})
+                      </span>
+                    </span>
+                    {adminSupportItem.timeLabel && (
+                      <span className="shrink-0 text-[10px] text-slate-400">
+                        {adminSupportItem.timeLabel}
+                      </span>
+                    )}
                   </div>
-                </button>
+                  <div className="mt-0.5 flex items-center justify-between gap-1.5">
+                    <span className="truncate text-[11px] text-slate-600 dark:text-slate-400">
+                      {adminSupportItem.preview}
+                    </span>
+                    {adminSupportItem.unreadCount > 0 && (
+                      <span className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold font-mono tabular-nums text-white">
+                        {adminSupportItem.unreadCount > 99 ? '99+' : adminSupportItem.unreadCount}
+                      </span>
+                    )}
+                  </div>
+                  {adminSupportItem.statusLabel && (
+                    <div
+                      className={`mt-0.5 truncate text-[10px] ${
+                        adminSupportItem.online
+                          ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {adminSupportItem.statusLabel}
+                    </div>
+                  )}
+                </div>
+              </button>
 
+              {adminSupportItem.callTarget && (
                 <button
                   type="button"
                   onClick={() =>
                     void startCall({
-                      ...callTarget,
-                      context: 'teacher_student',
-                      threadId: entry.threadId,
+                      ...adminSupportItem.callTarget!,
+                      context: 'support',
                     })
                   }
-                  aria-label={`اتصال صوتي مع ${callTarget.name}`}
+                  aria-label={`اتصال صوتي مع ${adminSupportItem.name}`}
                   title="مكالمة صوتية"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer shrink-0"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer shrink-0"
                 >
                   <Phone className="w-3.5 h-3.5" />
                 </button>
-              </div>
-            );
-          })
-        )}
-      </div>
+              )}
+            </div>
+          )}
+
+          {filteredEntries.length === 0 && !showAdminSupportRow ? (
+            <div className="flex flex-col items-center justify-center px-5 py-12 text-center text-slate-500 dark:text-slate-400">
+              <GraduationCap className="w-8 h-8 mb-2 opacity-35" />
+              <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                {search.trim()
+                  ? 'لا توجد محادثات مطابقة'
+                  : isTeacher
+                    ? 'لا يوجد طلاب منضمون حاليًا'
+                    : isAdmin
+                      ? 'لا توجد محادثات معلم–طالب بعد'
+                      : 'لم تنضم لأي معلم بعد'}
+              </p>
+              {!search.trim() && (
+                <p className="text-[11px] mt-1 leading-relaxed">
+                  {isTeacher
+                    ? 'أي طالب توافق على انضمامه سيظهر هنا فورًا.'
+                    : 'بعد قبول انضمامك لدى المعلم سيظهر هنا فورًا.'}
+                </p>
+              )}
+            </div>
+          ) : (
+            <>
+              {filteredEntries.map((entry) => {
+                const peer = getPeer(entry);
+                const isSelected = selectedId === entry.threadId;
+                const unread = isTeacher
+                  ? entry.thread?.unreadForTeacher || 0
+                  : !isStaff
+                    ? entry.thread?.unreadForStudent || 0
+                    : 0;
+                const timeText = formatThreadTimeShort(entry.thread?.updatedAt);
+                const callTarget = isTeacher
+                  ? {
+                      uid: entry.studentUid,
+                      name: entry.studentName,
+                      photoURL: entry.studentPhotoURL,
+                      role: 'student' as UserRoleTag,
+                    }
+                  : {
+                      uid: entry.teacherUid,
+                      name: entry.teacherName,
+                      photoURL: entry.teacherPhotoURL,
+                      role: 'teacher' as UserRoleTag,
+                    };
+
+                return (
+                  <div
+                    key={entry.threadId}
+                    className={`flex items-center gap-1.5 px-2.5 py-2.5 transition-colors ${
+                      isSelected
+                        ? 'bg-blue-50/90 dark:bg-blue-950/40'
+                        : 'hover:bg-white dark:hover:bg-slate-900'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(entry.threadId)}
+                      className="flex flex-1 items-start gap-2 min-w-0 text-right cursor-pointer"
+                    >
+                      <UserAvatar name={peer.name} photoURL={peer.photoURL} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="flex min-w-0 items-center gap-1 text-xs font-bold text-slate-900 dark:text-slate-100">
+                            <span className="truncate">{peer.name}</span>
+                            {peer.roleTag && (
+                              <span className="shrink-0 text-[10.5px] font-semibold text-[#0B57D0] dark:text-blue-400">
+                                ({peer.roleTag})
+                              </span>
+                            )}
+                          </span>
+                          {timeText && (
+                            <span className="shrink-0 text-[10px] text-slate-400">{timeText}</span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-1.5">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {entry.thread?.lastMessageText || `${peer.subtitle} · اضغط لبدء محادثة`}
+                          </span>
+                          {unread > 0 && (
+                            <span className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold font-mono tabular-nums text-white">
+                              {unread > 99 ? '99+' : unread}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void startCall({
+                          ...callTarget,
+                          context: 'teacher_student',
+                          threadId: entry.threadId,
+                        })
+                      }
+                      aria-label={`اتصال صوتي مع ${callTarget.name}`}
+                      title="مكالمة صوتية"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer shrink-0"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+
+              {adminSupportItem && filteredEntries.length === 0 && !search.trim() && (
+                <div className="flex flex-col items-center justify-center px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                  <GraduationCap className="w-7 h-7 mb-1.5 opacity-35" />
+                  <p className="text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
+                    {isTeacher ? 'لا يوجد طلاب منضمون حاليًا' : 'لم تنضم لأي معلم بعد'}
+                  </p>
+                  <p className="text-[10.5px] mt-0.5 leading-relaxed">
+                    {isTeacher
+                      ? 'أي طالب توافق على انضمامه سيظهر هنا.'
+                      : 'بعد قبول انضمامك لدى المعلم سيظهر هنا.'}
+                  </p>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </aside>
+
+      {/* Main detail conversation pane */}
+      <section
+        className={`min-w-0 flex-1 flex-col bg-slate-50/40 dark:bg-slate-900 ${
+          hasActivePane ? 'flex' : 'hidden sm:flex'
+        }`}
+      >
+        {renderDetailPane()}
+      </section>
     </div>
   );
 };
