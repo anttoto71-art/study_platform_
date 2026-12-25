@@ -3,8 +3,6 @@ import {
   AtSign,
   Ban,
   Check,
-  ChevronDown,
-  ChevronUp,
   CornerUpLeft,
   MessageSquare,
   Pencil,
@@ -127,7 +125,6 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
 }) => {
   const [reactions, setReactions] = useState<NotificationReaction[]>([]);
   const [showPicker, setShowPicker] = useState(false);
-  const [showReactors, setShowReactors] = useState(false);
   const [saving, setSaving] = useState(false);
   const pickerRef = useRef<HTMLDivElement | null>(null);
 
@@ -160,15 +157,9 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
     [reactions, user.uid],
   );
 
-  const reactionCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of reactions) {
-      map.set(r.emoji, (map.get(r.emoji) ?? 0) + 1);
-    }
-    return NOTIFICATION_REACTION_EMOJIS.filter((e) => (map.get(e) ?? 0) > 0).map((emoji) => ({
-      emoji,
-      count: map.get(emoji) ?? 0,
-    }));
+  const reactorsTooltip = useMemo(() => {
+    if (reactions.length === 0) return '';
+    return reactions.map((r) => `${r.emoji} ${r.userName}`).join('، ');
   }, [reactions]);
 
   const logCommentReactionActivity = async (emoji: string) => {
@@ -250,117 +241,75 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
     }
   };
 
+  const showCount = reactions.length > 1 || (!myReaction && reactions.length === 1);
+
+  if (!canWrite && reactions.length === 0) return null;
+
   return (
-    <div className="space-y-1.5 pt-0.5">
-      <div className="flex flex-wrap items-center gap-1.5">
-        {canWrite && (
-          <div className="relative inline-flex items-center" ref={pickerRef}>
-            {myReaction ? (
-              <div className="inline-flex items-center rounded-full border border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300 overflow-hidden">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleToggle(myReaction.emoji)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold hover:bg-blue-100/70 dark:hover:bg-blue-900/50 cursor-pointer transition-colors"
-                  title="اضغط لإزالة تفاعلك"
-                  aria-label={`إزالة تفاعلك ${myReaction.emoji}`}
-                >
-                  <span className="text-xs leading-none">{myReaction.emoji}</span>
-                  <span>أزِل</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => setShowPicker((prev) => !prev)}
-                  className="inline-flex items-center px-1 py-0.5 border-r border-[#0B57D0]/30 dark:border-blue-400/30 hover:bg-blue-100/70 dark:hover:bg-blue-900/50 cursor-pointer"
-                  title="تغيير رمز التفاعل"
-                  aria-label="تغيير رمز التفاعل على التعليق"
-                >
-                  <ChevronDown className="w-3 h-3" />
-                </button>
-              </div>
-            ) : (
+    <div className="relative inline-flex items-center" ref={pickerRef}>
+      {canWrite ? (
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => {
+            if (myReaction) {
+              void handleToggle(myReaction.emoji);
+            } else {
+              setShowPicker((prev) => !prev);
+            }
+          }}
+          className={`inline-flex items-center justify-center gap-1 rounded-full border px-1.5 h-6 text-[11px] font-semibold cursor-pointer transition-colors ${
+            myReaction
+              ? 'border-[#0B57D0]/50 bg-blue-50 text-[#0B57D0] dark:border-blue-400/50 dark:bg-blue-950/50 dark:text-blue-300'
+              : 'border-transparent text-slate-500 hover:bg-slate-100 hover:text-[#0B57D0] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-blue-400'
+          }`}
+          title={
+            myReaction
+              ? reactorsTooltip
+                ? `إزالة تفاعلك — المتفاعلون: ${reactorsTooltip}`
+                : 'اضغط لإزالة تفاعلك'
+              : reactorsTooltip
+                ? `تفاعل مع التعليق — المتفاعلون: ${reactorsTooltip}`
+                : 'تفاعل مع التعليق'
+          }
+          aria-label={myReaction ? `إزالة تفاعلك ${myReaction.emoji}` : 'تفاعل مع التعليق'}
+        >
+          {myReaction ? (
+            <span className="text-xs leading-none">{myReaction.emoji}</span>
+          ) : (
+            <SmilePlus className="w-3.5 h-3.5" />
+          )}
+          {showCount && <span className="tabular-nums font-mono text-[10px]">{reactions.length}</span>}
+        </button>
+      ) : (
+        <span
+          className="inline-flex items-center gap-1 px-1.5 h-6 text-[11px] font-semibold text-slate-500 dark:text-slate-400"
+          title={reactorsTooltip}
+        >
+          <SmilePlus className="w-3.5 h-3.5" />
+          {showCount && <span className="tabular-nums font-mono text-[10px]">{reactions.length}</span>}
+        </span>
+      )}
+
+      {showPicker && (
+        <div className="absolute left-0 bottom-full mb-1 z-30 flex items-center gap-0.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 shadow-lg">
+          {NOTIFICATION_REACTION_EMOJIS.map((emoji) => {
+            const selected = myReaction?.emoji === emoji;
+            return (
               <button
+                key={emoji}
                 type="button"
-                disabled={saving}
-                onClick={() => setShowPicker((prev) => !prev)}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-[#0B57D0] dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
-                title="تفاعل مع التعليق"
-                aria-label="تفاعل مع التعليق"
+                onClick={() => void handleToggle(emoji)}
+                className={`h-7 w-7 rounded-lg flex items-center justify-center text-sm hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-transform hover:scale-110 ${
+                  selected ? 'bg-blue-50 ring-1 ring-[#0B57D0] dark:bg-blue-950/60 dark:ring-blue-400' : ''
+                }`}
+                title={selected ? 'إزالة التفاعل' : `تفاعل بـ ${emoji}`}
+                aria-label={selected ? `إزالة ${emoji}` : `تفاعل بـ ${emoji}`}
               >
-                <SmilePlus className="w-3 h-3" />
-                <span>تفاعل</span>
+                {emoji}
               </button>
-            )}
-
-            {showPicker && (
-              <div className="absolute right-0 bottom-full mb-1 z-30 flex items-center gap-0.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 shadow-lg">
-                {NOTIFICATION_REACTION_EMOJIS.map((emoji) => {
-                  const selected = myReaction?.emoji === emoji;
-                  return (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => void handleToggle(emoji)}
-                      className={`h-7 w-7 rounded-lg flex items-center justify-center text-sm hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-transform hover:scale-110 ${
-                        selected ? 'bg-blue-50 ring-1 ring-[#0B57D0] dark:bg-blue-950/60 dark:ring-blue-400' : ''
-                      }`}
-                      title={selected ? 'إزالة التفاعل' : `تفاعل بـ ${emoji}`}
-                    >
-                      {emoji}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {reactionCounts.map(({emoji, count}) => {
-          const active = myReaction?.emoji === emoji;
-          return (
-            <button
-              key={emoji}
-              type="button"
-              disabled={!canWrite || saving}
-              onClick={() => void handleToggle(emoji)}
-              className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0 text-[10px] font-semibold transition-colors ${
-                active
-                  ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-              } ${canWrite ? 'cursor-pointer' : 'cursor-default'}`}
-              title={active ? 'اضغط لإزالة تفاعلك' : 'تفاعل بهذا الرمز'}
-            >
-              <span className="leading-none">{emoji}</span>
-              <span className="tabular-nums font-mono">{count}</span>
-            </button>
-          );
-        })}
-
-        {reactions.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setShowReactors((prev) => !prev)}
-            className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-500 hover:text-[#0B57D0] dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
-          >
-            <span className="tabular-nums font-mono">({reactions.length})</span>
-            {showReactors ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-          </button>
-        )}
-      </div>
-
-      {showReactors && reactions.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/60 p-1.5">
-          {reactions.map((r) => (
-            <span
-              key={r.uid}
-              className="inline-flex items-center gap-1 rounded bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-1.5 py-0.5 text-[10px] text-slate-700 dark:text-slate-200"
-            >
-              <UserAvatar name={r.userName} photoURL={r.photoURL} size="xs" />
-              <span>{r.emoji}</span>
-              <span className="font-semibold">{r.userName}</span>
-            </span>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -470,17 +419,6 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
     [reactions, user.uid],
   );
 
-  const reactionCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of reactions) {
-      map.set(r.emoji, (map.get(r.emoji) ?? 0) + 1);
-    }
-    return NOTIFICATION_REACTION_EMOJIS.filter((e) => (map.get(e) ?? 0) > 0).map((emoji) => ({
-      emoji,
-      count: map.get(emoji) ?? 0,
-    }));
-  }, [reactions]);
-
   const sortedComments = useMemo(() => {
     return [...comments].sort((a, b) => {
       if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
@@ -489,6 +427,11 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       return am - bm;
     });
   }, [comments]);
+
+  const hasMyComment = useMemo(
+    () => comments.some((c) => c.uid === user.uid),
+    [comments, user.uid],
+  );
 
   useEffect(() => {
     if (!initialHighlightCommentId || comments.length === 0) return;
@@ -894,57 +837,34 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
       )}
 
       {/* Reaction & Action Bar */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {/* Main dynamic reaction button — transforms to user's emoji; clicking again removes it immediately */}
+      <div className="flex flex-wrap items-center gap-2">
+        {/* Reaction button — icon only; switches to chosen emoji shape when reacted */}
         {canWrite && (
           <div className="relative" ref={pickerRef}>
-            {myReaction ? (
-              <div className="inline-flex items-center rounded-full border border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300 overflow-hidden">
-                <button
-                  type="button"
-                  disabled={savingReaction}
-                  onClick={() => void handleToggleReaction(myReaction.emoji)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold hover:bg-blue-100/80 dark:hover:bg-blue-900/50 cursor-pointer transition-colors"
-                  aria-label={`إزالة تفاعلك ${myReaction.emoji}`}
-                  title="اضغط مرة أخرى لإزالة تفاعلك"
-                >
-                  <span className="text-sm leading-none">{myReaction.emoji}</span>
-                  <span>تفاعلت</span>
-                  {reactions.length > 0 && (
-                    <span className="tabular-nums font-mono text-[11px] opacity-90">
-                      {reactions.length}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={savingReaction}
-                  onClick={() => setShowPicker((prev) => !prev)}
-                  className="inline-flex items-center px-1.5 py-1 border-r border-[#0B57D0]/30 dark:border-blue-400/30 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 cursor-pointer transition-colors"
-                  aria-label="تغيير رمز التفاعل"
-                  title="تغيير رمز التفاعل"
-                >
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={savingReaction}
-                onClick={() => setShowPicker((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 px-3 py-1 text-xs font-semibold cursor-pointer transition-colors"
-                aria-label="إضافة تفاعل"
-                title="إضافة تفاعل"
-              >
-                <SmilePlus className="w-3.5 h-3.5" />
-                <span>تفاعل</span>
-                {reactions.length > 0 && (
-                  <span className="tabular-nums font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                    ({reactions.length})
-                  </span>
-                )}
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={savingReaction}
+              onClick={() => {
+                if (myReaction) {
+                  void handleToggleReaction(myReaction.emoji);
+                } else {
+                  setShowPicker((prev) => !prev);
+                }
+              }}
+              className={`inline-flex items-center justify-center h-8 w-8 rounded-full border cursor-pointer transition-colors ${
+                myReaction
+                  ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+              aria-label={myReaction ? `إزالة تفاعلك ${myReaction.emoji}` : 'إضافة تفاعل'}
+              title={myReaction ? 'اضغط لإزالة تفاعلك' : 'إضافة تفاعل'}
+            >
+              {myReaction ? (
+                <span className="text-base leading-none">{myReaction.emoji}</span>
+              ) : (
+                <SmilePlus className="w-4 h-4" />
+              )}
+            </button>
 
             {showPicker && (
               <div className="absolute right-0 bottom-full mb-1.5 z-30 flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 shadow-lg">
@@ -970,61 +890,41 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
           </div>
         )}
 
-        {/* Active emoji summary chips (clicking your own removes it; clicking another switches) */}
-        {reactionCounts.map(({emoji, count}) => {
-          const active = myReaction?.emoji === emoji;
-          return (
-            <button
-              key={emoji}
-              type="button"
-              disabled={!canWrite || savingReaction}
-              onClick={() => void handleToggleReaction(emoji)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors ${
-                active
-                  ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
-              } ${canWrite ? 'cursor-pointer' : 'cursor-default opacity-90'}`}
-              title={active ? 'اضغط لإزالة تفاعلك' : 'تفاعل بهذا الرمز'}
-            >
-              <span className="text-sm leading-none">{emoji}</span>
-              <span className="tabular-nums font-mono">{count}</span>
-            </button>
-          );
-        })}
+        {/* Comments toggle button — icon + count only; color changes when user has commented */}
+        <button
+          type="button"
+          onClick={() => setShowComments((prev) => !prev)}
+          className={`inline-flex items-center gap-1.5 h-8 rounded-full border px-2.5 text-xs font-semibold cursor-pointer transition-colors ${
+            hasMyComment
+              ? 'border-emerald-500/70 bg-emerald-50 text-emerald-700 dark:border-emerald-500/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+              : showComments
+                ? 'border-[#0B57D0]/50 bg-blue-50/70 text-[#0B57D0] dark:border-blue-500/50 dark:bg-blue-950/30 dark:text-blue-300'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+          aria-label={`التعليقات (${comments.length})`}
+          title={hasMyComment ? 'لقد علّقت على هذا الإشعار' : 'عرض التعليقات'}
+        >
+          <MessageSquare className={`w-4 h-4 ${hasMyComment ? 'fill-emerald-500/20' : ''}`} />
+          <span className="tabular-nums font-mono font-bold">{comments.length}</span>
+        </button>
 
-        {/* Total reactors list toggle — visible to ALL students and admins */}
+        {/* Total reactors list toggle — icon + count only */}
         {reactions.length > 0 && (
           <button
             type="button"
             onClick={() => setShowReactors((prev) => !prev)}
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 h-8 rounded-full border px-2.5 text-xs font-semibold cursor-pointer transition-colors ${
               showReactors
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                ? 'border-[#0B57D0]/50 bg-blue-50/70 text-[#0B57D0] dark:border-blue-500/50 dark:bg-blue-950/30 dark:text-blue-300'
                 : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
+            aria-label={`المتفاعلون (${reactions.length})`}
+            title="عرض المتفاعلين"
           >
-            <Users className="w-3.5 h-3.5" />
-            <span>المتفاعلون</span>
-            <span className="tabular-nums font-mono font-bold">({reactions.length})</span>
-            {showReactors ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            <Users className="w-4 h-4" />
+            <span className="tabular-nums font-mono font-bold">{reactions.length}</span>
           </button>
         )}
-
-        {/* Comments toggle button with arrow icon next to label */}
-        <button
-          type="button"
-          onClick={() => setShowComments((prev) => !prev)}
-          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
-            showComments
-              ? 'border-[#0B57D0]/40 bg-blue-50/70 text-[#0B57D0] dark:border-blue-500/40 dark:bg-blue-950/30 dark:text-blue-300'
-              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-          }`}
-        >
-          <MessageSquare className="w-3.5 h-3.5" />
-          <span>التعليقات</span>
-          <span className="tabular-nums font-mono font-bold">({comments.length})</span>
-          {showComments ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-        </button>
       </div>
 
       {/* Reactor Breakdown List — visible to ALL students and admins */}
@@ -1151,7 +1051,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                   <div
                     key={c.id}
                     data-comment-id={c.id}
-                    className={`rounded-lg border p-2.5 text-xs space-y-1.5 transition-all ${
+                    className={`rounded-lg border px-2.5 py-2 text-xs space-y-1 transition-all ${
                       isHighlighted
                         ? 'ring-2 ring-[#0B57D0] border-[#0B57D0] bg-blue-50/90 dark:bg-blue-950/50'
                         : c.isPinned
@@ -1163,40 +1063,42 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                               : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Row 1: Name, Role, Date & Existing Action Icons */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         {c.isPinned && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 dark:bg-amber-900/50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
-                            <Pin className="w-2.5 h-2.5" />
-                            مثبّت
-                          </span>
+                          <Pin className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
                         )}
                         <UserAvatar name={c.userName} photoURL={c.photoURL} size="sm" />
-                        <span className="font-bold text-slate-900 dark:text-white">
+                        <span className="font-bold text-slate-900 dark:text-white truncate">
                           {c.userName}
                         </span>
-                        {isAdminComment && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-[#0B57D0] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {isAdminComment ? (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[#0B57D0] px-1.5 py-0.5 text-[10px] font-bold text-white shrink-0">
                             <Shield className="w-2.5 h-2.5" />
                             إدارة المنصة
                           </span>
-                        )}
-                        {!isAdminComment && c.gradeId && (
-                          <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                        ) : c.role === 'teacher' ? (
+                          <span className="rounded bg-indigo-50 dark:bg-indigo-950/50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
+                            معلم
+                          </span>
+                        ) : c.role === 'librarian' ? (
+                          <span className="rounded bg-amber-50 dark:bg-amber-950/50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300 shrink-0">
+                            مكتبة
+                          </span>
+                        ) : c.gradeId ? (
+                          <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300 shrink-0">
                             {getGradeShort(c.gradeId)}
                           </span>
-                        )}
+                        ) : null}
                         {isAdmin && isAuthorBlocked && (
-                          <span className="rounded bg-red-100 dark:bg-red-900/50 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:text-red-300">
+                          <span className="rounded bg-red-100 dark:bg-red-900/50 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:text-red-300 shrink-0">
                             محجوب
                           </span>
                         )}
-                        <span className="text-[10px] text-slate-400 tabular-nums">
+                        <span className="hidden sm:inline text-[10px] text-slate-400 tabular-nums shrink-0">
                           {formatArabicDate(c.createdAt)}
                         </span>
-                        {c.editedAt && (
-                          <span className="text-[10px] text-slate-400 italic">(تم التعديل)</span>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-0.5 shrink-0">
@@ -1302,97 +1204,83 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
                       </div>
                     </div>
 
-                    {/* Quoted Reply Target (clickable to jump to parent comment) */}
-                    {c.replyToName && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (c.replyToId) handleScrollToComment(c.replyToId);
-                        }}
-                        className="w-full text-right rounded-md border-r-2 border-[#0B57D0] bg-slate-100/90 dark:bg-slate-800/80 px-2.5 py-1.5 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-                      >
-                        <span className="font-bold text-[#0B57D0] dark:text-blue-400">
-                          رد على {c.replyToName}
-                        </span>
-                        {c.replyToText && (
-                          <span className="block truncate opacity-80">{c.replyToText}</span>
-                        )}
-                      </button>
-                    )}
-
-                    {isEditing ? (
-                      <div className="flex items-center gap-1.5 pt-1">
-                        <input
-                          type="text"
-                          value={editingText}
-                          onChange={(e) => setEditingText(e.target.value)}
-                          maxLength={600}
-                          autoFocus
-                          className="flex-1 rounded-lg border border-[#0B57D0] bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          disabled={savingEdit || !editingText.trim()}
-                          onClick={() => void handleSaveEditComment(c.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#0B57D0] px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
-                        >
-                          <Check className="w-3 h-3" />
-                          حفظ
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingCommentId(null);
-                            setEditingText('');
-                          }}
-                          className="rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1.5 text-[11px] cursor-pointer"
-                        >
-                          إلغاء
-                        </button>
-                      </div>
-                    ) : (
-                      <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
-                        {renderTextWithMentions(c.text)}
-                      </p>
-                    )}
-
-                    {/* Comment Reactions + Reply & Mention Actions on each comment */}
-                    <div className="space-y-1.5 pt-0.5">
-                      <CommentReactions
-                        notifId={notifId}
-                        notifTitle={notifTitle}
-                        comment={c}
-                        user={user}
-                        isAdmin={isAdmin}
-                        isFullAdmin={isFullAdmin}
-                        userRoleTag={resolvedRoleTag}
-                        canWrite={canWrite}
-                        safeName={safeName}
-                        safePhotoURL={safePhotoURL}
-                        validGradeId={validGradeId}
-                        isCurrentUserBlocked={isCurrentUserBlocked}
-                        onStudentInteract={onStudentInteract}
-                        showToast={showToast}
-                      />
-
-                      {canWrite && (
-                        <div className="flex items-center gap-3">
+                    {/* Row 2: Comment Text + React & Reply Icon Buttons on the Left */}
+                    <div className="flex items-start justify-between gap-2">
+                      {isEditing ? (
+                        <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={editingText}
+                            onChange={(e) => setEditingText(e.target.value)}
+                            maxLength={600}
+                            autoFocus
+                            className="flex-1 min-w-0 rounded-lg border border-[#0B57D0] bg-white dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-900 dark:text-white focus:outline-none"
+                          />
                           <button
                             type="button"
-                            onClick={() => handleStartReply(c)}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-[#0B57D0] dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
+                            disabled={savingEdit || !editingText.trim()}
+                            onClick={() => void handleSaveEditComment(c.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#0B57D0] px-2 py-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50 shrink-0"
                           >
-                            <CornerUpLeft className="w-3 h-3" />
-                            <span>رد</span>
+                            <Check className="w-3 h-3" />
+                            حفظ
                           </button>
-                          {c.uid !== user.uid && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCommentId(null);
+                              setEditingText('');
+                            }}
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] cursor-pointer shrink-0"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="flex-1 min-w-0 text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+                          {c.replyToName && (
                             <button
                               type="button"
-                              onClick={() => handleInsertMention(c.userName)}
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-[#0B57D0] dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
+                              onClick={() => {
+                                if (c.replyToId) handleScrollToComment(c.replyToId);
+                              }}
+                              className="inline font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline cursor-pointer ml-1"
+                              title={c.replyToText ? `الرد على: ${c.replyToText}` : 'الانتقال إلى التعليق'}
                             >
-                              <AtSign className="w-3 h-3" />
-                              <span>إشارة</span>
+                              @{c.replyToName}
+                            </button>
+                          )}
+                          {renderTextWithMentions(c.text)}
+                        </p>
+                      )}
+
+                      {!isEditing && (
+                        <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                          <CommentReactions
+                            notifId={notifId}
+                            notifTitle={notifTitle}
+                            comment={c}
+                            user={user}
+                            isAdmin={isAdmin}
+                            isFullAdmin={isFullAdmin}
+                            userRoleTag={resolvedRoleTag}
+                            canWrite={canWrite}
+                            safeName={safeName}
+                            safePhotoURL={safePhotoURL}
+                            validGradeId={validGradeId}
+                            isCurrentUserBlocked={isCurrentUserBlocked}
+                            onStudentInteract={onStudentInteract}
+                            showToast={showToast}
+                          />
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartReply(c)}
+                              className="inline-flex items-center justify-center h-6 w-6 rounded-full text-slate-500 hover:bg-slate-100 hover:text-[#0B57D0] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-blue-400 cursor-pointer transition-colors"
+                              title="رد"
+                              aria-label={`رد على ${c.userName}`}
+                            >
+                              <CornerUpLeft className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>

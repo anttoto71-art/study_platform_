@@ -23,6 +23,31 @@ import {compressImageToDataUrl} from '../utils/imageCompress';
 import {triggerPushToAdmin} from '../utils/browserNotifications';
 
 type AccountChoice = 'student' | 'teacher' | 'librarian';
+type TeachingStageChoice = '' | 'primary' | 'prep' | 'all';
+
+const PRIMARY_GRADE_IDS = GRADES.filter((g) => g.stage === 'ابتدائي').map((g) => g.id);
+const PREP_GRADE_IDS = GRADES.filter((g) => g.stage === 'إعدادي').map((g) => g.id);
+const ALL_GRADE_IDS = GRADES.map((g) => g.id);
+
+const TEACHING_STAGE_OPTIONS: Array<{
+  id: Exclude<TeachingStageChoice, ''>;
+  label: string;
+  gradeIds: number[];
+}> = [
+  {id: 'primary', label: 'الابتدائية', gradeIds: PRIMARY_GRADE_IDS},
+  {id: 'prep', label: 'الإعدادية', gradeIds: PREP_GRADE_IDS},
+  {id: 'all', label: 'الكل', gradeIds: ALL_GRADE_IDS},
+];
+
+const inferTeachingStage = (grades?: number[]): TeachingStageChoice => {
+  if (!grades || grades.length === 0) return '';
+  const hasPrimary = grades.some((id) => PRIMARY_GRADE_IDS.includes(id));
+  const hasPrep = grades.some((id) => PREP_GRADE_IDS.includes(id));
+  if (hasPrimary && hasPrep) return 'all';
+  if (hasPrimary) return 'primary';
+  if (hasPrep) return 'prep';
+  return '';
+};
 
 interface Props {
   uid: string;
@@ -82,8 +107,8 @@ export const CompleteProfileModal: React.FC<Props> = ({
   const [customSubject, setCustomSubject] = useState<string>(
     initialMatchedPreset ? '' : initialTeacherSubject,
   );
-  const [selectedGrades, setSelectedGrades] = useState<number[]>(
-    initialStaffRequest?.requestedGrades || [],
+  const [teachingStage, setTeachingStage] = useState<TeachingStageChoice>(
+    inferTeachingStage(initialStaffRequest?.requestedGrades),
   );
   const [notes, setNotes] = useState(initialStaffRequest?.notes || '');
 
@@ -120,10 +145,8 @@ export const CompleteProfileModal: React.FC<Props> = ({
     }
   };
 
-  const toggleGrade = (gId: number) => {
-    setSelectedGrades((prev) =>
-      prev.includes(gId) ? prev.filter((g) => g !== gId) : [...prev, gId].sort((a, b) => a - b),
-    );
+  const selectTeachingStage = (stage: Exclude<TeachingStageChoice, ''>) => {
+    setTeachingStage((prev) => (prev === stage ? '' : stage));
   };
 
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -296,9 +319,10 @@ export const CompleteProfileModal: React.FC<Props> = ({
       };
 
       if (accountType === 'teacher') {
+        const stageOption = TEACHING_STAGE_OPTIONS.find((opt) => opt.id === teachingStage);
         reqPayload.specialty = specialty.trim().slice(0, 120);
         reqPayload.requestedSubjects = [effectiveTeacherSubject];
-        reqPayload.requestedGrades = selectedGrades.slice(0, 10);
+        reqPayload.requestedGrades = stageOption ? stageOption.gradeIds : [];
       } else {
         reqPayload.libraryName = libraryName.trim().slice(0, 120);
         reqPayload.address = address.trim().slice(0, 240);
@@ -651,21 +675,22 @@ export const CompleteProfileModal: React.FC<Props> = ({
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                   الصفوف التي تدرّسها (اختياري)
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {GRADES.map((g) => {
-                    const active = selectedGrades.includes(g.id);
+                <div className="grid grid-cols-3 gap-2">
+                  {TEACHING_STAGE_OPTIONS.map((opt) => {
+                    const active = teachingStage === opt.id;
                     return (
                       <button
-                        key={g.id}
+                        key={opt.id}
                         type="button"
-                        onClick={() => toggleGrade(g.id)}
-                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                        onClick={() => selectTeachingStage(opt.id)}
+                        aria-pressed={active}
+                        className={`rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${
                           active
                             ? 'border-[#0B57D0] bg-[#0B57D0] text-white'
-                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
                         }`}
                       >
-                        {g.shortName}
+                        {opt.label}
                       </button>
                     );
                   })}
