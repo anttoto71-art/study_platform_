@@ -6,7 +6,6 @@ import {
   ImagePlus,
   Loader2,
   LogOut,
-  Plus,
   Trash2,
   UserCheck,
   X,
@@ -74,10 +73,15 @@ export const CompleteProfileModal: React.FC<Props> = ({
 
   // Teacher fields
   const [specialty, setSpecialty] = useState(initialStaffRequest?.specialty || '');
-  const [selectedSubjects, setSelectedSubjects] = useState<string[]>(
-    initialStaffRequest?.requestedSubjects || [],
+  const initialTeacherSubject = initialStaffRequest?.requestedSubjects?.[0] || '';
+  const initialMatchedPreset =
+    availableSubjects.find(
+      (s) => s.trim().toLowerCase() === initialTeacherSubject.trim().toLowerCase(),
+    ) || '';
+  const [selectedSubject, setSelectedSubject] = useState<string>(initialMatchedPreset);
+  const [customSubject, setCustomSubject] = useState<string>(
+    initialMatchedPreset ? '' : initialTeacherSubject,
   );
-  const [customSubject, setCustomSubject] = useState('');
   const [selectedGrades, setSelectedGrades] = useState<number[]>(
     initialStaffRequest?.requestedGrades || [],
   );
@@ -102,45 +106,18 @@ export const CompleteProfileModal: React.FC<Props> = ({
   const normalizeSubjectName = (value: string) =>
     value.trim().replace(/\s+/g, ' ').slice(0, 60);
 
-  const toggleSubject = (sub: string) => {
+  const selectPresetSubject = (sub: string) => {
     setError('');
-    setSelectedSubjects((prev) => {
-      if (prev.includes(sub)) {
-        return prev.filter((s) => s !== sub);
-      }
-      if (prev.length >= 30) {
-        setError('الحد الأقصى للمواد هو 30 مادة.');
-        return prev;
-      }
-      return [...prev, sub];
-    });
+    setCustomSubject('');
+    setSelectedSubject((prev) => (prev === sub ? '' : sub));
   };
 
-  const handleAddCustomSubject = () => {
-    const cleaned = normalizeSubjectName(customSubject);
-    if (cleaned.length < 2) {
-      setError('اكتب اسم المادة التي تدرّسها (حرفين على الأقل).');
-      return;
-    }
-    const existingPreset = availableSubjects.find(
-      (s) => s.trim().toLowerCase() === cleaned.toLowerCase(),
-    );
-    const finalName = existingPreset || cleaned;
-    const alreadySelected = selectedSubjects.some(
-      (s) => s.trim().toLowerCase() === finalName.toLowerCase(),
-    );
-    if (alreadySelected) {
-      setCustomSubject('');
-      setError('');
-      return;
-    }
-    if (selectedSubjects.length >= 30) {
-      setError('الحد الأقصى للمواد هو 30 مادة.');
-      return;
-    }
-    setSelectedSubjects((prev) => [...prev, finalName]);
-    setCustomSubject('');
+  const handleCustomSubjectChange = (value: string) => {
     setError('');
+    setCustomSubject(value);
+    if (value.length > 0) {
+      setSelectedSubject('');
+    }
   };
 
   const toggleGrade = (gId: number) => {
@@ -269,7 +246,7 @@ export const CompleteProfileModal: React.FC<Props> = ({
       }
 
       // Teacher or Library registration request (requires admin approval)
-      let effectiveTeacherSubjects = selectedSubjects;
+      let effectiveTeacherSubject = '';
       if (accountType === 'teacher') {
         const cleanSpecialty = specialty.trim();
         if (cleanSpecialty.length < 2) {
@@ -277,23 +254,21 @@ export const CompleteProfileModal: React.FC<Props> = ({
           setSaving(false);
           return;
         }
-        const pendingCustom = normalizeSubjectName(customSubject);
-        if (pendingCustom.length >= 2) {
-          const existingPreset = availableSubjects.find(
-            (s) => s.trim().toLowerCase() === pendingCustom.toLowerCase(),
-          );
-          const finalName = existingPreset || pendingCustom;
-          const alreadySelected = effectiveTeacherSubjects.some(
-            (s) => s.trim().toLowerCase() === finalName.toLowerCase(),
-          );
-          if (!alreadySelected && effectiveTeacherSubjects.length < 30) {
-            effectiveTeacherSubjects = [...effectiveTeacherSubjects, finalName];
-            setSelectedSubjects(effectiveTeacherSubjects);
-            setCustomSubject('');
+        const cleanedCustom = normalizeSubjectName(customSubject);
+        if (cleanedCustom.length > 0) {
+          if (cleanedCustom.length < 2) {
+            setError('اكتب اسم المادة التي تدرّسها (حرفين على الأقل).');
+            setSaving(false);
+            return;
           }
-        }
-        if (effectiveTeacherSubjects.length === 0) {
-          setError('اختر مادة واحدة على الأقل أو اكتب اسم المادة التي تدرّسها.');
+          const matchedPreset = availableSubjects.find(
+            (s) => s.trim().toLowerCase() === cleanedCustom.toLowerCase(),
+          );
+          effectiveTeacherSubject = matchedPreset || cleanedCustom;
+        } else if (selectedSubject) {
+          effectiveTeacherSubject = selectedSubject;
+        } else {
+          setError('اختر مادة واحدة من القائمة أو اكتب اسم المادة التي تدرّسها.');
           setSaving(false);
           return;
         }
@@ -322,7 +297,7 @@ export const CompleteProfileModal: React.FC<Props> = ({
 
       if (accountType === 'teacher') {
         reqPayload.specialty = specialty.trim().slice(0, 120);
-        reqPayload.requestedSubjects = effectiveTeacherSubjects.slice(0, 30);
+        reqPayload.requestedSubjects = [effectiveTeacherSubject];
         reqPayload.requestedGrades = selectedGrades.slice(0, 10);
       } else {
         reqPayload.libraryName = libraryName.trim().slice(0, 120);
@@ -623,18 +598,19 @@ export const CompleteProfileModal: React.FC<Props> = ({
                   htmlFor="custom-teacher-subject"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
                 >
-                  المواد التي تدرّسها <span className="text-red-600">*</span>
+                  المادة التي تدرّسها <span className="text-red-600">*</span>
                 </label>
 
                 {availableSubjects.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {availableSubjects.map((sub) => {
-                      const active = selectedSubjects.includes(sub);
+                      const active = selectedSubject === sub;
                       return (
                         <button
                           key={sub}
                           type="button"
-                          onClick={() => toggleSubject(sub)}
+                          onClick={() => selectPresetSubject(sub)}
+                          aria-pressed={active}
                           className={`rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
                             active
                               ? 'border-[#0B57D0] bg-[#0B57D0] text-white'
@@ -648,64 +624,25 @@ export const CompleteProfileModal: React.FC<Props> = ({
                   </div>
                 )}
 
-                {selectedSubjects.some((sub) => !availableSubjects.includes(sub)) && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {selectedSubjects
-                      .filter((sub) => !availableSubjects.includes(sub))
-                      .map((sub) => (
-                        <span
-                          key={sub}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#0B57D0] bg-[#0B57D0] px-2.5 py-1 text-xs font-semibold text-white"
-                        >
-                          <span>{sub}</span>
-                          <button
-                            type="button"
-                            onClick={() => toggleSubject(sub)}
-                            aria-label={`إزالة مادة ${sub}`}
-                            className="inline-flex items-center justify-center rounded hover:bg-white/20 p-0.5 cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      ))}
-                  </div>
-                )}
+                <input
+                  id="custom-teacher-subject"
+                  type="text"
+                  value={customSubject}
+                  onChange={(e) => handleCustomSubjectChange(e.target.value)}
+                  maxLength={60}
+                  placeholder={
+                    availableSubjects.length > 0
+                      ? 'أو اكتب اسم المادة (سيُحذف أي اختيار بالأعلى)'
+                      : 'اكتب اسم المادة التي تدرّسها (مثال: تكنولوجيا المعلومات)'
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
+                />
 
-                <div className="flex items-center gap-2">
-                  <input
-                    id="custom-teacher-subject"
-                    type="text"
-                    value={customSubject}
-                    onChange={(e) => setCustomSubject(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddCustomSubject();
-                      }
-                    }}
-                    maxLength={60}
-                    placeholder={
-                      availableSubjects.length > 0
-                        ? 'أو اكتب اسم المادة التي تدرّسها'
-                        : 'اكتب اسم المادة التي تدرّسها (مثال: تكنولوجيا المعلومات)'
-                    }
-                    className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomSubject}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#0B57D0] bg-blue-50 dark:bg-blue-950/40 px-3 py-2 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    إضافة
-                  </button>
-                </div>
-
-                {selectedSubjects.length === 0 && (
+                {!selectedSubject && !customSubject.trim() && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {availableSubjects.length > 0
-                      ? 'اختر مادة واحدة على الأقل من المواد المتاحة أو اكتب اسم المادة ثم اضغط إضافة.'
-                      : 'اكتب اسم المادة التي تدرّسها ثم اضغط إضافة (مادة واحدة على الأقل).'}
+                      ? 'اختر مادة واحدة فقط من الأعلى أو اكتب اسم المادة.'
+                      : 'اكتب اسم المادة التي تدرّسها.'}
                   </p>
                 )}
               </div>
