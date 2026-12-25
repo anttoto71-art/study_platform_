@@ -190,12 +190,19 @@
         function showLegacyFallback(explicitError) {
           if (explicitError) {
             var em = explicitError && explicitError.message ? explicitError.message : String(explicitError);
-            if (em) lastBootError = em.slice(0, 220);
+            if (em) lastBootError = em.slice(0, 260);
           }
           if (shownFallback || recovering) return;
           var root = document.getElementById('root');
           if (!root || (root.children && root.children.length > 0)) return;
           shownFallback = true;
+          var isScriptFail = lastBootError.indexOf('Failed to load script') === 0 || lastBootError.indexOf('HTTP ') >= 0;
+          var headingText = isScriptFail
+            ? 'تعذر تحميل ملفات التطبيق من الخادم'
+            : 'تعذر تشغيل النسخة المثبتة على هذا الجهاز';
+          var bodyText = isScriptFail
+            ? 'قد يكون هناك تحديث جارٍ على الخادم أو ملفات كاش قديمة على المتصفح. اضغط بالأسفل لمسح الكاش وإعادة التحميل.'
+            : 'قد تكون الذاكرة المؤقتة بحاجة لتحديث أو نسخة المتصفح (Chrome / Android System WebView) قديمة. اضغط بالأسفل لتحديث الكاش وإعادة التشغيل.';
           var detailHtml = lastBootError
             ? '<div style="margin:0 0 16px;">' +
               '<p id="manasa-err-text" style="font-size:11px;line-height:1.5;color:#475569;background:#F1F5F9;border:1px solid #E2E8F0;border-radius:8px;padding:8px 10px;margin:0 0 6px;direction:ltr;text-align:left;word-break:break-word;font-family:monospace;">' +
@@ -207,8 +214,8 @@
           root.innerHTML =
             '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#F8FAFC;color:#0F172A;font-family:system-ui,-apple-system,sans-serif;direction:rtl;text-align:center;">' +
             '<div style="max-width:420px;width:100%;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:16px;padding:28px;">' +
-            '<h1 style="font-size:20px;font-weight:800;margin:0 0 12px;">تعذر تشغيل النسخة المثبتة على هذا الجهاز</h1>' +
-            '<p style="font-size:14px;line-height:1.7;color:#475569;margin:0 0 18px;">قد تكون الذاكرة المؤقتة بحاجة لتحديث أو نسخة المتصفح (Chrome / Android System WebView) قديمة. اضغط بالأسفل لتحديث الكاش وإعادة التشغيل.</p>' +
+            '<h1 style="font-size:20px;font-weight:800;margin:0 0 12px;">' + headingText + '</h1>' +
+            '<p style="font-size:14px;line-height:1.7;color:#475569;margin:0 0 18px;">' + bodyText + '</p>' +
             detailHtml +
             '<button id="manasa-reset-btn" type="button" style="width:100%;border:none;border-radius:10px;background:#0B57D0;color:#FFFFFF;font-size:14px;font-weight:700;padding:12px 16px;cursor:pointer;">تحديث وإعادة المحاولة</button>' +
             '</div></div>';
@@ -225,13 +232,51 @@
           if (copyBtn) {
             copyBtn.onclick = function () {
               try {
+                var txt = lastBootError + ' | URL: ' + window.location.href + ' | UA: ' + (navigator.userAgent || '');
                 if (navigator.clipboard && navigator.clipboard.writeText) {
-                  navigator.clipboard.writeText(lastBootError + ' | UA: ' + (navigator.userAgent || ''));
+                  navigator.clipboard.writeText(txt);
                   copyBtn.textContent = 'تم النسخ';
                 }
               } catch (_e) {}
             };
           }
+        }
+
+        function updateErrorText(msg) {
+          lastBootError = String(msg || '').slice(0, 260);
+          var el = document.getElementById('manasa-err-text');
+          if (el) el.textContent = lastBootError;
+        }
+
+        function probeFailedScript(src) {
+          var swState = 'no';
+          try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+              swState = 'yes';
+            }
+          } catch (_e) {}
+          var shortSrc = String(src || '').replace(window.location.origin, '');
+          updateErrorText('Failed to load script: ' + shortSrc + ' | SW:' + swState);
+          if (typeof fetch !== 'function') return;
+          fetch(src, {cache: 'reload', credentials: 'same-origin'})
+            .then(function (res) {
+              var ct = '';
+              try { ct = res.headers.get('content-type') || ''; } catch (_e) {}
+              updateErrorText(
+                'Failed to load script: ' + shortSrc +
+                ' | HTTP ' + res.status +
+                (ct ? ' ' + ct.split(';')[0] : '') +
+                ' | SW:' + swState
+              );
+            })
+            .catch(function (err) {
+              var reason = err && err.message ? err.message : String(err);
+              updateErrorText(
+                'Failed to load script: ' + shortSrc +
+                ' | fetch err: ' + reason.slice(0, 80) +
+                ' | SW:' + swState
+              );
+            });
         }
 
         window.__manasaShowFallback = showLegacyFallback;
@@ -250,15 +295,16 @@
           var root = document.getElementById('root');
           if (root && root.children && root.children.length > 0) return;
           if (isSameOriginScriptError(t)) {
-            lastBootError = 'Failed to load script: ' + String(t.src).replace(window.location.origin, '');
+            var failedSrc = String(t.src);
             if (attemptAutoRecoveryOnce()) return;
-            setTimeout(showLegacyFallback, 1500);
+            probeFailedScript(failedSrc);
+            setTimeout(showLegacyFallback, 1200);
             return;
           }
           if (!t || t === window) {
             var msg = (ev && ev.message) ? String(ev.message) : '';
             if (msg && msg !== 'Script error.') {
-              lastBootError = msg.slice(0, 220);
+              lastBootError = msg.slice(0, 260);
             }
             if (msg.indexOf('dynamically imported module') >= 0 || msg.indexOf('Importing a module script failed') >= 0) {
               if (attemptAutoRecoveryOnce()) return;
