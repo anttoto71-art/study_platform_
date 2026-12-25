@@ -1892,12 +1892,12 @@ export const AdminPage: React.FC = () => {
         title={item.label}
         aria-label={badgeText ? `${item.label} (${badgeText})` : item.label}
         aria-current={tab === item.id ? 'page' : undefined}
-        className={`relative w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+        className={`pointer-events-auto relative w-9 h-9 rounded-lg flex items-center justify-center shrink-0 backdrop-blur-sm shadow-sm transition-colors cursor-pointer ${
           tab === item.id
-            ? 'bg-blue-50 text-[#0B57D0] dark:bg-blue-950/60 dark:text-blue-400 ring-1 ring-[#0B57D0]/30'
+            ? 'bg-blue-50/90 text-[#0B57D0] dark:bg-blue-950/85 dark:text-blue-300 ring-1 ring-[#0B57D0]/45'
             : item.badgeUrgent
-              ? 'bg-amber-50/80 text-amber-800 dark:bg-amber-950/35 dark:text-amber-300 ring-1 ring-amber-300/80 dark:ring-amber-800/70'
-              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              ? 'bg-amber-50/90 text-amber-800 dark:bg-amber-950/85 dark:text-amber-300 ring-1 ring-amber-400/80 dark:ring-amber-700/80'
+              : 'bg-white/75 dark:bg-slate-900/75 text-slate-700 dark:text-slate-200 ring-1 ring-slate-200/75 dark:ring-slate-700/70 hover:bg-white/95 dark:hover:bg-slate-800/95'
         }`}
       >
         {item.icon}
@@ -1917,11 +1917,11 @@ export const AdminPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-7xl w-full min-w-0 flex flex-col md:flex-row gap-4 md:gap-6 pl-[56px] pr-2.5 sm:pl-[60px] sm:pr-4 md:px-6 py-4 md:py-6">
-      {/* Phone-only fixed left-side semi-transparent collapsible icon rail (hidden on tablet & desktop) */}
+    <div className="mx-auto max-w-7xl w-full min-w-0 flex flex-col md:flex-row gap-4 md:gap-6 px-3 sm:px-6 py-4 md:py-6">
+      {/* Phone-only fixed left-side ultra-transparent collapsible icon rail overlaying full-width content */}
       <aside
         aria-label="شريط أقسام لوحة الإدارة"
-        className="fixed left-0 top-16 bottom-[var(--mobile-nav-bottom-offset,0px)] w-12 z-[35] md:hidden bg-white/50 dark:bg-slate-900/50 backdrop-blur-md border-r border-slate-200/70 dark:border-slate-800/70 flex flex-col items-center py-2 gap-1.5 shadow-sm"
+        className="fixed left-0 top-16 bottom-[var(--mobile-nav-bottom-offset,0px)] w-12 z-[35] md:hidden bg-white/15 dark:bg-slate-900/15 flex flex-col items-center py-2 gap-1.5 pointer-events-none"
       >
         <button
           type="button"
@@ -1929,14 +1929,12 @@ export const AdminPage: React.FC = () => {
           aria-expanded={mobileNavOpen}
           aria-label="توسيع قائمة الأقسام"
           title="عرض أسماء الأقسام"
-          className="w-9 h-9 rounded-lg bg-slate-100/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-blue-50 hover:text-[#0B57D0] dark:hover:bg-blue-950/60 dark:hover:text-blue-400 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+          className="pointer-events-auto w-9 h-9 rounded-lg bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm text-slate-800 dark:text-slate-100 ring-1 ring-slate-300/70 dark:ring-slate-700/70 shadow-sm hover:bg-blue-50 hover:text-[#0B57D0] dark:hover:bg-blue-950/60 dark:hover:text-blue-400 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
         >
           <ChevronRight className="w-4 h-4" />
         </button>
 
-        <div className="w-6 h-px bg-slate-300/70 dark:bg-slate-700/70 shrink-0" />
-
-        <nav className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden flex flex-col items-center gap-1 px-1.5 py-0.5">
+        <nav className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden flex flex-col items-center gap-1.5 px-1.5 py-0.5 pointer-events-auto">
           {isAdmin
             ? ADMIN_NAV_GROUPS.map((group, groupIdx) => {
                 const groupItems = group.ids
@@ -1946,7 +1944,7 @@ export const AdminPage: React.FC = () => {
                 return (
                   <React.Fragment key={group.title}>
                     {groupIdx > 0 && (
-                      <div className="w-6 h-px bg-slate-300/50 dark:bg-slate-700/50 my-1 shrink-0" />
+                      <div className="w-6 h-px bg-slate-400/35 dark:bg-slate-600/35 my-0.5 shrink-0" />
                     )}
                     {groupItems.map(renderRailIconButton)}
                   </React.Fragment>
@@ -1958,21 +1956,19 @@ export const AdminPage: React.FC = () => {
               to="/print"
               title={isLibrarian ? 'صفحة المكتبات والطباعة' : 'طلباتي للمطبعة'}
               aria-label={isLibrarian ? 'صفحة المكتبات والطباعة' : 'طلباتي للمطبعة'}
-              className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800/70 transition-colors mt-1 border-t border-slate-300/50 dark:border-slate-700/50 pt-1"
+              className="pointer-events-auto w-9 h-9 rounded-lg bg-white/75 dark:bg-slate-900/75 backdrop-blur-sm shadow-sm ring-1 ring-slate-200/75 dark:ring-slate-700/70 flex items-center justify-center shrink-0 text-slate-700 dark:text-slate-200 hover:bg-white/95 dark:hover:bg-slate-800/95 transition-colors mt-1"
             >
               <Printer className="w-4 h-4" />
             </Link>
           )}
         </nav>
 
-        <div className="w-6 h-px bg-slate-300/70 dark:bg-slate-700/70 shrink-0" />
-
         <button
           type="button"
           onClick={() => void loadAll()}
           aria-label="تحديث البيانات"
           title="تحديث البيانات"
-          className="w-9 h-9 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white/70 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
+          className="pointer-events-auto w-9 h-9 rounded-lg bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm shadow-sm ring-1 ring-slate-300/70 dark:ring-slate-700/70 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
@@ -1989,7 +1985,7 @@ export const AdminPage: React.FC = () => {
             role="dialog"
             aria-modal="true"
             aria-label="قائمة أقسام لوحة الإدارة"
-            className="fixed inset-y-0 left-0 z-50 w-64 max-w-[82vw] md:hidden bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-r border-slate-200/80 dark:border-slate-800/80 shadow-2xl flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+            className="fixed inset-y-0 left-0 z-50 w-64 max-w-[82vw] md:hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-r border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
           >
             <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/70 dark:border-slate-800/70 shrink-0">
               <div className="min-w-0">

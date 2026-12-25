@@ -8,6 +8,7 @@ import {OfflineIndicator, PWAInstallModal} from './components/PWAInstallButton';
 import {AppUpdateBanner} from './components/AppUpdateBanner';
 import {TimedExamBanner} from './components/TimedExamBanner';
 import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
+import {StaffPrintMobileRail} from './components/StaffPrintMobileRail';
 import {HomePage} from './pages/HomePage';
 import {NotFoundPage} from './pages/NotFoundPage';
 
@@ -93,6 +94,7 @@ const AppShell: React.FC = () => {
       <OfflineIndicator />
       <PWAInstallModal />
       <AppUpdateBanner />
+      {!showPendingStaff && isStaff && <StaffPrintMobileRail />}
       <Suspense fallback={null}>
         {!showPendingStaff && !isLibrarian && <FloatingSupportChat />}
         {!showPendingStaff && isLibrarian && <FloatingLibraryChat />}
