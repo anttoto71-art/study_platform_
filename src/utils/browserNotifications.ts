@@ -420,13 +420,15 @@ export function triggerPushForVoiceCall(params: {
   callId: string;
   notifyAdmin?: boolean;
   url?: string;
+  action?: 'ring' | 'close';
 }): void {
   void authedFetch('/api/push/notify-call', {
     method: 'POST',
     body: JSON.stringify({
       callId: params.callId,
       notifyAdmin: Boolean(params.notifyAdmin),
-      url: params.url || '/',
+      url: params.url || `/?callAction=open&callId=${encodeURIComponent(params.callId)}`,
+      ...(params.action ? {action: params.action} : {}),
     }),
   }).catch(() => {});
 }

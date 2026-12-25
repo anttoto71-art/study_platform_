@@ -10,6 +10,7 @@ import React, {
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
@@ -67,6 +68,17 @@ const VoiceCallContext = createContext<VoiceCallContextValue | null>(null);
 
 const RING_TIMEOUT_MS = 45_000;
 const INCOMING_FRESH_WINDOW_MS = 90_000;
+
+function closeLocalCallNotification(callId: string): void {
+  if (!callId || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  const tag = `voice-call-${callId}`;
+  void navigator.serviceWorker.ready
+    .then((reg) => reg.getNotifications({tag}))
+    .then((list) => {
+      list.forEach((n) => n.close());
+    })
+    .catch(() => {});
+}
 
 export function formatCallDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -584,7 +596,7 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
         triggerPushForVoiceCall({
           callId,
           notifyAdmin: target.role === 'admin' || target.context === 'support',
-          url: '/',
+          url: `/?callAction=open&callId=${encodeURIComponent(callId)}`,
         });
 
         // Auto-cancel as missed if unanswered after 45s
@@ -598,6 +610,12 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
               endedBy: user.uid,
               updatedAt: serverTimestamp(),
             }).catch(() => {});
+            triggerPushForVoiceCall({
+              callId,
+              notifyAdmin: target.role === 'admin' || target.context === 'support',
+              action: 'close',
+            });
+            closeLocalCallNotification(callId);
             void resetLocalCallState();
           }
         }, RING_TIMEOUT_MS);
@@ -620,6 +638,12 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
       if (!user || !target) return;
       stopRingtone();
       setIncomingCall(null);
+      closeLocalCallNotification(target.callId);
+      triggerPushForVoiceCall({
+        callId: target.callId,
+        notifyAdmin: target.calleeRole === 'admin' || target.context === 'support',
+        action: 'close',
+      });
       setActiveCall({...target, status: 'accepted'});
       setIsMinimized(false);
       endingRef.current = false;
@@ -658,6 +682,12 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
       ignoredIncomingIdsRef.current.add(target.callId);
       stopRingtone();
       setIncomingCall(null);
+      closeLocalCallNotification(target.callId);
+      triggerPushForVoiceCall({
+        callId: target.callId,
+        notifyAdmin: target.calleeRole === 'admin' || target.context === 'support',
+        action: 'close',
+      });
       if (phaseRef.current === 'ringing_incoming') {
         setPhase('idle');
       }
@@ -706,6 +736,11 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
           endedBy: user.uid,
           updatedAt: serverTimestamp(),
         });
+        triggerPushForVoiceCall({
+          callId: current.callId,
+          notifyAdmin: current.calleeRole === 'admin' || current.context === 'support',
+          action: 'close',
+        });
       } else {
         await updateDoc(doc(db, 'voiceCalls', current.callId), {
           status: 'rejected',
@@ -717,8 +752,80 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
     } catch {
       // ignore if already ended by peer
     }
+    closeLocalCallNotification(current.callId);
     await resetLocalCallState();
   }, [resetLocalCallState, user]);
+
+  // Handle Answer / Decline actions triggered from outside-the-app Web Push notifications
+  const handledActionRef = useRef<Set<string>>(new Set());
+  const handleExternalCallAction = useCallback(
+    async (action: 'answer' | 'decline' | 'open', callId: string) => {
+      if (!user?.uid || !callId || !/^[a-zA-Z0-9_-]{4,128}$/.test(callId)) return;
+      const key = `${action}:${callId}`;
+      if (handledActionRef.current.has(key)) return;
+      handledActionRef.current.add(key);
+      closeLocalCallNotification(callId);
+
+      if (action === 'open') return;
+      try {
+        const snap = await getDoc(doc(db, 'voiceCalls', callId));
+        if (!snap.exists()) {
+          showToast('المكالمة غير موجودة أو انتهت.', 'info');
+          return;
+        }
+        const data = snap.data() as VoiceCall;
+        const callObj: VoiceCall = {...data, callId: data.callId || snap.id};
+        if (callObj.status !== 'ringing') {
+          showToast('المكالمة لم تعد متاحة.', 'info');
+          return;
+        }
+        if (callObj.calleeUid !== user.uid) {
+          showToast('هذه المكالمة ليست موجهة لهذا الحساب.', 'info');
+          return;
+        }
+        if (action === 'answer') {
+          await acceptCall(callObj);
+        } else if (action === 'decline') {
+          await rejectCall(callObj);
+          showToast('تم رفض المكالمة.', 'info');
+        }
+      } catch {
+        showToast('تعذر تنفيذ إجراء المكالمة حاليًا.', 'error');
+      }
+    },
+    [acceptCall, rejectCall, showToast, user?.uid],
+  );
+
+  // Listen for Service Worker postMessage actions while the app is open
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const payload = event.data as {type?: string; action?: string; callId?: string} | null;
+      if (!payload || payload.type !== 'VOICE_CALL_ACTION' || !payload.callId) return;
+      if (payload.action === 'answer' || payload.action === 'decline') {
+        void handleExternalCallAction(payload.action, payload.callId);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [handleExternalCallAction]);
+
+  // Handle ?callAction=answer|decline|open&callId=... when launched from a closed-app notification
+  useEffect(() => {
+    if (!authReady || !user?.uid || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const callAction = params.get('callAction');
+    const callId = params.get('callId');
+    if (!callAction || !callId) return;
+    if (callAction === 'answer' || callAction === 'decline' || callAction === 'open') {
+      params.delete('callAction');
+      params.delete('callId');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', nextUrl);
+      void handleExternalCallAction(callAction, callId);
+    }
+  }, [authReady, handleExternalCallAction, user?.uid]);
 
   const toggleMute = useCallback(async () => {
     const room = roomRef.current;

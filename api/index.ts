@@ -2604,8 +2604,10 @@ export function createApiApp(): express.Express {
       callId?: unknown;
       notifyAdmin?: unknown;
       url?: unknown;
+      action?: unknown;
     };
     const callId = String(body.callId || '').trim();
+    const pushAction: 'ring' | 'close' = body.action === 'close' ? 'close' : 'ring';
     if (!/^[a-zA-Z0-9_-]{4,128}$/.test(callId)) {
       res.status(400).json({ok: false, error: 'معرّف المكالمة غير صالح.'});
       return;
@@ -2620,20 +2622,34 @@ export function createApiApp(): express.Express {
       const callerUid = callFields.callerUid?.stringValue || '';
       const calleeUid = callFields.calleeUid?.stringValue || '';
       const status = callFields.status?.stringValue || '';
-      if (callerUid !== uid) {
-        res.status(403).json({ok: false, error: 'غير مصرح بإرسال إشعار لهذه المكالمة.'});
-        return;
-      }
-      if (status !== 'ringing') {
-        res.json({ok: true, configured: true, sent: 0, skipped: 'not_ringing'});
-        return;
+      const notifyAdmin = Boolean(body.notifyAdmin) || callFields.calleeRole?.stringValue === 'admin';
+
+      if (pushAction === 'ring') {
+        if (callerUid !== uid) {
+          res.status(403).json({ok: false, error: 'غير مصرح بإرسال إشعار لهذه المكالمة.'});
+          return;
+        }
+        if (status !== 'ringing') {
+          res.json({ok: true, configured: true, sent: 0, skipped: 'not_ringing'});
+          return;
+        }
+      } else {
+        let isAuthorizedAdmin = false;
+        if (notifyAdmin && callerUid !== uid && calleeUid !== uid) {
+          const staffInfo = await getCallerStaffRole(req.decodedToken!, rawToken);
+          isAuthorizedAdmin = Boolean(staffInfo && staffInfo.role === 'admin' && staffInfo.isActive);
+        }
+        if (callerUid !== uid && calleeUid !== uid && !isAuthorizedAdmin) {
+          res.status(403).json({ok: false, error: 'غير مصرح بإغلاق إشعار هذه المكالمة.'});
+          return;
+        }
       }
 
       const callerName = (callFields.callerName?.stringValue || 'مستخدم').trim().slice(0, 80);
-      const notifyAdmin = Boolean(body.notifyAdmin) || callFields.calleeRole?.stringValue === 'admin';
       const title = `مكالمة صوتية واردة من ${callerName}`;
-      const msgBody = 'اضغط لفتح المنصة والرد على المكالمة الصوتية';
-      const url = sanitizePushUrl(body.url || '/');
+      const msgBody = 'اضغط للرد على المكالمة الصوتية أو رفضها';
+      const defaultUrl = `/?callAction=open&callId=${encodeURIComponent(callId)}`;
+      const url = sanitizePushUrl(body.url && body.url !== '/' ? body.url : defaultUrl);
       const tag = `voice-call-${callId}`;
 
       let targets: Array<{endpoint: string; keys: {p256dh: string; auth: string}; docName?: string}> = [];
@@ -2662,15 +2678,25 @@ export function createApiApp(): express.Express {
       }
 
       setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-      const payloadStr = JSON.stringify({
-        title,
-        body: msgBody,
-        url,
-        tag,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        image: '/pwa-512x512.png',
-      });
+      const payloadStr =
+        pushAction === 'close'
+          ? JSON.stringify({
+              kind: 'voice_call_close',
+              callId,
+              tag,
+            })
+          : JSON.stringify({
+              kind: 'voice_call',
+              callId,
+              title,
+              body: msgBody,
+              url,
+              tag,
+              requireInteraction: true,
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              image: '/pwa-512x512.png',
+            });
       let sent = 0;
       let failed = 0;
       const expiredDocs: string[] = [];
@@ -2680,7 +2706,7 @@ export function createApiApp(): express.Express {
             await sendNotification(
               {endpoint: sub.endpoint, keys: sub.keys},
               payloadStr,
-              {TTL: 60, urgency: 'high'},
+              {TTL: pushAction === 'close' ? 30 : 60, urgency: 'high'},
             );
             sent += 1;
           } catch (err) {

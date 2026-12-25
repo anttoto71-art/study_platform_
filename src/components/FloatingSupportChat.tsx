@@ -2114,6 +2114,7 @@ export const FloatingSupportChat: React.FC = () => {
                               key={item.id}
                               call={item.call}
                               viewerUid={user.uid}
+                              align={item.call.callerUid === targetUid ? 'other' : 'mine'}
                               onCallback={
                                 targetUid && targetUid !== user.uid
                                   ? () =>

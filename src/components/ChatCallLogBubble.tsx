@@ -80,6 +80,7 @@ interface ChatCallLogBubbleProps {
   call: VoiceCall;
   viewerUid: string;
   isObserver?: boolean;
+  align?: 'mine' | 'other';
   onCallback?: () => void;
 }
 
@@ -87,6 +88,7 @@ export const ChatCallLogBubble: React.FC<ChatCallLogBubbleProps> = ({
   call,
   viewerUid,
   isObserver = false,
+  align,
   onCallback,
 }) => {
   const durationSec = getResolvedCallDurationSeconds(call);
@@ -209,11 +211,14 @@ export const ChatCallLogBubble: React.FC<ChatCallLogBubbleProps> = ({
 
   const styles = toneClasses[tone];
   const isMissedLike = !wasAnswered && !isRinging && !isActiveNow;
+  const effectiveAlign: 'mine' | 'other' = align ?? (isOutgoing ? 'mine' : 'other');
 
   return (
-    <div className="my-1.5 flex justify-center">
+    <div className={`my-1.5 flex ${effectiveAlign === 'mine' ? 'justify-start' : 'justify-end'}`}>
       <div
-        className={`flex max-w-[92%] sm:max-w-[82%] items-center gap-2.5 rounded-xl border px-3 py-2 shadow-xs ${styles.wrap}`}
+        className={`flex max-w-[85%] sm:max-w-[78%] items-center gap-2.5 rounded-2xl border px-3 py-2 shadow-xs ${
+          effectiveAlign === 'mine' ? 'rounded-tr-sm' : 'rounded-tl-sm'
+        } ${styles.wrap}`}
       >
         <span className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${styles.iconBg}`}>
           <Icon className="h-4 w-4" />

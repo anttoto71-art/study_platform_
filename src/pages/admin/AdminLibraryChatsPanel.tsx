@@ -825,6 +825,15 @@ export const AdminLibraryChatsPanel: React.FC<Props> = ({
                           call={item.call}
                           viewerUid={actorUid}
                           isObserver={isAdmin}
+                          align={
+                            selectedAsCustomer
+                              ? item.call.callerUid === actorUid
+                                ? 'mine'
+                                : 'other'
+                              : item.call.callerUid === selectedThread.userUid
+                                ? 'other'
+                                : 'mine'
+                          }
                           onCallback={
                             canRedial
                               ? () =>

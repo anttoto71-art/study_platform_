@@ -157,6 +157,9 @@ self.addEventListener('push', (event) => {
   let badgeUrl = defaultIconUrl;
   let imageUrl = defaultImageUrl;
   let tag = `study-push-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  let kind = '';
+  let callId = '';
+  let requireInteraction = false;
 
   const toSafeAssetUrl = (raw: unknown, fallback: string): string => {
     if (typeof raw !== 'string' || !raw.trim()) return fallback;
@@ -172,6 +175,9 @@ self.addEventListener('push', (event) => {
   if (event.data) {
     try {
       const payload = event.data.json() as {
+        kind?: unknown;
+        callId?: unknown;
+        requireInteraction?: unknown;
         title?: unknown;
         body?: unknown;
         url?: unknown;
@@ -180,6 +186,15 @@ self.addEventListener('push', (event) => {
         badge?: unknown;
         image?: unknown;
       };
+      if (typeof payload.kind === 'string') {
+        kind = payload.kind.trim();
+      }
+      if (typeof payload.callId === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(payload.callId.trim())) {
+        callId = payload.callId.trim();
+      }
+      if (typeof payload.requireInteraction === 'boolean') {
+        requireInteraction = payload.requireInteraction;
+      }
       if (typeof payload.title === 'string' && payload.title.trim()) {
         title = payload.title.trim().slice(0, 120);
       }
@@ -207,27 +222,52 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  // Dismiss an existing incoming call notification when answered/cancelled/ended on another device
+  if (kind === 'voice_call_close') {
+    const closeTag = tag || (callId ? `voice-call-${callId}` : '');
+    event.waitUntil(
+      (async () => {
+        if (!closeTag) return;
+        const list = await self.registration.getNotifications({tag: closeTag}).catch(() => []);
+        list.forEach((n) => n.close());
+      })(),
+    );
+    return;
+  }
+
+  const isVoiceCall = kind === 'voice_call' && Boolean(callId);
   const options = {
     body,
     tag,
     renotify: true,
-    vibrate: [200, 100, 200],
+    requireInteraction: isVoiceCall ? true : requireInteraction,
+    vibrate: isVoiceCall ? [450, 200, 450, 200, 450, 200, 450] : [200, 100, 200],
     icon: iconUrl,
     badge: badgeUrl,
-    image: imageUrl,
+    image: isVoiceCall ? undefined : imageUrl,
     lang: 'ar',
     dir: 'rtl' as const,
     timestamp: Date.now(),
-    data: {url},
+    data: {url, kind: isVoiceCall ? 'voice_call' : '', callId},
+    ...(isVoiceCall
+      ? {
+          actions: [
+            {action: 'answer', title: 'رد على المكالمة'},
+            {action: 'decline', title: 'رفض'},
+          ],
+        }
+      : {}),
   } as NotificationOptions;
 
   event.waitUntil(
     self.registration.showNotification(title, options).catch(() =>
       self.registration.showNotification(title, {
         body,
+        tag,
+        requireInteraction: isVoiceCall ? true : requireInteraction,
         icon: iconUrl,
         badge: badgeUrl,
-        data: {url},
+        data: {url, kind: isVoiceCall ? 'voice_call' : '', callId},
       }),
     ),
   );
@@ -259,21 +299,70 @@ self.addEventListener('pushsubscriptionchange', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const data = (event.notification.data || {}) as {url?: string};
-  const targetPath = sanitizeNotificationUrl(data.url);
-  const fullUrl = new URL(targetPath, self.location.origin).href;
+  const data = (event.notification.data || {}) as {
+    url?: string;
+    kind?: string;
+    callId?: string;
+  };
+  const action = event.action || '';
+  const isVoiceCall = data.kind === 'voice_call' && Boolean(data.callId);
 
   event.waitUntil(
     (async () => {
       const allClients = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
-      for (const client of allClients) {
-        if ('focus' in client && client.url.startsWith(self.location.origin)) {
-          await client.focus();
-          if ('navigate' in client) {
-            await client.navigate(fullUrl).catch(() => {});
-          }
+      const existingClient = allClients.find(
+        (c) => 'focus' in c && c.url.startsWith(self.location.origin),
+      );
+
+      // Handle Decline button without forcibly stealing focus when a tab is already open
+      if (isVoiceCall && action === 'decline' && data.callId) {
+        if (existingClient) {
+          existingClient.postMessage({
+            type: 'VOICE_CALL_ACTION',
+            action: 'decline',
+            callId: data.callId,
+          });
           return;
         }
+        if (self.clients.openWindow) {
+          const declineUrl = new URL(
+            `/?callAction=decline&callId=${encodeURIComponent(data.callId)}`,
+            self.location.origin,
+          ).href;
+          await self.clients.openWindow(declineUrl);
+        }
+        return;
+      }
+
+      // Handle Answer button immediately via postMessage or by opening with ?callAction=answer
+      if (isVoiceCall && action === 'answer' && data.callId) {
+        if (existingClient) {
+          await existingClient.focus();
+          existingClient.postMessage({
+            type: 'VOICE_CALL_ACTION',
+            action: 'answer',
+            callId: data.callId,
+          });
+          return;
+        }
+        if (self.clients.openWindow) {
+          const answerUrl = new URL(
+            `/?callAction=answer&callId=${encodeURIComponent(data.callId)}`,
+            self.location.origin,
+          ).href;
+          await self.clients.openWindow(answerUrl);
+        }
+        return;
+      }
+
+      const targetPath = sanitizeNotificationUrl(data.url);
+      const fullUrl = new URL(targetPath, self.location.origin).href;
+      if (existingClient) {
+        await existingClient.focus();
+        if ('navigate' in existingClient && !isVoiceCall) {
+          await existingClient.navigate(fullUrl).catch(() => {});
+        }
+        return;
       }
       if (self.clients.openWindow) {
         await self.clients.openWindow(fullUrl);
