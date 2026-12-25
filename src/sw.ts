@@ -20,21 +20,7 @@ self.addEventListener('install', () => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (async () => {
-      try {
-        const cacheNames = await caches.keys();
-        await Promise.all(
-          cacheNames
-            .filter((name) => name === 'pages-cache' || name === 'assets-runtime-cache')
-            .map((name) => caches.delete(name)),
-        );
-      } catch {
-        // Ignore cache cleanup errors in restricted WebViews
-      }
-      await self.clients.claim();
-    })(),
-  );
+  event.waitUntil(self.clients.claim());
 });
 
 cleanupOutdatedCaches();
@@ -43,7 +29,7 @@ precacheAndRoute(self.__WB_MANIFEST);
 const fallbackIndex = createHandlerBoundToURL('index.html');
 const navStrategy = new NetworkFirst({
   cacheName: 'pages-cache',
-  networkTimeoutSeconds: 5,
+  networkTimeoutSeconds: 4,
   plugins: [
     new ExpirationPlugin({maxEntries: 12, maxAgeSeconds: 60 * 60 * 24 * 7}),
     new CacheableResponsePlugin({statuses: [200]}),
@@ -72,7 +58,7 @@ registerRoute(
   ),
 );
 
-// Runtime cache for lazy JS/CSS chunks; reject HTML fallback responses so cache can never be poisoned
+// Runtime cache for lazy JS/CSS chunks so heavy admin/live modules never bloat install precache
 registerRoute(
   ({url, request}) =>
     url.origin === self.location.origin &&
@@ -81,14 +67,6 @@ registerRoute(
   new StaleWhileRevalidate({
     cacheName: 'assets-runtime-cache',
     plugins: [
-      {
-        cacheWillUpdate: async ({response}) => {
-          if (!response || !response.ok) return null;
-          const contentType = (response.headers.get('content-type') || '').toLowerCase();
-          if (contentType.includes('text/html')) return null;
-          return response;
-        },
-      },
       new ExpirationPlugin({maxEntries: 30, maxAgeSeconds: 60 * 60 * 24 * 14}),
       new CacheableResponsePlugin({statuses: [200]}),
     ],

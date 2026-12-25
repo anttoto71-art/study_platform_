@@ -24,7 +24,6 @@
     "livekit-client": "^2.26.3",
     "lucide-react": "^0.546.0",
     "mammoth": "^1.13.1",
-    "pdfjs-dist": "^6.5.438",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "react-router-dom": "^7.18.8",

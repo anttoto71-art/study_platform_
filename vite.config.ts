@@ -59,13 +59,8 @@ export default defineConfig(() => {
             'pwa-*.png',
             'apple-touch-icon.png',
             'assets/index-*.{js,css}',
-            'assets/rolldown-runtime-*.js',
             'assets/react-vendor-*.js',
             'assets/lucide-vendor-*.js',
-            'assets/firebase-vendor-*.js',
-            'assets/arabic-*.js',
-            'assets/studyEnhancements-*.js',
-            'assets/recharts-vendor-*.js',
           ],
           globIgnores: [
             '**/src/assets/images/**',
@@ -74,8 +69,7 @@ export default defineConfig(() => {
             '**/assets/livekit-vendor-*.js',
             '**/assets/Admin*.js',
             '**/assets/mammoth-vendor-*.js',
-            '**/assets/pdf*.js',
-            '**/assets/pdf*.mjs',
+            '**/assets/recharts-vendor-*.js',
           ],
         },
         devOptions: {
