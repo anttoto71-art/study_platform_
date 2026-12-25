@@ -310,7 +310,7 @@ export const LibraryPage: React.FC = () => {
 
       {/* Arabic Smart Search + Mobile Filter Trigger */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-1 min-w-[240px] max-w-2xl">
+        <div className="flex items-center gap-2 w-full sm:flex-1 sm:min-w-[240px] min-w-0 max-w-2xl">
           <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -355,7 +355,7 @@ export const LibraryPage: React.FC = () => {
           const doneCount = filtered.filter((it) => viewedIds.has(it.id)).length;
           const pct = Math.round((doneCount / filtered.length) * 100);
           return (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 min-w-[210px] space-y-1.5">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 w-full sm:w-auto sm:min-w-[210px] space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                 <span>نسبة الإنجاز{activeSubject !== 'all' ? ` (${activeSubject})` : ''}</span>
                 <span className="font-mono text-[#0B57D0] dark:text-blue-400 tabular-nums">

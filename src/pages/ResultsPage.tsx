@@ -533,12 +533,12 @@ export const ResultsPage: React.FC = () => {
           <table className="w-full text-sm text-right">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                <th className="py-3 px-4 font-semibold">الامتحان</th>
-                <th className="py-3 px-4 font-semibold">المادة</th>
-                <th className="py-3 px-4 font-semibold">الدرجة</th>
-                <th className="py-3 px-4 font-semibold">النسبة</th>
-                <th className="py-3 px-4 font-semibold">الحالة</th>
-                <th className="py-3 px-4 font-semibold">التاريخ</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">الامتحان</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">المادة</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">الدرجة</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">النسبة</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">الحالة</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">التاريخ</th>
                 <th className="py-3 px-4 font-semibold"></th>
               </tr>
             </thead>

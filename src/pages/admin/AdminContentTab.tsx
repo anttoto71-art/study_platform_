@@ -1696,7 +1696,7 @@ export const AdminContentTab: React.FC<Props> = ({
       </div>
 
       {/* Interactive Grade x Section Coverage Matrix */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
             خريطة تغطية الملفات (كل مرحلة × كل قسم)
@@ -1705,6 +1705,7 @@ export const AdminContentTab: React.FC<Props> = ({
             اضغط على أي خلية لتحديد السنة والقسم وتصفية القائمة
           </span>
         </div>
+        <div className="overflow-x-auto">
         <table className="w-full text-xs text-right">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
@@ -1756,6 +1757,7 @@ export const AdminContentTab: React.FC<Props> = ({
             })}
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* Add / Edit Library Resource Form */}
@@ -1995,7 +1997,7 @@ export const AdminContentTab: React.FC<Props> = ({
                   value={newSubjectName}
                   onChange={(e) => setNewSubjectName(e.target.value)}
                   placeholder="اسم المادة الجديدة (مثال: دراسات اجتماعية، لغة إنجليزية)"
-                  className="flex-1 min-w-[200px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                  className="w-full sm:w-auto sm:flex-1 sm:min-w-[200px] min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
                 />
                 <button
                   type="button"
@@ -2142,7 +2144,7 @@ export const AdminContentTab: React.FC<Props> = ({
 
       {/* Search & Filter Toolbar */}
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[200px]">
+        <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] min-w-0">
           <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"

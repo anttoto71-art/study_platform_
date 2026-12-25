@@ -1910,17 +1910,17 @@ export const AdminPage: React.FC = () => {
             : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
       }`}
     >
-      <span className="flex items-center gap-2">
-        {item.icon}
-        {item.label}
+      <span className="flex items-center gap-2 min-w-0">
+        <span className="shrink-0">{item.icon}</span>
+        <span className="truncate">{item.label}</span>
       </span>
       {item.badge !== undefined && item.badge > 0 && (
         item.badgeUrgent ? (
-          <span className="inline-flex items-center justify-center rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold font-mono tabular-nums text-white">
+          <span className="inline-flex items-center justify-center rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold font-mono tabular-nums text-white shrink-0">
             {item.badge}
           </span>
         ) : (
-          <span className="font-mono tabular-nums text-[11px] opacity-80">{item.badge}</span>
+          <span className="font-mono tabular-nums text-[11px] opacity-80 shrink-0">{item.badge}</span>
         )
       )}
     </button>
@@ -1975,11 +1975,11 @@ export const AdminPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-7xl w-full min-w-0 flex flex-col md:flex-row gap-4 md:gap-6 px-3 sm:px-6 py-4 md:py-6">
-      {/* Phone-only fixed left-side ultra-transparent collapsible icon rail overlaying full-width content */}
+    <div className="mx-auto max-w-7xl w-full min-w-0 flex flex-col md:flex-row gap-4 md:gap-6 pr-3 pl-12 md:px-6 py-4 md:py-6">
+      {/* Phone-only fixed left-side ultra-transparent collapsible icon rail */}
       <aside
         aria-label="شريط أقسام لوحة الإدارة"
-        className="fixed left-0 top-16 bottom-[var(--mobile-nav-bottom-offset,0px)] w-12 z-[35] md:hidden bg-white/15 dark:bg-slate-900/15 flex flex-col items-center py-2 gap-1.5 pointer-events-none"
+        className="fixed left-0 top-14 sm:top-16 bottom-[var(--mobile-nav-bottom-offset,0px)] w-11 z-[35] md:hidden bg-white/15 dark:bg-slate-900/15 flex flex-col items-center py-2 gap-1.5 pointer-events-none"
       >
         <button
           type="button"
@@ -2136,7 +2136,7 @@ export const AdminPage: React.FC = () => {
 
       {/* Tablet & Desktop Sidebar (unchanged layout on md+ / lg+) */}
       {!isLibrarian && (
-        <aside className="hidden md:block md:w-56 lg:w-64 max-w-full min-w-0 shrink-0 space-y-4">
+        <aside className="hidden md:block md:w-52 lg:w-64 max-w-full min-w-0 shrink-0 space-y-4">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
             <div className="px-1 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div className="text-sm font-bold text-slate-900 dark:text-white">{panelTitle}</div>
@@ -2362,7 +2362,7 @@ export const AdminPage: React.FC = () => {
             </div>
 
             {/* 5 KPI Stats */}
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
                 <div className="text-xs text-slate-500 dark:text-slate-400">إجمالي المسجلين</div>
                 <div className="mt-1 text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
@@ -2937,8 +2937,8 @@ export const AdminPage: React.FC = () => {
         {tab === 'students' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-                <div className="relative flex-1 min-w-[200px]">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
+                <div className="relative flex-1 min-w-[160px]">
                   <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="search"
@@ -3756,10 +3756,10 @@ export const AdminPage: React.FC = () => {
               )}
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold text-sm">آخر الإشعارات المرسلة ({notifications.length})</span>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     disabled={loadingReadCounts}
@@ -3777,6 +3777,7 @@ export const AdminPage: React.FC = () => {
                   </Link>
                 </div>
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-xs text-right">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
@@ -3869,6 +3870,7 @@ export const AdminPage: React.FC = () => {
                   )}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         )}
@@ -3946,7 +3948,7 @@ export const AdminPage: React.FC = () => {
                     value={alertMessage}
                     onChange={(e) => setAlertMessage(e.target.value)}
                     placeholder="تفاصيل التنبيه..."
-                    className="flex-1 min-w-[220px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                    className="w-full sm:flex-1 sm:min-w-[220px] min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
                   />
                   <button
                     type="submit"
@@ -4004,9 +4006,9 @@ export const AdminPage: React.FC = () => {
         {tab === 'support' && (
           <div className="space-y-6">
             {/* Question Error Reports */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Flag className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                   <span className="font-bold text-sm text-slate-900 dark:text-white">
                     بلاغات أخطاء الأسئلة ({questionReports.length})
@@ -4027,6 +4029,7 @@ export const AdminPage: React.FC = () => {
                   تصدير البلاغات CSV
                 </button>
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-xs text-right">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
@@ -4156,14 +4159,16 @@ export const AdminPage: React.FC = () => {
                   )}
                 </tbody>
               </table>
+              </div>
             </div>
 
             {/* Support Requests (admin/viewer only — hidden from teachers for student phone privacy) */}
             {isAdmin && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <div className="p-4 border-b border-slate-200 dark:border-slate-800 font-bold text-sm text-slate-900 dark:text-white">
                 طلبات الطلاب ({supportRequests.length})
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-sm text-right">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
@@ -4247,6 +4252,7 @@ export const AdminPage: React.FC = () => {
                   )}
                 </tbody>
               </table>
+              </div>
             </div>
             )}
           </div>
@@ -4811,7 +4817,7 @@ export const AdminPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <div className="font-bold text-sm">سجل المراجعة الإداري ({filteredAudits.length})</div>
                 <input
@@ -4819,9 +4825,10 @@ export const AdminPage: React.FC = () => {
                   value={auditSearch}
                   onChange={(e) => setAuditSearch(e.target.value)}
                   placeholder="بحث في السجل..."
-                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
+                  className="w-full sm:w-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
                 />
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-xs text-right">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
@@ -4848,6 +4855,7 @@ export const AdminPage: React.FC = () => {
                   )}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         )}

@@ -13,7 +13,7 @@ export const Footer: React.FC = () => {
       : 'الدخول إلى لوحة الإدارة';
 
   return (
-    <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 mt-16 no-print pb-20 lg:pb-0">
+    <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 mt-16 no-print pb-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:pb-0">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 py-10">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
           <div>

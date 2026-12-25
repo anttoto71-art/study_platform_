@@ -29,6 +29,12 @@ import {clearLocalDraft, getLocalDraft, setLocalDraft} from '../utils/storage';
 import {useSEO} from '../utils/seo';
 import {triggerPushToAdmin, triggerPushToSelf} from '../utils/browserNotifications';
 import {seededShuffle} from '../utils/insights';
+import {
+  isQuotaErrorMessage,
+  isQuotaExhaustedNow,
+  markQuotaExhausted,
+  recordFirestoreUsage,
+} from '../utils/firestoreUsageTracker';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -50,7 +56,7 @@ export const ExamRunnerPage: React.FC = () => {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [openedAtMs, setOpenedAtMs] = useState<number | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveState, setSaveState] = useState<'idle' | 'local' | 'saving' | 'saved'>('idle');
   const [submitting, setSubmitting] = useState(false);
   const [listeningQid, setListeningQid] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -106,6 +112,7 @@ export const ExamRunnerPage: React.FC = () => {
         const cleanNote = reportNote.trim().slice(0, 400);
         if (cleanNote) payload.note = cleanNote;
         await setDoc(ref, payload);
+        recordFirestoreUsage('writes', 1, 'questionReports');
         triggerPushToAdmin({
           title: `بلاغ عن سؤال من ${String(payload.studentName)}`,
           body: `${exam.title}: ${cleanNote || 'تم الإبلاغ عن خطأ في أحد الأسئلة.'}`.slice(0, 180),
@@ -129,7 +136,10 @@ export const ExamRunnerPage: React.FC = () => {
 
   const submittedRef = useRef(false);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
-  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftDirtyRef = useRef(false);
+  const draftSyncInFlightRef = useRef(false);
+  const hasCloudDraftRef = useRef(false);
+  const latestAnswersRef = useRef<Record<string, string>>({});
 
   useSEO({
     title: exam ? `امتحان: ${exam.title}` : 'تأدية الامتحان',
@@ -147,6 +157,7 @@ export const ExamRunnerPage: React.FC = () => {
     (async () => {
       try {
         const snap = await getDoc(doc(db, 'exams', examId));
+        recordFirestoreUsage('reads', 1, 'exams_runner');
         if (!snap.exists()) {
           if (active) setErrorText('لم يتم العثور على هذا الامتحان.');
           return;
@@ -206,6 +217,7 @@ export const ExamRunnerPage: React.FC = () => {
               const attSnap = await getDocs(
                 query(collection(db, 'attempts'), where('uid', '==', user.uid), limit(100)),
               );
+              recordFirestoreUsage('reads', attSnap.size || 1, 'attempts_check');
               const existingAttempt = attSnap.docs.find((d) => String(d.data().examId) === examId);
               if (existingAttempt) {
                 if (active) setTimedGate({kind: 'already_attempted', attemptId: existingAttempt.id});
@@ -218,6 +230,7 @@ export const ExamRunnerPage: React.FC = () => {
             // 2. Check if student already entered this timed exam even once
             try {
               const openSnap = await getDoc(doc(db, 'examOpens', openKey));
+              recordFirestoreUsage('reads', 1, 'examOpens');
               if (openSnap.exists()) {
                 if (active) setTimedGate({kind: 'already_entered'});
                 return;
@@ -244,6 +257,9 @@ export const ExamRunnerPage: React.FC = () => {
                 mergedAnswers[q.id] = q.options.join(' | ');
               }
             }
+            latestAnswersRef.current = mergedAnswers;
+            hasCloudDraftRef.current = false;
+            draftDirtyRef.current = false;
             if (active) setAnswers(mergedAnswers);
             return;
           }
@@ -252,6 +268,7 @@ export const ExamRunnerPage: React.FC = () => {
           try {
             const openRef = doc(db, 'examOpens', openKey);
             const openSnap = await getDoc(openRef);
+            recordFirestoreUsage('reads', 1, 'examOpens');
             if (openSnap.exists()) {
               const ms = Number(openSnap.data().openedAtMs) || Date.now();
               if (active) setOpenedAtMs(ms);
@@ -264,6 +281,7 @@ export const ExamRunnerPage: React.FC = () => {
                 openedAtMs: nowMs,
                 createdAt: serverTimestamp(),
               });
+              recordFirestoreUsage('writes', 1, 'examOpens');
               if (active) setOpenedAtMs(nowMs);
             }
           } catch (timerErr) {
@@ -274,9 +292,13 @@ export const ExamRunnerPage: React.FC = () => {
           // Load cloud draft if any (non-fatal if missing/blocked)
           try {
             const draftSnap = await getDoc(doc(db, 'examDrafts', draftKey));
+            recordFirestoreUsage('reads', 1, 'examDrafts');
             if (draftSnap.exists()) {
+              hasCloudDraftRef.current = true;
               const cloudAnswers = (draftSnap.data().answers || {}) as Record<string, string>;
               mergedAnswers = {...cloudAnswers, ...mergedAnswers};
+            } else {
+              hasCloudDraftRef.current = false;
             }
           } catch (draftErr) {
             console.warn('examDrafts unavailable, using local draft:', draftErr);
@@ -295,6 +317,8 @@ export const ExamRunnerPage: React.FC = () => {
           }
         }
 
+        latestAnswersRef.current = mergedAnswers;
+        draftDirtyRef.current = false;
         if (active) setAnswers(mergedAnswers);
       } catch (err) {
         console.error('Failed to load exam:', err);
@@ -321,35 +345,92 @@ export const ExamRunnerPage: React.FC = () => {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [answers]);
 
-  // Persist draft locally + debounced Firestore write (>= 1.2s)
+  const examIsOpen = timedGate === null;
+
+  // Flush dirty answers to Firestore (used every 60s and on tab hide/close/unmount)
+  const flushCloudDraft = useCallback(async () => {
+    if (
+      !examId ||
+      !user?.emailVerified ||
+      isAdmin ||
+      !examIsOpen ||
+      submittedRef.current ||
+      !draftDirtyRef.current ||
+      draftSyncInFlightRef.current ||
+      isQuotaExhaustedNow()
+    ) {
+      return;
+    }
+
+    const snapshotAnswers = latestAnswersRef.current;
+    draftSyncInFlightRef.current = true;
+    draftDirtyRef.current = false;
+    setSaveState('saving');
+
+    try {
+      const draftKey = makeSafeId(`${user.uid}_${examId}`);
+      await setDoc(doc(db, 'examDrafts', draftKey), {
+        uid: user.uid,
+        examId,
+        answers: snapshotAnswers,
+        updatedAt: serverTimestamp(),
+      });
+      hasCloudDraftRef.current = true;
+      recordFirestoreUsage('writes', 1, 'examDrafts');
+      setSaveState('saved');
+    } catch (err) {
+      if (isQuotaErrorMessage(err)) {
+        markQuotaExhausted(err instanceof Error ? err.message : String(err));
+      }
+      draftDirtyRef.current = true;
+      setSaveState('local');
+    } finally {
+      draftSyncInFlightRef.current = false;
+    }
+  }, [examId, user, isAdmin, examIsOpen]);
+
+  // Sync dirty draft to Firestore every 60 seconds, and flush once when tab hides/closes/unmounts
+  useEffect(() => {
+    if (!examId || !user?.emailVerified || isAdmin || !examIsOpen) return;
+
+    const intervalId = setInterval(() => {
+      void flushCloudDraft();
+    }, 60_000);
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        void flushCloudDraft();
+      }
+    };
+    const onPageHide = () => {
+      void flushCloudDraft();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      void flushCloudDraft();
+    };
+  }, [examId, user, isAdmin, examIsOpen, flushCloudDraft]);
+
+  // Persist draft immediately to localStorage; cloud sync runs every 60s when dirty
   const updateAnswer = useCallback(
     (qId: string, val: string) => {
       if (!examId) return;
-      setAnswers((prev) => {
-        const next = {...prev, [qId]: val};
-        setLocalDraft(examId, next);
-        setSaveState('saving');
-
-        if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
-        draftTimerRef.current = setTimeout(async () => {
-          if (user?.emailVerified && !isAdmin) {
-            try {
-              const draftKey = makeSafeId(`${user.uid}_${examId}`);
-              await setDoc(doc(db, 'examDrafts', draftKey), {
-                uid: user.uid,
-                examId,
-                answers: next,
-                updatedAt: serverTimestamp(),
-              });
-            } catch {
-              // keep local draft safe
-            }
-          }
-          setSaveState('saved');
-        }, 1200);
-
-        return next;
-      });
+      const next = {...latestAnswersRef.current, [qId]: val};
+      latestAnswersRef.current = next;
+      setAnswers(next);
+      setLocalDraft(examId, next);
+      if (user?.emailVerified && !isAdmin) {
+        draftDirtyRef.current = true;
+        setSaveState('local');
+      } else {
+        setSaveState('saved');
+      }
     },
     [examId, user, isAdmin],
   );
@@ -410,6 +491,7 @@ export const ExamRunnerPage: React.FC = () => {
       }
 
       submittedRef.current = true;
+      draftDirtyRef.current = false;
       setSubmitting(true);
 
       const nowMs = Date.now();
@@ -537,53 +619,63 @@ export const ExamRunnerPage: React.FC = () => {
           submittedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        recordFirestoreUsage('writes', 1, 'attempts');
 
-        // Clean local + cloud draft
+        // Clean local draft and delete cloud draft only if one exists on Firestore
         clearLocalDraft(examId);
-        void deleteDoc(doc(db, 'examDrafts', makeSafeId(`${user.uid}_${examId}`))).catch(() => {});
+        if (hasCloudDraftRef.current) {
+          hasCloudDraftRef.current = false;
+          void deleteDoc(doc(db, 'examDrafts', makeSafeId(`${user.uid}_${examId}`)))
+            .then(() => recordFirestoreUsage('writes', 1, 'examDrafts'))
+            .catch(() => {});
+        }
 
         // Log wrong objective questions to mistakeLogs for /practice (non-fatal)
-        for (const item of gradedItems) {
-          if (item.type !== 'essay' && !item.isCorrect) {
-            try {
-              const logId = makeSafeId(`${user.uid}_${exam.id}_${item.questionId}`);
-              const logRef = doc(db, 'mistakeLogs', logId);
-              const existing = await getDoc(logRef);
-              if (existing.exists()) {
-                await updateDoc(logRef, {
-                  wrongCount: Math.min(999, (Number(existing.data().wrongCount) || 1) + 1),
-                  mastered: false,
-                  updatedAt: serverTimestamp(),
-                });
-              } else {
-                await setDoc(logRef, {
-                  uid: user.uid,
-                  examId: exam.id,
-                  examTitle: exam.title.slice(0, 180),
-                  subject: exam.subject.slice(0, 80),
-                  questionId: item.questionId.slice(0, 100),
-                  prompt: item.prompt.slice(0, 600),
-                  questionType: item.type,
-                  options: item.options.slice(0, 10),
-                  correctAnswer: item.correctAnswer.slice(0, 400),
-                  wrongCount: 1,
-                  mastered: false,
-                  updatedAt: serverTimestamp(),
-                });
+        if (!isQuotaExhaustedNow()) {
+          for (const item of gradedItems) {
+            if (item.type !== 'essay' && !item.isCorrect) {
+              try {
+                const logId = makeSafeId(`${user.uid}_${exam.id}_${item.questionId}`);
+                const logRef = doc(db, 'mistakeLogs', logId);
+                const existing = await getDoc(logRef);
+                recordFirestoreUsage('reads', 1, 'mistakeLogs');
+                if (existing.exists()) {
+                  await updateDoc(logRef, {
+                    wrongCount: Math.min(999, (Number(existing.data().wrongCount) || 1) + 1),
+                    mastered: false,
+                    updatedAt: serverTimestamp(),
+                  });
+                } else {
+                  await setDoc(logRef, {
+                    uid: user.uid,
+                    examId: exam.id,
+                    examTitle: exam.title.slice(0, 180),
+                    subject: exam.subject.slice(0, 80),
+                    questionId: item.questionId.slice(0, 100),
+                    prompt: item.prompt.slice(0, 600),
+                    questionType: item.type,
+                    options: item.options.slice(0, 10),
+                    correctAnswer: item.correctAnswer.slice(0, 400),
+                    wrongCount: 1,
+                    mastered: false,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+                recordFirestoreUsage('writes', 1, 'mistakeLogs');
+              } catch (logErr) {
+                if (isQuotaErrorMessage(logErr)) {
+                  markQuotaExhausted(logErr instanceof Error ? logErr.message : String(logErr));
+                  break;
+                }
+                console.warn('mistakeLogs write skipped:', logErr);
               }
-            } catch (logErr) {
-              console.warn('mistakeLogs write skipped:', logErr);
             }
           }
         }
 
-        // Update non-PII leaderboard summary
-        const refreshLeaderboard = async (latestTotalPct: number) => {
-          const allAttSnap = await getDocs(
-            query(collection(db, 'attempts'), where('uid', '==', user.uid), limit(100)),
-          );
-          const pcts = allAttSnap.docs.map((d) => Number(d.data().percentage) || 0);
-          if (pcts.length === 0) pcts.push(latestTotalPct);
+        // Update non-PII leaderboard summary and cache other attempt scores to avoid re-reading after AI grading
+        let cachedOtherAttemptPcts: number[] | null = null;
+        const writeLeaderboard = async (pcts: number[]) => {
           const avg = Math.round((pcts.reduce((s, n) => s + n, 0) / pcts.length) * 10) / 10;
           const best = Math.round(Math.max(...pcts) * 10) / 10;
           await setDoc(doc(db, 'leaderboardEntries', user.uid), {
@@ -597,6 +689,19 @@ export const ExamRunnerPage: React.FC = () => {
             bestScore: Math.min(100, best),
             updatedAt: serverTimestamp(),
           });
+          recordFirestoreUsage('writes', 1, 'leaderboardEntries');
+        };
+        const refreshLeaderboard = async (latestTotalPct: number) => {
+          if (cachedOtherAttemptPcts === null) {
+            const allAttSnap = await getDocs(
+              query(collection(db, 'attempts'), where('uid', '==', user.uid), limit(100)),
+            );
+            recordFirestoreUsage('reads', allAttSnap.size || 1, 'attempts_leaderboard');
+            cachedOtherAttemptPcts = allAttSnap.docs
+              .filter((d) => d.id !== attemptId)
+              .map((d) => Number(d.data().percentage) || 0);
+          }
+          await writeLeaderboard([...cachedOtherAttemptPcts, latestTotalPct]);
         };
         await refreshLeaderboard(initialPct);
         triggerPushToAdmin({
@@ -637,6 +742,7 @@ export const ExamRunnerPage: React.FC = () => {
                 errorMessage: data.ok ? '' : String(data.error || '').slice(0, 300),
                 createdAt: serverTimestamp(),
               });
+              recordFirestoreUsage('writes', 1, 'aiUsageLog');
 
               if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
                 const map = new Map(data.results.map((r) => [r.questionId, r]));
@@ -667,6 +773,7 @@ export const ExamRunnerPage: React.FC = () => {
                   gradingStatus: 'graded',
                   updatedAt: serverTimestamp(),
                 });
+                recordFirestoreUsage('writes', 1, 'attempts');
 
                 await setDoc(doc(collection(db, 'notifications')), {
                   target: `user_${user.uid}`,
@@ -678,6 +785,7 @@ export const ExamRunnerPage: React.FC = () => {
                   createdBy: user.uid,
                   createdAt: serverTimestamp(),
                 });
+                recordFirestoreUsage('writes', 1, 'notifications');
                 triggerPushToSelf({
                   title: 'اكتمل تصحيح الأسئلة المقالية',
                   body: `تم تقييم امتحان "${exam.title}" ودرجتك ${totalScore} من ${maxScore}.`,
@@ -691,13 +799,16 @@ export const ExamRunnerPage: React.FC = () => {
                   hasPendingEssay: true,
                   updatedAt: serverTimestamp(),
                 });
+                recordFirestoreUsage('writes', 1, 'attempts');
               }
             } catch {
               await updateDoc(doc(db, 'attempts', attemptId), {
                 gradingStatus: 'pending',
                 hasPendingEssay: true,
                 updatedAt: serverTimestamp(),
-              }).catch(() => {});
+              })
+                .then(() => recordFirestoreUsage('writes', 1, 'attempts'))
+                .catch(() => {});
             }
           };
           void runAiGrading();
@@ -758,6 +869,7 @@ export const ExamRunnerPage: React.FC = () => {
         openedAtMs: nowCheck,
         createdAt: serverTimestamp(),
       });
+      recordFirestoreUsage('writes', 1, 'examOpens');
       setOpenedAtMs(nowCheck);
       setTimedGate(null);
     } catch {
@@ -1007,7 +1119,13 @@ export const ExamRunnerPage: React.FC = () => {
             <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{exam.title}</div>
             <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               تم حل {answeredCount} من {exam.questions.length} ·{' '}
-              {saveState === 'saving' ? 'جاري الحفظ...' : saveState === 'saved' ? 'تم الحفظ تلقائيًا' : 'المسودة متزامنة'}
+              {saveState === 'saving'
+                ? 'جاري المزامنة...'
+                : saveState === 'local'
+                  ? 'محفوظ محليًا (تزامن كل دقيقة)'
+                  : saveState === 'saved'
+                    ? 'تم الحفظ تلقائيًا'
+                    : 'المسودة متزامنة'}
             </div>
           </div>
 
@@ -1401,13 +1519,13 @@ export const ExamRunnerPage: React.FC = () => {
       {/* Submit Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 dark:border-slate-800 pt-6">
         <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <Save className="w-4 h-4" />
-          يتم حفظ إجاباتك محليًا وعلى السحابة تلقائيًا.
+          <Save className="w-4 h-4 shrink-0" />
+          يتم حفظ إجاباتك محليًا فورًا ومزامنتها على السحابة كل دقيقة.
         </div>
         <button
           onClick={() => setShowSubmitConfirm(true)}
           disabled={submitting}
-          className="rounded-lg bg-[#0B57D0] px-8 py-3 text-sm font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 transition-colors cursor-pointer"
+          className="w-full sm:w-auto rounded-lg bg-[#0B57D0] px-8 py-3 min-h-[46px] text-sm font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 transition-colors cursor-pointer"
         >
           {submitting ? 'جاري التسليم والتصحيح...' : 'تسليم الامتحان الآن'}
         </button>

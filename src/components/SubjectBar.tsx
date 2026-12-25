@@ -36,7 +36,7 @@ export const SubjectBar: React.FC<SubjectBarProps> = ({
   return (
     <div className="space-y-2">
       {label && <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">{label}</div>}
-      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg w-fit max-w-full overflow-x-auto">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg w-full sm:w-fit max-w-full overflow-x-auto">
         {showAll && (
           <button
             type="button"

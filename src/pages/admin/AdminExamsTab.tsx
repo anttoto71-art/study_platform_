@@ -1628,7 +1628,7 @@ export const AdminExamsTab: React.FC<Props> = ({
       )}
 
       {/* Interactive Grade x Exam Type Coverage Matrix */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
             خريطة تغطية الامتحانات (كل مرحلة × كل قسم)
@@ -1637,6 +1637,7 @@ export const AdminExamsTab: React.FC<Props> = ({
             اضغط على أي خلية لتصفية القائمة وتحديد الصف والقسم الافتراضي للرفع
           </span>
         </div>
+        <div className="overflow-x-auto">
         <table className="w-full text-xs text-right">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
@@ -1693,6 +1694,7 @@ export const AdminExamsTab: React.FC<Props> = ({
             })}
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* Exam Creator / Editor / Docx Preview */}

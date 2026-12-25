@@ -199,11 +199,11 @@ export const LeaderboardPage: React.FC = () => {
             <table className="w-full text-sm text-right">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                  <th className="py-3 px-4 font-semibold w-20">المركز</th>
-                  <th className="py-3 px-4 font-semibold">الطالب</th>
-                  <th className="py-3 px-4 font-semibold">عدد المحاولات</th>
-                  <th className="py-3 px-4 font-semibold">أعلى درجة</th>
-                  <th className="py-3 px-4 font-semibold">المتوسط</th>
+                  <th className="py-3 px-4 font-semibold w-20 whitespace-nowrap">المركز</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">الطالب</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">عدد المحاولات</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">أعلى درجة</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">المتوسط</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">

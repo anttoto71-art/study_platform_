@@ -1115,7 +1115,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       </div>
 
       {/* Sessions Table (Desktop) */}
-      <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+      <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 font-bold text-sm">
           <span>{isFullAdmin ? `الحصص المسجلة (${sessions.length})` : `طلبات وحصصي المباشرة (${sessions.length})`}</span>
           {pendingApprovalCount > 0 && (
@@ -1125,6 +1125,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
             </span>
           )}
         </div>
+        <div className="overflow-x-auto">
         <table className="w-full text-xs text-right">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
@@ -1352,6 +1353,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* Attendance Modal */}
@@ -1387,7 +1389,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
                 </button>
               </div>
             </div>
-            <div className="overflow-y-auto flex-1">
+            <div className="overflow-y-auto overflow-x-auto flex-1">
               {loadingRoster ? (
                 <div className="p-8 text-center text-xs text-slate-500">جاري تحميل كشف الحضور...</div>
               ) : rosterRows.length === 0 ? (

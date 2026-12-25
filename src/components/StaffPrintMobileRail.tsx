@@ -109,7 +109,7 @@ export const StaffPrintMobileRail: React.FC = () => {
     <>
       <aside
         aria-label="شريط أقسام لوحة الإدارة"
-        className="fixed left-0 top-16 bottom-[var(--mobile-nav-bottom-offset,0px)] w-12 z-[35] md:hidden bg-white/15 dark:bg-slate-900/15 flex flex-col items-center py-2 gap-1.5 pointer-events-none"
+        className="fixed left-0 top-14 sm:top-16 bottom-[var(--mobile-nav-bottom-offset,0px)] w-11 z-[35] md:hidden bg-white/15 dark:bg-slate-900/15 flex flex-col items-center py-2 gap-1.5 pointer-events-none"
       >
         <button
           type="button"

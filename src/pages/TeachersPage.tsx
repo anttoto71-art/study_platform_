@@ -677,28 +677,28 @@ export const TeachersPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 border-t border-slate-100 dark:border-slate-800 pt-4">
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5 text-center">
-              <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3 border-t border-slate-100 dark:border-slate-800 pt-4">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 sm:px-3 py-2.5 text-center">
+              <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
                 {library.length}
               </div>
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <div className="text-[10.5px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
                 ملزمة وكتاب
               </div>
             </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5 text-center">
-              <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 sm:px-3 py-2.5 text-center">
+              <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
                 {teacherExams.length}
               </div>
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <div className="text-[10.5px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
                 امتحان منشور
               </div>
             </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5 text-center">
-              <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 sm:px-3 py-2.5 text-center">
+              <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
                 {user ? teacherSessions.length : '—'}
               </div>
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <div className="text-[10.5px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
                 حصة مباشرة
               </div>
             </div>

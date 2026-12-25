@@ -1,16 +1,14 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
 import {ArrowLeft, ClipboardCheck, Clock, Lock, Search, SlidersHorizontal, Timer, X} from 'lucide-react';
-import {collection, limit, onSnapshot, query, where} from 'firebase/firestore';
-import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
+import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
 import {
   EXAM_TYPES,
   getExamTypeLabel,
   getGradeName,
   GRADES,
   isSupportedGrade,
-  type Exam,
   type ExamType,
 } from '../types';
 import {normalizeArabicSearch} from '../utils/arabic';
@@ -33,16 +31,37 @@ export const ExamsPage: React.FC = () => {
     publicStaff,
   } = useApp();
   const {approvedTeacherUids} = useStudentEnrollments();
-  const [exams, setExams] = useState<Exam[]>([]);
-  const [enteredIds, setEnteredIds] = useState<Set<string>>(new Set());
-  const [attemptByExam, setAttemptByExam] = useState<Map<string, string>>(new Map());
-  const [loading, setLoading] = useState(true);
+  const {sharedExams, sharedExamsLoaded, sharedExamOpenIds, sharedAttemptByExam} = useSectionUpdates();
   const [searchText, setSearchText] = useState('');
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [teacherFilter, setTeacherFilter] = useState<string>('all');
   const [myTeachersOnly, setMyTeachersOnly] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const studentGradeId = !isStaff && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
+  const userUid = user?.uid ?? null;
+
+  // Derived from shared SectionUpdatesContext — zero duplicate Firestore listeners
+  const exams = useMemo(
+    () => sharedExams.filter((ex) => studentGradeId === null || Number(ex.gradeId) === studentGradeId),
+    [sharedExams, studentGradeId],
+  );
+  const loading = !authReady || !sharedExamsLoaded;
+
+  const enteredIds = useMemo(() => {
+    if (!authReady || !userUid || isStaff) return new Set<string>();
+    const next = new Set<string>(sharedExamOpenIds);
+    sharedAttemptByExam.forEach((_attemptId, examId) => {
+      if (examId) next.add(examId);
+    });
+    return next;
+  }, [authReady, userUid, isStaff, sharedExamOpenIds, sharedAttemptByExam]);
+
+  const attemptByExam = useMemo(
+    () => (!authReady || !userUid || isStaff ? new Map<string, string>() : sharedAttemptByExam),
+    [authReady, userUid, isStaff, sharedAttemptByExam],
+  );
 
   const availableTeachers = useMemo(() => {
     const map = new Map<string, string>();
@@ -59,9 +78,6 @@ export const ExamsPage: React.FC = () => {
     }
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'ar'));
   }, [publicStaff, exams]);
-
-  const studentGradeId = !isStaff && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
-  const userUid = user?.uid ?? null;
 
   const typeParam = searchParams.get('type');
   const activeType: ExamType | 'all' = EXAM_TYPES.some((t) => t.id === typeParam)
@@ -94,70 +110,6 @@ export const ExamsPage: React.FC = () => {
   useEffect(() => {
     if (studentGradeId !== null) setGradeFilter(studentGradeId);
   }, [studentGradeId]);
-
-  useEffect(() => {
-    if (!authReady) return;
-    setLoading(true);
-    const unsub = onSnapshot(
-      query(collection(db, 'exams'), where('isPublished', '==', true), limit(150)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)}))
-          .filter((ex) => studentGradeId === null || Number(ex.gradeId) === studentGradeId);
-        setExams(list);
-        setLoading(false);
-      },
-      (err) => {
-        console.error('ExamsPage live listener error:', err);
-        setExams([]);
-        setLoading(false);
-      },
-    );
-    return unsub;
-  }, [authReady, studentGradeId]);
-
-  useEffect(() => {
-    if (!authReady || !userUid || isStaff) {
-      setEnteredIds(new Set());
-      return;
-    }
-    let openIds = new Set<string>();
-    let attemptIds = new Set<string>();
-    const sync = () => {
-      const next = new Set<string>();
-      openIds.forEach((id) => next.add(id));
-      attemptIds.forEach((id) => next.add(id));
-      setEnteredIds(next);
-    };
-    const unsubOpens = onSnapshot(
-      query(collection(db, 'examOpens'), where('uid', '==', userUid), limit(100)),
-      (snap) => {
-        openIds = new Set(snap.docs.map((d) => String(d.data().examId || '')));
-        sync();
-      },
-      () => {},
-    );
-    const unsubAttempts = onSnapshot(
-      query(collection(db, 'attempts'), where('uid', '==', userUid), limit(100)),
-      (snap) => {
-        const map = new Map<string, string>();
-        attemptIds = new Set(
-          snap.docs.map((d) => {
-            const eid = String(d.data().examId || '');
-            if (eid && !map.has(eid)) map.set(eid, d.id);
-            return eid;
-          }),
-        );
-        setAttemptByExam(map);
-        sync();
-      },
-      () => {},
-    );
-    return () => {
-      unsubOpens();
-      unsubAttempts();
-    };
-  }, [authReady, userUid, isStaff]);
 
   const hasTimedExams = useMemo(() => exams.some((ex) => ex.examType === 'timed'), [exams]);
   useEffect(() => {

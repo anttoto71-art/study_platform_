@@ -229,7 +229,7 @@ export const Header: React.FC = () => {
   return (
     <>
       <header className="relative z-20 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm no-print">
-        <div className="mx-auto max-w-7xl px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8 min-w-0">
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-8 min-w-0">
           {/* Zone 1: Single-line brand wordmark */}
           <Link
             to="/"
@@ -283,9 +283,9 @@ export const Header: React.FC = () => {
                 <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 sm:px-3 py-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0">
                   <UserAvatar name={cachedUiHint.displayName} photoURL={cachedUiHint.photoURL} size="xs" />
                   {cachedUiHint.displayName ? (
-                    <span className="max-w-[85px] sm:max-w-[110px] truncate">{cachedUiHint.displayName}</span>
+                    <span className="hidden min-[380px]:inline max-w-[78px] sm:max-w-[110px] truncate">{cachedUiHint.displayName}</span>
                   ) : (
-                    <span className="inline-block h-4 w-14 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+                    <span className="hidden min-[380px]:inline-block h-4 w-14 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
                   )}
                   <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
                 </div>
@@ -320,9 +320,9 @@ export const Header: React.FC = () => {
                   >
                     <UserAvatar name={displayName || user.email || 'مستخدم'} photoURL={avatarPhotoURL} size="xs" />
                     {displayName ? (
-                      <span className="max-w-[78px] sm:max-w-[115px] truncate">{displayName}</span>
+                      <span className="hidden min-[380px]:inline max-w-[74px] sm:max-w-[115px] truncate">{displayName}</span>
                     ) : (
-                      <span className="inline-block h-4 w-14 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+                      <span className="hidden min-[380px]:inline-block h-4 w-14 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
                     )}
                     <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-500 shrink-0" />
                   </button>
@@ -330,7 +330,7 @@ export const Header: React.FC = () => {
                   {menuOpen && (
                     <>
                       <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
-                      <div className="absolute left-0 mt-2 w-60 z-20 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg py-1.5">
+                      <div className="absolute left-0 mt-2 w-60 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto z-20 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg py-1.5">
                         {isStaff && (
                           <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800 mb-1">
                             <div className="text-xs font-bold text-[#0B57D0] dark:text-blue-400">
@@ -530,7 +530,7 @@ export const Header: React.FC = () => {
                         'absolute -top-1.5 -left-2.5 border-2 border-white dark:border-slate-950 h-[19px] min-w-[19px]',
                       )}
                     </span>
-                    <span className="text-[10.5px] leading-tight whitespace-nowrap">{link.label}</span>
+                    <span className="text-[10.5px] sm:text-[11px] leading-tight whitespace-nowrap truncate max-w-full">{link.label}</span>
                   </Link>
                 );
               })}
@@ -563,7 +563,7 @@ export const Header: React.FC = () => {
                       'absolute -top-1.5 -left-2.5 border-2 border-white dark:border-slate-950 h-[19px] min-w-[19px]',
                     )}
                   </span>
-                  <span className="text-[10.5px] leading-tight whitespace-nowrap">المزيد</span>
+                  <span className="text-[10.5px] sm:text-[11px] leading-tight whitespace-nowrap truncate max-w-full">المزيد</span>
                 </button>
               )}
             </div>

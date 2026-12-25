@@ -1660,7 +1660,7 @@ export const PrintCenterPage: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                     عدد الصفحات
@@ -1820,7 +1820,7 @@ export const PrintCenterPage: React.FC = () => {
               value={productSearch}
               onChange={(e) => setProductSearch(e.target.value)}
               placeholder={`ابحث في منتجات ${selectedLibrary.name}...`}
-              className="flex-1 min-w-[220px] max-w-md rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm"
+              className="w-full sm:w-auto sm:flex-1 sm:min-w-[220px] min-w-0 max-w-md rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm"
             />
             {productCategories.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
@@ -2089,7 +2089,7 @@ export const PrintCenterPage: React.FC = () => {
                               }`}
                             />
                             <div
-                              className={`text-[10px] sm:text-[11px] font-semibold text-center ${
+                              className={`text-[10px] sm:text-[11px] font-semibold text-center leading-tight ${
                                 reached ? 'text-slate-800 dark:text-slate-100' : 'text-slate-400'
                               }`}
                             >

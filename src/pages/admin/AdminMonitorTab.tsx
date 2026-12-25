@@ -406,7 +406,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
         <select
           value={selectedExamId}
           onChange={(e) => handleSelectExam(e.target.value)}
-          className="min-w-[260px] max-w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
+          className="w-full sm:w-auto sm:min-w-[260px] max-w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
         >
           {orderedTimedExams.length > 0 && (
             <optgroup label="الامتحانات المؤقتة">
@@ -506,7 +506,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
       )}
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="text-xs text-slate-500 flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5" />

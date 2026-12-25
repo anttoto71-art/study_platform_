@@ -57,8 +57,11 @@ interface SectionUpdatesContextValue {
   activeAlert: SectionUpdateAlertData | null;
   dismissAlert: () => void;
   sharedExams: Exam[];
+  sharedExamsLoaded: boolean;
   sharedLiveSessions: LiveSession[];
   sharedLibraryItems: LibraryItem[];
+  sharedExamOpenIds: Set<string>;
+  sharedAttemptByExam: Map<string, string>;
 }
 
 const DEFAULT_VALUE: SectionUpdatesContextValue = {
@@ -67,8 +70,11 @@ const DEFAULT_VALUE: SectionUpdatesContextValue = {
   activeAlert: null,
   dismissAlert: () => {},
   sharedExams: [],
+  sharedExamsLoaded: false,
   sharedLiveSessions: [],
   sharedLibraryItems: [],
+  sharedExamOpenIds: new Set(),
+  sharedAttemptByExam: new Map(),
 };
 
 const SectionUpdatesContext = createContext<SectionUpdatesContextValue>(DEFAULT_VALUE);
@@ -161,6 +167,8 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
   const [exams, setExams] = useState<Exam[]>([]);
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([]);
   const [printProducts, setPrintProducts] = useState<LibraryProduct[]>([]);
+  const [sharedExamOpenIds, setSharedExamOpenIds] = useState<Set<string>>(() => new Set());
+  const [sharedAttemptByExam, setSharedAttemptByExam] = useState<Map<string, string>>(() => new Map());
   const [loaded, setLoaded] = useState<Record<TrackedSection, boolean>>({
     library: false,
     exams: false,
@@ -292,10 +300,48 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
       setLoaded((prev) => (prev.live ? prev : {...prev, live: true}));
     }
 
+    if (userUid && !isStaff) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'examOpens'), where('uid', '==', userUid), limit(100)),
+          (snap) => {
+            recordSnapshotUsage(snap, 'examOpens_shared');
+            setSharedExamOpenIds(
+              new Set(snap.docs.map((d) => String(d.data().examId || '')).filter(Boolean)),
+            );
+          },
+          (err) => {
+            if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+          },
+        ),
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attempts'), where('uid', '==', userUid), limit(100)),
+          (snap) => {
+            recordSnapshotUsage(snap, 'attempts_shared');
+            const map = new Map<string, string>();
+            for (const d of snap.docs) {
+              const eid = String(d.data().examId || '');
+              if (eid && !map.has(eid)) map.set(eid, d.id);
+            }
+            setSharedAttemptByExam(map);
+          },
+          (err) => {
+            if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+          },
+        ),
+      );
+    } else {
+      setSharedExamOpenIds((prev) => (prev.size === 0 ? prev : new Set()));
+      setSharedAttemptByExam((prev) => (prev.size === 0 ? prev : new Map()));
+    }
+
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [authReady, userUid, tabSleeping, isOnAdminRoute]);
+  }, [authReady, userUid, isStaff, tabSleeping, isOnAdminRoute]);
 
   // Compute unseen items per section filtered to what this user can actually access
   const unseenData = useMemo(() => {
@@ -591,10 +637,27 @@ export const SectionUpdatesProvider: React.FC<{children: React.ReactNode}> = ({c
       activeAlert,
       dismissAlert,
       sharedExams: exams,
+      sharedExamsLoaded: loaded.exams,
       sharedLiveSessions: liveSessions,
       sharedLibraryItems: libraryItems,
+      sharedExamOpenIds,
+      sharedAttemptByExam,
     };
-  }, [unseenData, user, isStaff, isLibrarian, unreadCount, activeAlert, dismissAlert, exams, liveSessions, libraryItems]);
+  }, [
+    unseenData,
+    user,
+    isStaff,
+    isLibrarian,
+    unreadCount,
+    activeAlert,
+    dismissAlert,
+    exams,
+    loaded.exams,
+    liveSessions,
+    libraryItems,
+    sharedExamOpenIds,
+    sharedAttemptByExam,
+  ]);
 
   return <SectionUpdatesContext.Provider value={value}>{children}</SectionUpdatesContext.Provider>;
 };

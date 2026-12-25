@@ -384,8 +384,8 @@ export const AdminResultsTab: React.FC<Props> = ({
     <div className="space-y-5">
       {/* Filters & Export */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-          <div className="relative flex-1 min-w-[200px]">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
+          <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[180px] min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
@@ -452,18 +452,18 @@ export const AdminResultsTab: React.FC<Props> = ({
       </div>
 
       {/* Summary Strip */}
-      <div className="grid grid-cols-3 gap-3 text-center">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-          <div className="text-[11px] text-slate-500">نتائج مطابقة</div>
-          <div className="text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{summary.count}</div>
+      <div className="grid grid-cols-3 gap-2 sm:gap-3 text-center">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 sm:p-3">
+          <div className="text-[10.5px] sm:text-[11px] text-slate-500 truncate">نتائج مطابقة</div>
+          <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">{summary.count}</div>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-          <div className="text-[11px] text-slate-500">متوسط النسبة</div>
-          <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">{summary.avg}%</div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 sm:p-3">
+          <div className="text-[10.5px] sm:text-[11px] text-slate-500 truncate">متوسط النسبة</div>
+          <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">{summary.avg}%</div>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-          <div className="text-[11px] text-slate-500">بانتظار المراجعة</div>
-          <div className={`text-lg font-extrabold font-mono tabular-nums ${summary.pending > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-900 dark:text-white'}`}>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 sm:p-3">
+          <div className="text-[10.5px] sm:text-[11px] text-slate-500 truncate">بانتظار المراجعة</div>
+          <div className={`text-base sm:text-lg font-extrabold font-mono tabular-nums ${summary.pending > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-900 dark:text-white'}`}>
             {summary.pending}
           </div>
         </div>

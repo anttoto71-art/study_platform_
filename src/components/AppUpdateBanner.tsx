@@ -87,7 +87,7 @@ export const AppUpdateBanner: React.FC = () => {
   return (
     <div
       role="status"
-      className="no-print fixed bottom-[calc(4.75rem+var(--mobile-nav-bottom-offset,0px))] lg:bottom-4 right-4 left-4 sm:left-auto sm:right-4 z-50 max-w-sm rounded-xl border border-blue-200 bg-white p-3.5 shadow-xl dark:border-blue-800 dark:bg-slate-900 flex items-center justify-between gap-3"
+      className="no-print fixed bottom-[calc(4.75rem+var(--mobile-nav-bottom-offset,0px))] lg:bottom-24 right-4 left-4 sm:left-auto sm:right-5 z-50 max-w-sm rounded-xl border border-blue-200 bg-white p-3.5 shadow-xl dark:border-blue-800 dark:bg-slate-900 flex items-center justify-between gap-3"
     >
       <div className="min-w-0">
         <div className="text-xs font-extrabold text-slate-900 dark:text-white">

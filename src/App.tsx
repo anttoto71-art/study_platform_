@@ -1,5 +1,5 @@
 import React, {Suspense, lazy} from 'react';
-import {BrowserRouter, Navigate, Route, Routes} from 'react-router-dom';
+import {BrowserRouter, Navigate, Route, Routes, useLocation} from 'react-router-dom';
 import {AppProvider, useApp} from './contexts/AppContext';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {Header} from './components/Header';
@@ -48,12 +48,21 @@ const RouteFallback: React.FC = () => (
 
 const AppShell: React.FC = () => {
   const {user, isStaff, isLibrarian, staffRequest} = useApp();
+  const {pathname} = useLocation();
   const showPendingStaff = Boolean(
     user &&
       !isStaff &&
       staffRequest &&
       (staffRequest.status === 'pending' || staffRequest.status === 'rejected'),
   );
+  const showStaffMobileRail =
+    !showPendingStaff &&
+    isStaff &&
+    pathname !== '/admin' &&
+    !pathname.startsWith('/admin/') &&
+    !/^\/exams\/[^/]+/.test(pathname) &&
+    pathname !== '/live' &&
+    !pathname.startsWith('/live/');
   const libRedirect = <Navigate to="/admin?tab=print" replace />;
 
   return (
@@ -62,7 +71,7 @@ const AppShell: React.FC = () => {
         <Header />
         {!showPendingStaff && !isLibrarian && <TimedExamBanner />}
       </div>
-      <div className="flex-1 min-w-0">
+      <div className={`flex-1 min-w-0 ${showStaffMobileRail ? 'pl-11 md:pl-0' : ''}`}>
         {!showPendingStaff && !isLibrarian && <SectionUpdateAlert />}
         {showPendingStaff && staffRequest ? (
           <PendingStaffApprovalScreen request={staffRequest} />

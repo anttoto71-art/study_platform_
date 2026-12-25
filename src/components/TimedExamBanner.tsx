@@ -1,14 +1,11 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
 import {ArrowLeft, Clock, Eye, Radio, Timer, Video} from 'lucide-react';
-import {collection, limit, onSnapshot, query, where} from 'firebase/firestore';
-import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
 import {getGradeShort, isSupportedGrade} from '../types';
 import {getTimestampMs} from '../utils/arabic';
 import {playAlertChime, showAppNotification} from '../utils/browserNotifications';
-import {isQuotaErrorMessage, markQuotaExhausted, recordFirestoreUsage} from '../utils/firestoreUsageTracker';
 
 function formatLiveDiff(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -25,10 +22,9 @@ function formatLiveDiff(ms: number): string {
 
 export const TimedExamBanner: React.FC = () => {
   const {user, authReady, profile, isAdmin, isStaff} = useApp();
-  const {sharedExams, sharedLiveSessions} = useSectionUpdates();
+  const {sharedExams, sharedLiveSessions, sharedExamOpenIds, sharedAttemptByExam} = useSectionUpdates();
   const location = useLocation();
 
-  const [enteredExamIds, setEnteredExamIds] = useState<Set<string>>(new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
   const notifiedMilestonesRef = useRef<Set<string>>(new Set());
   const prevStateByExamRef = useRef<Map<string, 'upcoming' | 'live'>>(new Map());
@@ -58,52 +54,15 @@ export const TimedExamBanner: React.FC = () => {
     [sharedLiveSessions, userUid],
   );
 
-  // Track which timed exams the logged-in student already opened or submitted
-  useEffect(() => {
-    if (!authReady || !userUid || isStaff) {
-      setEnteredExamIds(new Set());
-      return;
-    }
-
-    let openIds = new Set<string>();
-    let attemptIds = new Set<string>();
-
-    const syncCombined = () => {
-      const next = new Set<string>();
-      openIds.forEach((id) => next.add(id));
-      attemptIds.forEach((id) => next.add(id));
-      setEnteredExamIds(next);
-    };
-
-    const unsubOpens = onSnapshot(
-      query(collection(db, 'examOpens'), where('uid', '==', userUid), limit(50)),
-      (snap) => {
-        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'examOpens_banner');
-        openIds = new Set(snap.docs.map((d) => String(d.data().examId || '')));
-        syncCombined();
-      },
-      (err) => {
-        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
-      },
-    );
-
-    const unsubAttempts = onSnapshot(
-      query(collection(db, 'attempts'), where('uid', '==', userUid), limit(50)),
-      (snap) => {
-        recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'attempts_banner');
-        attemptIds = new Set(snap.docs.map((d) => String(d.data().examId || '')));
-        syncCombined();
-      },
-      (err) => {
-        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
-      },
-    );
-
-    return () => {
-      unsubOpens();
-      unsubAttempts();
-    };
-  }, [authReady, userUid, isStaff]);
+  // Derived from shared SectionUpdatesContext — zero duplicate Firestore listeners
+  const enteredExamIds = useMemo(() => {
+    if (!authReady || !userUid || isStaff) return new Set<string>();
+    const next = new Set<string>(sharedExamOpenIds);
+    sharedAttemptByExam.forEach((_attemptId, examId) => {
+      if (examId) next.add(examId);
+    });
+    return next;
+  }, [authReady, userUid, isStaff, sharedExamOpenIds, sharedAttemptByExam]);
 
   // Build ordered list of active/upcoming timed exams
   const entries = useMemo(() => {
