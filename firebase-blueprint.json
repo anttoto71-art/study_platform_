@@ -1123,6 +1123,36 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["senderUid", "senderName", "senderRole", "text", "createdAt"]
+    },
+    "PublicLeaderboardEntry": {
+      "title": "PublicLeaderboardEntry",
+      "description": "Zero-PII anonymized leaderboard summary for guest top-3 preview.",
+      "type": "object",
+      "properties": {
+        "aliasName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "gradeId": { "type": "integer" },
+        "avgScore": { "type": "number" },
+        "bestScore": { "type": "number" },
+        "attemptsCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["aliasName", "gradeId", "avgScore", "bestScore", "attemptsCount", "updatedAt"]
+    },
+    "PublicLiveScheduleItem": {
+      "title": "PublicLiveScheduleItem",
+      "description": "Public upcoming/live general classroom schedule item with no room credentials or private targeting.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "gradeId": { "type": "integer" },
+        "teacherName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "durationMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["scheduled", "live"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "teacherName", "scheduledAt", "durationMinutes", "status", "updatedAt"]
     }
   },
   "firestore": {
@@ -1369,6 +1399,14 @@
     "/teacherStudentThreads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/TeacherStudentMessage" },
       "description": "Messages inside a teacher-student private chat thread."
+    },
+    "/publicLeaderboard/{entryId}": {
+      "schema": { "$ref": "#/entities/PublicLeaderboardEntry" },
+      "description": "Zero-PII anonymized leaderboard preview readable by unauthenticated visitors."
+    },
+    "/publicLiveSchedule/{sessionId}": {
+      "schema": { "$ref": "#/entities/PublicLiveScheduleItem" },
+      "description": "Public schedule of approved upcoming and live general classes without room credentials."
     }
   }
 }

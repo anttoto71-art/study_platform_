@@ -35,6 +35,8 @@ import {
   markQuotaExhausted,
   recordFirestoreUsage,
 } from '../utils/firestoreUsageTracker';
+import {syncPublicLeaderboardEntry} from '../utils/publicPreviews';
+import {GuestTrialExam} from '../components/GuestTrialExam';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -678,17 +680,27 @@ export const ExamRunnerPage: React.FC = () => {
         const writeLeaderboard = async (pcts: number[]) => {
           const avg = Math.round((pcts.reduce((s, n) => s + n, 0) / pcts.length) * 10) / 10;
           const best = Math.round(Math.max(...pcts) * 10) / 10;
+          const targetGrade = profile?.gradeId ?? exam.gradeId;
+          const clampedAvg = Math.min(100, avg);
+          const clampedBest = Math.min(100, best);
           await setDoc(doc(db, 'leaderboardEntries', user.uid), {
             uid: user.uid,
             displayName: (profile?.displayName || user.displayName || 'طالب').slice(0, 100),
             aliasName: `طالب #${user.uid.slice(0, 4).toUpperCase()}`,
-            gradeId: profile?.gradeId ?? exam.gradeId,
+            gradeId: targetGrade,
             hideInLeaderboard: Boolean(profile?.hideInLeaderboard),
-            avgScore: Math.min(100, avg),
+            avgScore: clampedAvg,
             attemptsCount: pcts.length,
-            bestScore: Math.min(100, best),
+            bestScore: clampedBest,
             updatedAt: serverTimestamp(),
           });
+          void syncPublicLeaderboardEntry({
+            uid: user.uid,
+            gradeId: targetGrade,
+            avgScore: clampedAvg,
+            bestScore: clampedBest,
+            attemptsCount: pcts.length,
+          }).catch(() => {});
           recordFirestoreUsage('writes', 1, 'leaderboardEntries');
         };
         const refreshLeaderboard = async (latestTotalPct: number) => {
@@ -930,6 +942,10 @@ export const ExamRunnerPage: React.FC = () => {
   }
 
   if (!user) {
+    const canTrial = exam.isPublished && exam.visibility !== 'teacher_students' && exam.examType !== 'timed';
+    if (canTrial) {
+      return <GuestTrialExam exam={exam} onLogin={loginWithGoogle} />;
+    }
     return (
       <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-5">
         <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">{exam.title}</h1>

@@ -1,16 +1,25 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Trophy} from 'lucide-react';
-import {collection, limit, onSnapshot, query, where} from 'firebase/firestore';
+import {collection, getDocs, limit, onSnapshot, query, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import {getGradeName, GRADES, isSupportedGrade, type LeaderboardEntry} from '../types';
+import {
+  getGradeName,
+  GRADES,
+  isSupportedGrade,
+  type LeaderboardEntry,
+  type PublicLeaderboardEntry,
+} from '../types';
+import {syncPublicLeaderboardEntry} from '../utils/publicPreviews';
 import {useSEO} from '../utils/seo';
 
 export const LeaderboardPage: React.FC = () => {
-  const {user, authReady, profile, isAdmin, selectedGradeId, loginWithGoogle} = useApp();
+  const {user, authReady, profile, isAdmin, isFullAdmin, selectedGradeId, loginWithGoogle, showToast} = useApp();
   const studentGradeId = !isAdmin && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
   const [gradeId, setGradeId] = useState(studentGradeId ?? profile?.gradeId ?? selectedGradeId);
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
+  const [publicTop, setPublicTop] = useState<PublicLeaderboardEntry[]>([]);
+  const [syncingPublic, setSyncingPublic] = useState(false);
   const [sortMode, setSortMode] = useState<'avg' | 'best' | 'attempts' | 'week'>('avg');
   const [loading, setLoading] = useState(true);
 
@@ -29,11 +38,37 @@ export const LeaderboardPage: React.FC = () => {
 
   const userUid = user?.uid ?? null;
   useEffect(() => {
+    if (!authReady) return;
     if (!userUid) {
+      let active = true;
       setEntries([]);
-      setLoading(false);
-      return;
+      setLoading(true);
+      void getDocs(
+        query(collection(db, 'publicLeaderboard'), where('gradeId', '==', effectiveGradeId), limit(30)),
+      )
+        .then((snap) => {
+          if (!active) return;
+          const list = snap.docs
+            .map((d) => d.data() as PublicLeaderboardEntry)
+            .filter((e) => e.attemptsCount > 0)
+            .sort((a, b) => {
+              if (b.avgScore !== a.avgScore) return b.avgScore - a.avgScore;
+              return b.attemptsCount - a.attemptsCount;
+            })
+            .slice(0, 3);
+          setPublicTop(list);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (!active) return;
+          setPublicTop([]);
+          setLoading(false);
+        });
+      return () => {
+        active = false;
+      };
     }
+    setPublicTop([]);
     setLoading(true);
     const unsub = onSnapshot(
       query(collection(db, 'leaderboardEntries'), where('gradeId', '==', effectiveGradeId), limit(100)),
@@ -54,7 +89,36 @@ export const LeaderboardPage: React.FC = () => {
       },
     );
     return unsub;
-  }, [userUid, isAdmin, effectiveGradeId]);
+  }, [authReady, userUid, isAdmin, effectiveGradeId]);
+
+  const handleSyncPublicTop = async () => {
+    if (!isFullAdmin || syncingPublic) return;
+    setSyncingPublic(true);
+    try {
+      const toSync = entries.filter((e) => e.attemptsCount > 0).slice(0, 30);
+      await Promise.all(
+        toSync.map((e) =>
+          syncPublicLeaderboardEntry({
+            uid: e.uid,
+            gradeId: e.gradeId,
+            avgScore: e.avgScore,
+            bestScore: e.bestScore,
+            attemptsCount: e.attemptsCount,
+          }),
+        ),
+      );
+      showToast(
+        toSync.length > 0
+          ? `تم تحديث ملخص الزوار (${toSync.length} طالب بأسماء مستعارة)`
+          : 'لا توجد نتائج نشطة لهذا الصف بعد لنشرها للزوار.',
+        'success',
+      );
+    } catch {
+      showToast('تعذر تحديث ملخص لوحة الشرف للزوار.', 'error');
+    } finally {
+      setSyncingPublic(false);
+    }
+  };
 
   const displayedEntries = useMemo(() => {
     const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -90,37 +154,105 @@ export const LeaderboardPage: React.FC = () => {
           </p>
         </div>
 
-        {studentGradeId !== null ? (
-          <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-            ترتيب {getGradeName(studentGradeId)}
-          </span>
-        ) : (
-          <select
-            value={effectiveGradeId}
-            onChange={(e) => setGradeId(Number(e.target.value))}
-            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
-          >
-            {GRADES.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isFullAdmin && entries.length > 0 && (
+            <button
+              type="button"
+              disabled={syncingPublic}
+              onClick={() => void handleSyncPublicTop()}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              {syncingPublic ? 'جاري التحديث...' : 'تحديث عرض الزوار'}
+            </button>
+          )}
+          {studentGradeId !== null ? (
+            <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+              ترتيب {getGradeName(studentGradeId)}
+            </span>
+          ) : (
+            <select
+              value={effectiveGradeId}
+              onChange={(e) => setGradeId(Number(e.target.value))}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+            >
+              {GRADES.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
       {!authReady ? (
         <div className="h-56 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
       ) : !user ? (
-        <div className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-12 text-center space-y-4">
-          <Trophy className="w-8 h-8 text-slate-400 mx-auto" />
-          <p className="text-sm text-slate-600 dark:text-slate-300">سجّل الدخول لعرض ترتيب صفك الدراسي ومعرفة مركزك.</p>
-          <button
-            onClick={() => void loginWithGoogle()}
-            className="min-h-[44px] rounded-xl sm:rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white cursor-pointer"
-          >
-            تسجيل الدخول بحساب Google
-          </button>
+        <div className="space-y-5">
+          {loading ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-28 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+              ))}
+            </div>
+          ) : publicTop.length > 0 ? (
+            <div className="space-y-2.5">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                أوائل {getGradeName(effectiveGradeId)} (أسماء مستعارة حفاظًا على الخصوصية)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {publicTop.map((e, i) => {
+                  const medalClass =
+                    i === 0
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/25'
+                      : i === 1
+                        ? 'border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/40'
+                        : 'border-orange-200 dark:border-orange-800 bg-orange-50/50 dark:bg-orange-950/20';
+                  return (
+                    <div
+                      key={`${e.aliasName}_${i}`}
+                      className={`rounded-xl border p-4 flex sm:flex-col items-center justify-between sm:justify-center sm:text-center gap-2 sm:gap-1 min-w-0 ${medalClass}`}
+                    >
+                      <div className="flex sm:flex-col items-center gap-2.5 sm:gap-1 min-w-0">
+                        <div className="text-xs font-extrabold font-mono text-slate-700 dark:text-slate-200 shrink-0">
+                          #{i + 1}
+                        </div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {e.aliasName}
+                        </div>
+                      </div>
+                      <div className="flex sm:flex-col items-center gap-2 sm:gap-0.5 shrink-0">
+                        <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B57D0] dark:text-blue-400">
+                          {Math.round(e.avgScore)}%
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {e.attemptsCount} محاولة
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-10 text-center space-y-4">
+            <Trophy className="w-8 h-8 text-slate-400 mx-auto" />
+            <div className="space-y-1.5">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                {publicTop.length > 0 ? 'هل يمكنك الوصول إلى المراكز الأولى؟' : 'نافس طلاب صفك في لوحة الشرف'}
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
+                سجّل الدخول بحساب Google لعرض الترتيب الكامل لصفك الدراسي، حل الامتحانات، ومتابعة مركزك لحظة بلحظة.
+              </p>
+            </div>
+            <button
+              onClick={() => void loginWithGoogle()}
+              className="min-h-[44px] rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] cursor-pointer"
+            >
+              تسجيل الدخول بحساب Google
+            </button>
+          </div>
         </div>
       ) : loading ? (
         <div className="h-56 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />

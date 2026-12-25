@@ -49,6 +49,7 @@ export const LibraryPage: React.FC = () => {
     selectedSubject,
     setSelectedSubject,
     publicStaff,
+    loginWithGoogle,
     showToast,
   } = useApp();
   const {approvedTeacherUids} = useStudentEnrollments();
@@ -91,6 +92,7 @@ export const LibraryPage: React.FC = () => {
   const [cachingId, setCachingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
+  const [previewItem, setPreviewItem] = useState<LibraryItem | null>(null);
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [teacherFilter, setTeacherFilter] = useState<string>('all');
   const [myTeachersOnly, setMyTeachersOnly] = useState(false);
@@ -229,6 +231,10 @@ export const LibraryPage: React.FC = () => {
   }, [filtered]);
 
   const openFile = async (item: LibraryItem) => {
+    if (!user) {
+      setPreviewItem(item);
+      return;
+    }
     setActiveItem(item);
     setRecentFile({
       id: item.id,
@@ -677,7 +683,7 @@ export const LibraryPage: React.FC = () => {
                             onClick={() => void openFile(item)}
                             className="min-h-[38px] rounded-xl sm:rounded-lg bg-[#0B57D0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer whitespace-nowrap"
                           >
-                            فتح الملف
+                            {user ? 'فتح الملف' : 'معاينة'}
                           </button>
                           <Link
                             to={`/print?${new URLSearchParams({
@@ -776,6 +782,108 @@ export const LibraryPage: React.FC = () => {
           onToggleBookmark={() => handleToggleBookmark(activeItem)}
           onClose={() => setActiveItem(null)}
         />
+      )}
+
+      {previewItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="library-preview-title"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {getCategoryLabel(previewItem.category)} · {previewItem.subject} · {getGradeName(previewItem.gradeId)}
+                </div>
+                <h2
+                  id="library-preview-title"
+                  className="text-lg font-extrabold text-slate-900 dark:text-white leading-snug break-words"
+                >
+                  {previewItem.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewItem(null)}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="إغلاق المعاينة"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <dl className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 text-xs">
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">المجلد</dt>
+                <dd className="mt-0.5 font-semibold text-slate-900 dark:text-white break-words">
+                  {previewItem.folder || 'ملفات عامة'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">عدد الصفحات</dt>
+                <dd className="mt-0.5 font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {previewItem.pagesCount > 0 ? `${previewItem.pagesCount} صفحة` : 'غير محدد'}
+                  {previewItem.fileSizeMb ? ` · ${previewItem.fileSizeMb} MB` : ''}
+                </dd>
+              </div>
+              {previewItem.teacherName && (
+                <div className="col-span-2">
+                  <dt className="text-slate-500 dark:text-slate-400">إعداد المعلم</dt>
+                  <dd className="mt-0.5 font-semibold text-slate-900 dark:text-white">
+                    أ/ {previewItem.teacherName}
+                  </dd>
+                </div>
+              )}
+            </dl>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">وصف الملف</div>
+              <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                {previewItem.description?.trim()
+                  ? previewItem.description
+                  : 'ملف دراسي منظم وجاهز للمذاكرة والطباعة. سجّل الدخول بحساب Google لفتحه داخل العارض المحمي أو حفظه بدون إنترنت.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPreviewItem(null)}
+                className="min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              >
+                إغلاق
+              </button>
+              <Link
+                to={`/print?${new URLSearchParams({
+                  fileUrl: previewItem.fileUrl,
+                  fileName: previewItem.title,
+                  ...(previewItem.pagesCount > 0 ? {pages: String(previewItem.pagesCount)} : {}),
+                }).toString()}`}
+                onClick={() => setPreviewItem(null)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#0B57D0] transition-colors whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                فتح للطباعة
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewItem(null);
+                  void loginWithGoogle();
+                }}
+                className="min-h-[40px] rounded-xl bg-[#0B57D0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                سجّل الدخول للتحميل والحفظ بدون إنترنت
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </main>
   );

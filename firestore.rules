@@ -527,6 +527,30 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPublicLeaderboardEntry(data) {
+      return data.keys().hasAll(['aliasName', 'gradeId', 'avgScore', 'bestScore', 'attemptsCount', 'updatedAt']) &&
+        data.keys().hasOnly(['aliasName', 'gradeId', 'avgScore', 'bestScore', 'attemptsCount', 'updatedAt']) &&
+        data.aliasName is string && data.aliasName.size() >= 1 && data.aliasName.size() <= 60 &&
+        isValidGrade(data.gradeId) &&
+        data.avgScore is number && data.avgScore >= 0 && data.avgScore <= 100 &&
+        data.bestScore is number && data.bestScore >= 0 && data.bestScore <= 100 &&
+        data.attemptsCount is int && data.attemptsCount >= 0 && data.attemptsCount <= 10000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicLiveScheduleItem(data) {
+      return data.keys().hasAll(['title', 'subject', 'teacherName', 'scheduledAt', 'durationMinutes', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'subject', 'gradeId', 'teacherName', 'scheduledAt', 'durationMinutes', 'status', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        (!('gradeId' in data) || isValidGrade(data.gradeId)) &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
+        data.scheduledAt is timestamp &&
+        data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 600 &&
+        data.status in ['scheduled', 'live'] &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidLibraryItem(data) {
       return data.keys().hasAll(['title', 'category', 'gradeId', 'folder', 'subject', 'fileUrl', 'pagesCount', 'orderIndex', 'isHealthy', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['title', 'category', 'gradeId', 'folder', 'subject', 'description', 'fileUrl', 'driveFileId', 'fileSizeMb', 'pagesCount', 'orderIndex', 'isHealthy', 'visibility', 'teacherUid', 'teacherName', 'approvedBy', 'approvedAt', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1403,6 +1427,37 @@ service cloud.firestore {
         (isOwner(entryId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'aliasName', 'gradeId', 'hideInLeaderboard', 'avgScore', 'attemptsCount', 'bestScore', 'updatedAt']))
       );
       allow delete: if isFullAdmin() && isValidId(entryId);
+    }
+
+    match /publicLeaderboard/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if true;
+      allow create, update: if isVerifiedUser() && isValidId(entryId) && isValidPublicLeaderboardEntry(incoming()) && incoming().updatedAt == request.time && (
+        (isOwner(entryId) && !isStaff()) ||
+        (isFullAdmin() && entryId != request.auth.uid)
+      );
+      allow delete: if isFullAdmin() && isValidId(entryId);
+    }
+
+    match /publicLiveSchedule/{sessionId} {
+      allow get: if isValidId(sessionId);
+      allow list: if true;
+      allow create, update: if isValidId(sessionId) && isValidPublicLiveScheduleItem(incoming()) && incoming().updatedAt == request.time && (
+        isFullAdmin() ||
+        (isActiveTeacher() &&
+          exists(/databases/$(database)/documents/liveSessions/$(sessionId)) &&
+          (get(/databases/$(database)/documents/liveSessions/$(sessionId)).data.createdBy == request.auth.uid ||
+            ('hostUid' in get(/databases/$(database)/documents/liveSessions/$(sessionId)).data &&
+              get(/databases/$(database)/documents/liveSessions/$(sessionId)).data.hostUid == request.auth.uid)))
+      );
+      allow delete: if isValidId(sessionId) && (
+        isFullAdmin() ||
+        (isActiveTeacher() &&
+          exists(/databases/$(database)/documents/liveSessions/$(sessionId)) &&
+          (get(/databases/$(database)/documents/liveSessions/$(sessionId)).data.createdBy == request.auth.uid ||
+            ('hostUid' in get(/databases/$(database)/documents/liveSessions/$(sessionId)).data &&
+              get(/databases/$(database)/documents/liveSessions/$(sessionId)).data.hostUid == request.auth.uid)))
+      );
     }
 
     match /classmates/{uid} {

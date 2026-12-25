@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {ArrowLeft, BookOpen, ClipboardCheck, Flame, RotateCcw, Video} from 'lucide-react';
+import {ArrowLeft, BookOpen, CalendarClock, ChevronDown, ClipboardCheck, Flame, RotateCcw, Video} from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import {collection, getCountFromServer, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
+import {collection, getCountFromServer, getDocs, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
@@ -27,9 +27,12 @@ import {
   type ExamAttempt,
   type LibraryCategory,
   type LibraryItem,
+  type LibraryProfileDoc,
   type LiveSession,
+  type PublicLiveScheduleItem,
   type QuestionReport,
 } from '../types';
+import {ONBOARDING_STEPS, PUBLIC_FAQS} from '../data/publicInfo';
 import {useSEO} from '../utils/seo';
 import {getBookmarks, getRecentFile} from '../utils/storage';
 import {formatArabicDate} from '../utils/arabic';
@@ -53,6 +56,7 @@ export const HomePage: React.FC = () => {
     adminDisplayName,
     activeSubjectNames,
     setSelectedSubject,
+    publicStaff,
   } = useApp();
   const {sharedExams, sharedLiveSessions} = useSectionUpdates();
 
@@ -64,6 +68,9 @@ export const HomePage: React.FC = () => {
   const [examsTotal, setExamsTotal] = useState(0);
   const [publishedGradeExams, setPublishedGradeExams] = useState<Exam[]>([]);
   const [upcomingLive, setUpcomingLive] = useState<LiveSession[]>([]);
+  const [guestSchedule, setGuestSchedule] = useState<PublicLiveScheduleItem[]>([]);
+  const [guestLibraries, setGuestLibraries] = useState<LibraryProfileDoc[]>([]);
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   // Teacher workspace state
   const [teacherExams, setTeacherExams] = useState<Exam[]>([]);
@@ -172,6 +179,57 @@ export const HomePage: React.FC = () => {
       .sort((a, b) => (a.status === 'live' ? -1 : b.status === 'live' ? 1 : 0));
     setUpcomingLive(active.slice(0, 2));
   }, [authReady, userUid, isStaff, studentGradeId, sharedLiveSessions]);
+
+  // One-time lightweight public fetches for logged-out guests (zero listeners)
+  useEffect(() => {
+    if (!authReady || userUid) {
+      setGuestSchedule([]);
+      setGuestLibraries([]);
+      return;
+    }
+    let active = true;
+    void getDocs(query(collection(db, 'publicLiveSchedule'), limit(4)))
+      .then((snap) => {
+        if (!active) return;
+        recordFirestoreUsage('reads', snap.size || 1, 'home_guest_schedule');
+        const list = snap.docs
+          .map((d) => ({id: d.id, ...(d.data() as Omit<PublicLiveScheduleItem, 'id'>)}))
+          .sort((a, b) => {
+            if (a.status !== b.status) return a.status === 'live' ? -1 : 1;
+            return tsToMs(a.scheduledAt) - tsToMs(b.scheduledAt);
+          });
+        setGuestSchedule(list);
+      })
+      .catch(() => {});
+
+    void getDocs(query(collection(db, 'libraryProfiles'), limit(4)))
+      .then((snap) => {
+        if (!active) return;
+        recordFirestoreUsage('reads', snap.size || 1, 'home_guest_libraries');
+        setGuestLibraries(snap.docs.map((d) => d.data() as LibraryProfileDoc));
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, userUid]);
+
+  const publicTeachers = useMemo(
+    () => publicStaff.filter((s) => s.role === 'teacher' && s.isActive),
+    [publicStaff],
+  );
+  const publicLibrariesCount = useMemo(
+    () => publicStaff.filter((s) => s.role === 'librarian' && s.isActive).length,
+    [publicStaff],
+  );
+  const firstTrialExam = useMemo(
+    () =>
+      publishedGradeExams.find(
+        (ex) => ex.isPublished && ex.visibility !== 'teacher_students' && ex.examType !== 'timed',
+      ) ?? null,
+    [publishedGradeExams],
+  );
 
   // Live student progress
   const studentLbGrade = profile?.gradeId ?? selectedGradeId;
@@ -492,20 +550,20 @@ export const HomePage: React.FC = () => {
     }
     return [
       {
+        id: 'guest-trial-exam',
+        title: 'جرّب 5 أسئلة مجانًا الآن',
+        description: 'اختبر سرعة التصحيح الفوري وشاهد الشرح والنتيجة فورًا بدون إنشاء حساب.',
+        ctaLabel: 'جرّب 5 أسئلة مجانًا',
+        to: firstTrialExam ? `/exams/${firstTrialExam.id}` : '/exams',
+        tone: 'emerald',
+      },
+      {
         id: 'guest-curricula',
         title: 'ابدأ بالمناهج والملازم',
-        description: 'تصفح الكتب المدرسية والملخصات المرتبطة بكل صف دراسي ومادة.',
+        description: 'تصفح الكتب المدرسية والملخصات المرتبطة بكل صف دراسي ومادة ومعاينة التفاصيل.',
         ctaLabel: 'تصفح المناهج',
         to: '/library',
         tone: 'primary',
-      },
-      {
-        id: 'guest-teachers',
-        title: 'استكشف دليل المعلمين',
-        description: 'تعرّف على تخصص كل معلم ومحتواه وامتحاناته وحصصه المباشرة.',
-        ctaLabel: 'عرض المعلمين',
-        to: '/teachers',
-        tone: 'emerald',
       },
       {
         id: 'guest-libraries',
@@ -516,7 +574,7 @@ export const HomePage: React.FC = () => {
         tone: 'primary',
       },
     ];
-  }, [user, isAdmin]);
+  }, [user, isAdmin, firstTrialExam]);
 
   // ---------------------------------------------------------------------------
   // 1. TEACHER WORKSPACE HOME
@@ -968,7 +1026,11 @@ export const HomePage: React.FC = () => {
             ? {label: 'فتح لوحة الإدارة', to: '/admin'}
             : {label: 'تسجيل الدخول بحساب Google', onClick: () => void loginWithGoogle()}
         }
-        secondaryAction={{label: 'المناهج والملازم', to: '/library'}}
+        secondaryAction={
+          user && isAdmin
+            ? {label: 'المناهج والملازم', to: '/library'}
+            : {label: 'جرّب 5 أسئلة مجانًا', to: firstTrialExam ? `/exams/${firstTrialExam.id}` : '/exams'}
+        }
       />
 
       <SuggestionsPanel
@@ -981,12 +1043,12 @@ export const HomePage: React.FC = () => {
         items={guestOrAdminSuggestions}
       />
 
-      {/* Full-width 4-column Summary Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 border-y border-slate-200 dark:border-slate-800 py-5 sm:py-6">
+      {/* Full-width Live Platform Counts Strip */}
+      <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 sm:gap-6 border-y border-slate-200 dark:border-slate-800 py-5 sm:py-6">
         <div className="space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">ملفات المكتبة المتاحة</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">ملفات المكتبة</div>
           <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">{libraryTotal}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">4 أقسام · 6 صفوف دراسية</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">4 أقسام · 6 صفوف</div>
         </div>
         <div className="space-y-1">
           <div className="text-xs text-slate-500 dark:text-slate-400">الامتحانات المنشورة</div>
@@ -998,16 +1060,107 @@ export const HomePage: React.FC = () => {
           <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
             {activeSubjectNames.length}
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">كتب وملازم وامتحانات منفصلة</div>
-        </div>
-        <div className="space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">الصفوف المدعومة</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">6</div>
           <div className="text-xs text-slate-500 dark:text-slate-400">
             {getGradeShort(4)} حتى {getGradeShort(9)}
           </div>
         </div>
+        <div className="space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">المعلمون المعتمدون</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {publicTeachers.length}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">ملازم وامتحانات وحصص</div>
+        </div>
+        <div className="space-y-1 col-span-2 md:col-span-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">مكتبات الطباعة</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {publicLibrariesCount}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">استلام سريع للملازم</div>
+        </div>
       </section>
+
+      {/* Public Upcoming / Live Classes Preview Strip (Guests only) */}
+      {!user && guestSchedule.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">الحصص المباشرة القادمة</h2>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                اطّلع على المواعيد العامة القادمة وسجّل الدخول للانضمام للبث
+              </p>
+            </div>
+            <Link to="/live" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
+              عرض الجدول الكامل
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {guestSchedule.map((s) => {
+              const isLive = s.status === 'live';
+              const gradeLabel =
+                typeof s.gradeId === 'number' && isSupportedGrade(s.gradeId)
+                  ? getGradeShort(s.gradeId)
+                  : 'جميع الصفوف';
+              return (
+                <article
+                  key={s.id}
+                  className={`rounded-xl border bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-3 ${
+                    isLive
+                      ? 'border-red-300 dark:border-red-800'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                      <span
+                        className={
+                          isLive
+                            ? 'font-bold text-red-600 dark:text-red-400'
+                            : 'font-semibold text-[#0B57D0] dark:text-blue-400'
+                        }
+                      >
+                        {isLive ? 'مباشر الآن' : 'مجدولة'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{s.subject}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{gradeLabel}</span>
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug break-words">
+                      {s.title}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span>أ/ {s.teacherName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                        {formatArabicDate(s.scheduledAt)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{s.durationMinutes} د</span>
+                    </div>
+                  </div>
+                  <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                    <Link
+                      to="/live"
+                      className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:underline whitespace-nowrap"
+                    >
+                      عرض التفاصيل
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => void loginWithGoogle()}
+                      className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      سجّل الدخول للانضمام
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Subjects Grid */}
       {activeSubjectNames.length > 0 && (
@@ -1107,6 +1260,160 @@ export const HomePage: React.FC = () => {
           ))}
         </div>
       </section>
+
+      {/* Featured Teachers & Print Libraries Showcase (Guests only) */}
+      {!user && (publicTeachers.length > 0 || guestLibraries.length > 0) && (
+        <section className="space-y-8">
+          {publicTeachers.length > 0 && (
+            <div className="space-y-4">
+              <div className="flex items-end justify-between gap-4">
+                <div>
+                  <h2 className="text-2xl font-bold text-slate-900 dark:text-white">نخبة المعلمين</h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    تعرّف على معلمي المنصة وتصفّح ملازمهم وامتحاناتهم
+                  </p>
+                </div>
+                <Link to="/teachers" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
+                  كل المعلمين
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {publicTeachers.slice(0, 4).map((t) => (
+                  <Link
+                    key={t.uid}
+                    to={`/teachers/${t.uid}`}
+                    className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-3 hover:border-[#0B57D0] transition-colors"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 truncate">
+                        {t.displayName}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {t.specialty?.trim() || (t.allowedSubjects && t.allowedSubjects.length > 0 ? t.allowedSubjects.join(' · ') : 'معلم معتمد')}
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400">عرض الصفحة</span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {guestLibraries.length > 0 && (
+            <div className="space-y-4">
+              <div className="flex items-end justify-between gap-4">
+                <div>
+                  <h2 className="text-2xl font-bold text-slate-900 dark:text-white">مكتبات الطباعة المعتمدة</h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    اطبع ملازمك من أقرب مكتبة وتابع جاهزية طلبك بسهولة
+                  </p>
+                </div>
+                <Link to="/print" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
+                  مركز الطباعة
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {guestLibraries.slice(0, 4).map((lib) => (
+                  <Link
+                    key={lib.libraryUid}
+                    to={`/print/${lib.libraryUid}`}
+                    className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-3 hover:border-[#0B57D0] transition-colors"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 truncate">
+                        {lib.libraryName}
+                      </h3>
+                      {(lib.address || lib.workingHours) && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
+                          {[lib.address, lib.workingHours].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                    <span className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400">إرسال طلب طباعة</span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 3-Step Onboarding Guide per Role (Guests only) */}
+      {!user && (
+        <section className="space-y-4">
+          <div>
+            <h2 className="text-2xl font-bold text-slate-900 dark:text-white">كيف تبدأ حسب دورك؟</h2>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+              ثلاث خطوات واضحة للطالب والمعلم ومكتبة الطباعة
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {ONBOARDING_STEPS.map((group) => (
+              <div
+                key={group.title}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between gap-5"
+              >
+                <div className="space-y-3">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">{group.title}</h3>
+                  <ol className="space-y-2.5 text-sm text-slate-600 dark:text-slate-300 list-decimal list-inside leading-relaxed">
+                    {group.steps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+                <Link
+                  to={group.cta.to}
+                  className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline self-start whitespace-nowrap"
+                >
+                  {group.cta.label}
+                </Link>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* FAQs Accordion (Guests only) */}
+      {!user && (
+        <section className="space-y-4">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">الأسئلة الشائعة</h2>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                إجابات مختصرة عن أكثر ما يسأل عنه الطلاب وأولياء الأمور والمعلمون
+              </p>
+            </div>
+            <Link to="/services" className="text-sm font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0">
+              كل الخدمات
+            </Link>
+          </div>
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800">
+            {PUBLIC_FAQS.map((item, idx) => {
+              const isOpen = openFaq === idx;
+              return (
+                <div key={item.q}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenFaq(isOpen ? null : idx)}
+                    aria-expanded={isOpen}
+                    className="w-full px-5 py-4 flex items-center justify-between gap-4 text-right text-sm font-bold text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                  >
+                    <span>{item.q}</span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+                  {isOpen && (
+                    <div className="px-5 pb-4 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {item.a}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </main>
   );
 };

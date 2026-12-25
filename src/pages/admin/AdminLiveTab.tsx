@@ -61,6 +61,10 @@ import {
   getRoleShortLabel,
   MAX_CUSTOM_LIVE_INVITEES,
 } from '../../utils/liveAudience';
+import {
+  deletePublicLiveScheduleItem,
+  syncPublicLiveScheduleItem,
+} from '../../utils/publicPreviews';
 
 function getUtcPeriodKeys(): {dayKey: string; monthKey: string} {
   const now = new Date();
@@ -641,6 +645,9 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       }
 
       await setDoc(ref, payload);
+      if (isFullAdmin) {
+        void syncPublicLiveScheduleItem(ref.id, payload as Partial<LiveSession>);
+      }
       if (isFullAdmin && notifyStudents) {
         await broadcastLiveNotification(
           {
@@ -714,6 +721,10 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       await updateDoc(doc(db, 'liveSessions', session.id), {
         approvalStatus: approve ? 'approved' : 'rejected',
         updatedAt: serverTimestamp(),
+      });
+      void syncPublicLiveScheduleItem(session.id, {
+        ...session,
+        approvalStatus: approve ? 'approved' : 'rejected',
       });
       if (session.createdBy && session.createdBy !== userUid) {
         await setDoc(doc(collection(db, 'notifications')), {
@@ -793,6 +804,10 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
         status,
         updatedAt: serverTimestamp(),
       });
+      void syncPublicLiveScheduleItem(session.id, {
+        ...session,
+        status,
+      });
       if (status === 'live') {
         await broadcastLiveNotification(session, true).catch(() => {});
       }
@@ -866,6 +881,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
     if (!target || !canEndOrDeleteOwn(target)) return;
     try {
       await deleteDoc(doc(db, 'liveSessions', id));
+      void deletePublicLiveScheduleItem(id);
       setConfirmDeleteId(null);
       if (rosterSession?.id === id) setRosterSession(null);
       showToast('تم حذف الحصة المباشرة نهائيًا', 'success');
@@ -916,13 +932,35 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
             حدد مضيف الحصة (أدمن، مشرف، أو أي طالب) وتحكّم في صلاحيات المايك والكاميرا ومشاركة الشاشة وقفل الغرفة.
           </p>
         </div>
-        <Link
-          to="/live"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800"
-        >
-          <ExternalLink className="w-3.5 h-3.5" />
-          فتح صفحة الحصص المباشرة
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {isFullAdmin && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  let count = 0;
+                  for (const s of sessions) {
+                    await syncPublicLiveScheduleItem(s.id, s);
+                    count += 1;
+                  }
+                  showToast(`تمت مزامنة جدول الحصص العام للزوار (${count} حصة).`, 'success');
+                } catch {
+                  showToast('تعذر تحديث جدول الحصص العام.', 'error');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              تحديث عرض الزوار
+            </button>
+          )}
+          <Link
+            to="/live"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            فتح صفحة الحصص المباشرة
+          </Link>
+        </div>
       </div>
 
       {/* LiveKit Cloud Usage Monitor — STRICTLY Admin only (hidden from Teachers) */}

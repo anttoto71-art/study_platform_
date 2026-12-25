@@ -30,6 +30,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -47,16 +48,19 @@ import {
   getGradeName,
   getGradeShort,
   GRADES,
+  isSupportedGrade,
   type LiveActiveProvider,
   type LiveAttendance,
   type LiveChatMessage,
   type LiveKick,
   type LiveRaisedHand,
   type LiveSession,
+  type PublicLiveScheduleItem,
   type TimestampLike,
 } from '../types';
 import {downloadCsv, formatArabicDate, formatCountdown} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
+import {syncPublicLiveScheduleItem} from '../utils/publicPreviews';
 import {
   canUserAccessLiveSession,
   getEffectiveAudienceType,
@@ -109,6 +113,7 @@ export const LiveClassesPage: React.FC = () => {
   const canManageLiveNav = isAdmin || (isTeacher && adminMember?.canLive !== false);
 
   const [sessions, setSessions] = useState<LiveSession[]>([]);
+  const [publicSchedule, setPublicSchedule] = useState<PublicLiveScheduleItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [gradeFilter, setGradeFilter] = useState<string>('all');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -188,8 +193,29 @@ export const LiveClassesPage: React.FC = () => {
     if (!authReady) return;
     if (!userUid) {
       setSessions([]);
-      setLoading(false);
-      return;
+      let active = true;
+      setLoading(true);
+      void getDocs(query(collection(db, 'publicLiveSchedule'), limit(20)))
+        .then((snap) => {
+          if (!active) return;
+          recordFirestoreUsage('reads', snap.size || 1, 'public_live_schedule');
+          const list = snap.docs
+            .map((d) => ({id: d.id, ...(d.data() as Omit<PublicLiveScheduleItem, 'id'>)}))
+            .sort((a, b) => {
+              if (a.status !== b.status) return a.status === 'live' ? -1 : 1;
+              return tsToMs(a.scheduledAt) - tsToMs(b.scheduledAt);
+            });
+          setPublicSchedule(list);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (!active) return;
+          setPublicSchedule([]);
+          setLoading(false);
+        });
+      return () => {
+        active = false;
+      };
     }
     setLoading(true);
     if (isAdmin) {
@@ -803,6 +829,10 @@ export const LiveClassesPage: React.FC = () => {
           status,
           updatedAt: serverTimestamp(),
         });
+        void syncPublicLiveScheduleItem(session.id, {
+          ...session,
+          status,
+        });
         if (status === 'ended' && activeSessionId === session.id) {
           setActiveConnection(null);
         }
@@ -1097,18 +1127,133 @@ export const LiveClassesPage: React.FC = () => {
 
   if (!user) {
     return (
-      <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-4">
-        <Video className="w-10 h-10 text-[#0B57D0] mx-auto" />
-        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">الحصص المباشرة</h1>
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          سجّل الدخول بحسابك لحضور الحصص المباشرة بالصوت والفيديو ومشاركة الشاشة مباشرة داخل المنصة.
-        </p>
-        <button
-          onClick={() => void loginWithGoogle()}
-          className="rounded-lg bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white cursor-pointer"
-        >
-          تسجيل الدخول بحساب Google
-        </button>
+      <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 sm:py-12 space-y-8">
+        <header className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="space-y-2 max-w-2xl">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
+              جدول الحصص المباشرة
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              تصفّح مواعيد الحصص المباشرة العامة الجارية والقادمة. الانضمام إلى الغرفة الصوتية أو المرئية متاح بعد تسجيل الدخول بحساب Google.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loginWithGoogle()}
+            className="min-h-[44px] rounded-xl bg-[#0B57D0] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            سجّل الدخول للانضمام للحصة
+          </button>
+        </header>
+
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {Array.from({length: 4}).map((_, i) => (
+              <div
+                key={i}
+                className="h-36 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : publicSchedule.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 sm:p-12 text-center space-y-3">
+            <Video className="w-8 h-8 text-slate-400 mx-auto" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              لا توجد حصص عامة مجدولة حاليًا
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              سجّل الدخول لمتابعة إشعارات الحصص الجديدة فور إعلانها أو تصفّح المكتبة الرقمية والامتحانات.
+            </p>
+            <div className="flex flex-wrap justify-center gap-3 pt-2">
+              <Link
+                to="/library"
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#0B57D0] transition-colors whitespace-nowrap"
+              >
+                المناهج والملازم
+              </Link>
+              <Link
+                to="/exams"
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#0B57D0] transition-colors whitespace-nowrap"
+              >
+                الامتحانات الإلكترونية
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                الحصص العامة القادمة والمباشرة
+              </h2>
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {publicSchedule.length} حصة
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {publicSchedule.map((s) => {
+                const isLive = s.status === 'live';
+                const gradeLabel =
+                  typeof s.gradeId === 'number' && isSupportedGrade(s.gradeId)
+                    ? getGradeShort(s.gradeId)
+                    : 'جميع الصفوف';
+                return (
+                  <article
+                    key={s.id}
+                    className={`rounded-2xl border bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4 ${
+                      isLive
+                        ? 'border-red-300 dark:border-red-800'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                        <span
+                          className={
+                            isLive
+                              ? 'font-bold text-red-600 dark:text-red-400'
+                              : 'font-semibold text-[#0B57D0] dark:text-blue-400'
+                          }
+                        >
+                          {isLive ? 'مباشر الآن' : 'مجدولة'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{s.subject}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{gradeLabel}</span>
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug break-words">
+                        {s.title}
+                      </h3>
+                      <div className="text-xs text-slate-600 dark:text-slate-300">
+                        أ/ {s.teacherName}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                          {formatArabicDate(s.scheduledAt)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{s.durationMinutes} دقيقة</span>
+                      </div>
+                    </div>
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        عرض للقراءة فقط
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void loginWithGoogle()}
+                        className="min-h-[38px] rounded-xl bg-[#0B57D0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        سجّل الدخول للانضمام
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </main>
     );
   }
