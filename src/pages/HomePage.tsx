@@ -551,9 +551,9 @@ export const HomePage: React.FC = () => {
     return [
       {
         id: 'guest-trial-exam',
-        title: 'جرّب 5 أسئلة مجانًا الآن',
+        title: 'جرّب 5 أسئلة الآن',
         description: 'اختبر سرعة التصحيح الفوري وشاهد الشرح والنتيجة فورًا بدون إنشاء حساب.',
-        ctaLabel: 'جرّب 5 أسئلة مجانًا',
+        ctaLabel: 'جرّب 5 أسئلة',
         to: firstTrialExam ? `/exams/${firstTrialExam.id}` : '/exams',
         tone: 'emerald',
       },
@@ -1029,7 +1029,7 @@ export const HomePage: React.FC = () => {
         secondaryAction={
           user && isAdmin
             ? {label: 'المناهج والملازم', to: '/library'}
-            : {label: 'جرّب 5 أسئلة مجانًا', to: firstTrialExam ? `/exams/${firstTrialExam.id}` : '/exams'}
+            : {label: 'جرّب 5 أسئلة', to: firstTrialExam ? `/exams/${firstTrialExam.id}` : '/exams'}
         }
       />
 

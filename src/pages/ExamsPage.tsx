@@ -320,7 +320,7 @@ export const ExamsPage: React.FC = () => {
       {!user && (
         <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex flex-wrap items-center justify-between gap-4">
           <p className="text-sm text-slate-800 dark:text-slate-200">
-            يمكنك تجربة 5 أسئلة مجانًا من أي امتحان عادي بدون تسجيل، أو سجّل الدخول بحساب Google لحفظ إجاباتك ونتائجك في لوحة الشرف.
+            يمكنك تجربة 5 أسئلة من أي امتحان عادي بدون تسجيل، أو سجّل الدخول بحساب Google لحفظ إجاباتك ونتائجك في لوحة الشرف.
           </p>
           <button
             onClick={() => void loginWithGoogle()}
@@ -499,7 +499,7 @@ export const ExamsPage: React.FC = () => {
                       isTimed ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-[#0B57D0] hover:bg-[#0842A0]'
                     }`}
                   >
-                    {isTimed ? 'بدء الامتحان المؤقت' : !user ? 'جرّب 5 أسئلة مجانًا' : 'بدء الامتحان'}
+                    {isTimed ? 'بدء الامتحان المؤقت' : !user ? 'جرّب 5 أسئلة' : 'بدء الامتحان'}
                     <ArrowLeft className="w-4 h-4 shrink-0" />
                   </Link>
                 )}

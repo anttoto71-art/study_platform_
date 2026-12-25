@@ -96,7 +96,7 @@ export const GuestTrialExam: React.FC<Props> = ({exam, onLogin}) => {
     <main className="mx-auto max-w-3xl px-4 sm:px-6 py-6 sm:py-10 space-y-6">
       <div className="space-y-2 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span>وضع التجربة المجانية بدون تسجيل</span>
+          <span>وضع التجربة بدون تسجيل</span>
           <span aria-hidden="true">·</span>
           <span>{getExamTypeLabel(exam.examType)}</span>
           <span aria-hidden="true">·</span>
