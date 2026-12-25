@@ -721,9 +721,12 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-lg border border-amber-700 bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
+    <div
+      role="status"
+      className="fixed top-[4rem] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-50 flex items-center justify-center gap-2 rounded-lg border border-amber-700 bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg no-print"
+    >
       <WifiOff className="w-4 h-4 shrink-0" />
-      مفيش اتصال بالإنترنت — يتم عرض البيانات المحفوظة محليًا
+      <span>لا يوجد اتصال بالإنترنت — يتم عرض البيانات المحفوظة محليًا</span>
     </div>
   );
 };

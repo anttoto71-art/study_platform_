@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
-import {ArrowLeft, ClipboardCheck, Clock, Lock, Search, Timer} from 'lucide-react';
+import {ArrowLeft, ClipboardCheck, Clock, Lock, Search, SlidersHorizontal, Timer, X} from 'lucide-react';
 import {collection, limit, onSnapshot, query, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
@@ -41,6 +41,7 @@ export const ExamsPage: React.FC = () => {
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [teacherFilter, setTeacherFilter] = useState<string>('all');
   const [myTeachersOnly, setMyTeachersOnly] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const availableTeachers = useMemo(() => {
@@ -215,8 +216,79 @@ export const ExamsPage: React.FC = () => {
         label="اختر المادة الدراسية:"
       />
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+      {/* Search + Mobile Filter Trigger */}
+      <div className="flex items-center gap-2 max-w-2xl">
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="ابحث باسم الامتحان أو المادة..."
+            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-4 py-2.5 min-h-[44px] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
+          />
+        </div>
+        {(() => {
+          const activeCount =
+            (activeType !== 'all' ? 1 : 0) +
+            (studentGradeId === null && gradeFilter !== 'all' ? 1 : 0) +
+            (teacherFilter !== 'all' ? 1 : 0) +
+            (myTeachersOnly ? 1 : 0);
+          return (
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              aria-expanded={mobileFiltersOpen}
+              className={`lg:hidden inline-flex items-center gap-1.5 rounded-xl border px-3.5 min-h-[44px] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                activeCount > 0 || mobileFiltersOpen
+                  ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-700'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>تصفية</span>
+              {activeCount > 0 && (
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0B57D0] px-1 text-[10px] font-bold font-mono tabular-nums text-white">
+                  {activeCount}
+                </span>
+              )}
+            </button>
+          );
+        })()}
+      </div>
+
+      {/* Filters (always visible on desktop, expandable panel on mobile) */}
+      <div
+        className={`${
+          mobileFiltersOpen ? 'flex' : 'hidden lg:flex'
+        } flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3.5 rounded-xl lg:rounded-none border border-slate-200 dark:border-slate-800 lg:border-0 lg:border-b bg-white dark:bg-slate-900 lg:bg-transparent p-4 lg:p-0 lg:pb-4`}
+      >
+        <div className="flex items-center justify-between lg:hidden pb-2 border-b border-slate-100 dark:border-slate-800">
+          <span className="text-sm font-bold text-slate-900 dark:text-white">خيارات التصفية</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setType('all');
+                if (studentGradeId === null) setGradeFilter('all');
+                setTeacherFilter('all');
+                setMyTeachersOnly(false);
+              }}
+              className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 cursor-pointer"
+            >
+              مسح الكل
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen(false)}
+              aria-label="إغلاق التصفية"
+              className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg">
           <button
             onClick={() => setType('all')}
@@ -291,17 +363,6 @@ export const ExamsPage: React.FC = () => {
             </select>
           )}
         </div>
-      </div>
-
-      <div className="relative max-w-xl">
-        <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <input
-          type="search"
-          value={searchText}
-          onChange={(e) => setSearchText(e.target.value)}
-          placeholder="ابحث باسم الامتحان أو المادة..."
-          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
-        />
       </div>
 
       {!user && (

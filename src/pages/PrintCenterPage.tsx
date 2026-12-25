@@ -1452,10 +1452,45 @@ export const PrintCenterPage: React.FC = () => {
               onSubmit={(e) => void handleSubmitOrder(e)}
               className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5"
             >
-              <div className="space-y-1 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="space-y-3 border-b border-slate-100 dark:border-slate-800 pb-4">
                 <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                  رفع ملف للطباعة (رفع مباشر فقط)
+                  طلب طباعة جديد
                 </h2>
+                {(() => {
+                  const hasFiles = selectedFiles.length > 0 || Boolean(prefilledFileUrl);
+                  const hasOptions = parsedPagesCount > 0 && estimatedTotalPrice > 0;
+                  const hasPickup = Boolean(pickupValue);
+                  const steps = [
+                    {num: '1', label: 'اختيار الملفات', done: hasFiles},
+                    {num: '2', label: 'الخيارات والسعر', done: hasFiles && hasOptions},
+                    {num: '3', label: 'الاستلام والتأكيد', done: hasFiles && hasPickup},
+                  ];
+                  return (
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      {steps.map((st) => (
+                        <div
+                          key={st.num}
+                          className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-2 font-semibold transition-colors ${
+                            st.done
+                              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400'
+                          }`}
+                        >
+                          <span
+                            className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-bold tabular-nums ${
+                              st.done
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {st.done ? '✓' : st.num}
+                          </span>
+                          <span className="truncate">{st.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
                 {isFullAdmin && (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                     <FolderOpen className="w-3.5 h-3.5 text-[#0B57D0] dark:text-blue-400 shrink-0" />

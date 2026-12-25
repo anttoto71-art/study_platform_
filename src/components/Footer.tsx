@@ -13,7 +13,7 @@ export const Footer: React.FC = () => {
       : 'الدخول إلى لوحة الإدارة';
 
   return (
-    <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 mt-16 no-print">
+    <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 mt-16 no-print pb-20 lg:pb-0">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 py-10">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
           <div>
@@ -39,7 +39,7 @@ export const Footer: React.FC = () => {
               </>
             )}
             <Link to="/print" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
-              المكتبات
+              الطباعة والمكتبات
             </Link>
             <Link to="/services" className="text-slate-600 dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-blue-400">
               خدماتنا

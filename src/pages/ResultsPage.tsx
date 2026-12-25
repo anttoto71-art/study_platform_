@@ -41,6 +41,7 @@ export const ResultsPage: React.FC = () => {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [showCertificate, setShowCertificate] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'wrong' | 'essay' | 'pending'>('all');
 
   useSEO({
     title: attemptId ? 'تفاصيل النتيجة' : 'نتائجي',
@@ -181,7 +182,7 @@ export const ResultsPage: React.FC = () => {
   if (!user) {
     return (
       <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-4">
-        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">نتايجي</h1>
+        <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">نتائجي</h1>
         <p className="text-sm text-slate-600 dark:text-slate-300">سجّل الدخول لعرض سجل محاولاتك وتفاصيل التصحيح.</p>
         <button
           onClick={() => void loginWithGoogle()}
@@ -207,7 +208,7 @@ export const ResultsPage: React.FC = () => {
         <main className="mx-auto max-w-2xl px-4 py-16 text-center space-y-4">
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">لم يتم العثور على هذه المحاولة</h1>
           <Link to="/results" className="text-sm font-semibold text-[#0B57D0] hover:underline">
-            العودة إلى نتايجي
+            العودة إلى نتائجي
           </Link>
         </main>
       );
@@ -360,9 +361,54 @@ export const ResultsPage: React.FC = () => {
           )}
         </section>
 
-        {/* Per-question Breakdown */}
+        {/* Per-question Breakdown with quick review filters */}
         <section className="space-y-4">
-          {detail.items.map((it, idx) => (
+          {(() => {
+            const wrongItemsCount = detail.items.filter((it) => !it.isCorrect && it.source !== 'pending').length;
+            const essayItemsCount = detail.items.filter((it) => it.type === 'essay').length;
+            const pendingItemsCount = detail.items.filter((it) => it.source === 'pending').length;
+            const filterTabs: Array<{id: 'all' | 'wrong' | 'essay' | 'pending'; label: string; count: number}> = [
+              {id: 'all', label: 'كل الأسئلة', count: detail.items.length},
+              {id: 'wrong', label: 'الأخطاء فقط', count: wrongItemsCount},
+              ...(essayItemsCount > 0 ? [{id: 'essay' as const, label: 'المقالية', count: essayItemsCount}] : []),
+              ...(pendingItemsCount > 0 ? [{id: 'pending' as const, label: 'قيد المراجعة', count: pendingItemsCount}] : []),
+            ];
+            const visibleItems = detail.items
+              .map((it, idx) => ({it, idx}))
+              .filter(({it}) => {
+                if (reviewFilter === 'wrong') return !it.isCorrect && it.source !== 'pending';
+                if (reviewFilter === 'essay') return it.type === 'essay';
+                if (reviewFilter === 'pending') return it.source === 'pending';
+                return true;
+              });
+
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 no-print">
+                  <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    {filterTabs.map((ft) => (
+                      <button
+                        key={ft.id}
+                        type="button"
+                        onClick={() => setReviewFilter(ft.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          reviewFilter === ft.id
+                            ? 'bg-white dark:bg-slate-800 text-[#0B57D0] dark:text-blue-400 shadow-xs font-bold'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <span>{ft.label}</span>
+                        <span className="font-mono tabular-nums text-[11px] opacity-80">{ft.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {visibleItems.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-600 dark:text-slate-400">
+                    لا توجد أسئلة مطابقة لهذا التصنيف.
+                  </div>
+                ) : (
+                  visibleItems.map(({it, idx}) => (
             <div
               key={`${it.questionId}_${idx}`}
               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
@@ -431,7 +477,11 @@ export const ResultsPage: React.FC = () => {
                 </div>
               )}
             </div>
-          ))}
+                  ))
+                )}
+              </>
+            );
+          })()}
         </section>
 
         {showCertificate && (
@@ -455,7 +505,7 @@ export const ResultsPage: React.FC = () => {
   return (
     <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
       <div className="space-y-1.5">
-        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">نتايجي</h1>
+        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">نتائجي</h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
           جميع محاولاتك في الامتحانات مع النسبة المئوية وحالة تصحيح الأسئلة المقالية.
         </p>

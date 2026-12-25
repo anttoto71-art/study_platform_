@@ -239,10 +239,12 @@ export const NotificationsPage: React.FC = () => {
 
   const visibleItems = useMemo(
     () =>
-      (isAdmin ? items : items.filter((n) => !hiddenIds.has(n.id))).filter((n) =>
-        typeFilter === 'all' ? true : n.type === typeFilter,
-      ),
-    [items, hiddenIds, isAdmin, typeFilter],
+      (isAdmin ? items : items.filter((n) => !hiddenIds.has(n.id))).filter((n) => {
+        if (typeFilter === 'all') return true;
+        if (typeFilter === 'unread') return !readIds.has(n.id);
+        return n.type === typeFilter;
+      }),
+    [items, hiddenIds, isAdmin, typeFilter, readIds],
   );
 
   const markRead = useCallback(async (notifId: string) => {
@@ -422,6 +424,7 @@ export const NotificationsPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             {id: 'all', label: 'الكل'},
+            ...(!isAdmin ? [{id: 'unread', label: unreadCount > 0 ? `غير مقروء (${unreadCount})` : 'غير مقروء'}] : []),
             {id: 'new_exam', label: 'امتحانات'},
             {id: 'live_session', label: 'حصص مباشرة'},
             {id: 'manual_grade', label: 'تصحيح يدوي'},

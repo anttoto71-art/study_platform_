@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
-import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Printer, Search, WifiOff} from 'lucide-react';
+import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Printer, Search, SlidersHorizontal, WifiOff, X} from 'lucide-react';
 import {collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
@@ -97,6 +97,7 @@ export const LibraryPage: React.FC = () => {
   const [collections, setCollections] = useState<BookmarkCollection[]>(() => getBookmarkCollections());
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [newCollectionName, setNewCollectionName] = useState('');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const availableTeachers = useMemo(() => {
     const map = new Map<string, string>();
@@ -307,8 +308,105 @@ export const LibraryPage: React.FC = () => {
         label="اختر المادة الدراسية:"
       />
 
-      {/* Category Filter Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+      {/* Arabic Smart Search + Mobile Filter Trigger */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 flex-1 min-w-[240px] max-w-2xl">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="ابحث باسم الملف أو المادة أو المجلد..."
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-4 py-2.5 min-h-[44px] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
+            />
+          </div>
+          {(() => {
+            const activeCount =
+              (activeCategory !== 'all' ? 1 : 0) +
+              (studentGradeId === null && gradeFilter !== 'all' ? 1 : 0) +
+              (teacherFilter !== 'all' ? 1 : 0) +
+              (myTeachersOnly ? 1 : 0) +
+              (showBookmarksOnly ? 1 : 0) +
+              (showOfflineOnly ? 1 : 0);
+            return (
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen((v) => !v)}
+                aria-expanded={mobileFiltersOpen}
+                className={`lg:hidden inline-flex items-center gap-1.5 rounded-xl border px-3.5 min-h-[44px] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  activeCount > 0 || mobileFiltersOpen
+                    ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-700'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                <span>تصفية</span>
+                {activeCount > 0 && (
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0B57D0] px-1 text-[10px] font-bold font-mono tabular-nums text-white">
+                    {activeCount}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
+        </div>
+        {user && filtered.length > 0 && (() => {
+          const doneCount = filtered.filter((it) => viewedIds.has(it.id)).length;
+          const pct = Math.round((doneCount / filtered.length) * 100);
+          return (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 min-w-[210px] space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <span>نسبة الإنجاز{activeSubject !== 'all' ? ` (${activeSubject})` : ''}</span>
+                <span className="font-mono text-[#0B57D0] dark:text-blue-400 tabular-nums">
+                  {doneCount}/{filtered.length} ({pct}%)
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all"
+                  style={{width: `${pct}%`}}
+                />
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* Category & Secondary Filters (Always visible on desktop, clean expandable drawer on mobile) */}
+      <div
+        className={`${
+          mobileFiltersOpen ? 'flex' : 'hidden lg:flex'
+        } flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-3.5 rounded-xl lg:rounded-none border border-slate-200 dark:border-slate-800 lg:border-0 lg:border-b bg-white dark:bg-slate-900 lg:bg-transparent p-4 lg:p-0 lg:pb-4`}
+      >
+        <div className="flex items-center justify-between lg:hidden pb-2 border-b border-slate-100 dark:border-slate-800">
+          <span className="text-sm font-bold text-slate-900 dark:text-white">خيارات التصفية</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                navigateCategory('/library');
+                if (studentGradeId === null) setGradeFilter('all');
+                setTeacherFilter('all');
+                setMyTeachersOnly(false);
+                setShowBookmarksOnly(false);
+                setShowOfflineOnly(false);
+              }}
+              className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 cursor-pointer"
+            >
+              مسح الكل
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen(false)}
+              aria-label="إغلاق التصفية"
+              className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg">
           <button
             onClick={() => navigateCategory('/library')}
@@ -413,40 +511,6 @@ export const LibraryPage: React.FC = () => {
             بدون نت ({offlineIds.size})
           </button>
         </div>
-      </div>
-
-      {/* Arabic Smart Search */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="relative flex-1 min-w-[240px] max-w-xl">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            placeholder="ابحث باسم الملف أو المادة أو المجلد (مثل: نحو، فيزياء، درس 2)..."
-            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
-          />
-        </div>
-        {user && filtered.length > 0 && (() => {
-          const doneCount = filtered.filter((it) => viewedIds.has(it.id)).length;
-          const pct = Math.round((doneCount / filtered.length) * 100);
-          return (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 min-w-[220px] space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                <span>نسبة الإنجاز{activeSubject !== 'all' ? ` (${activeSubject})` : ''}</span>
-                <span className="font-mono text-[#0B57D0] dark:text-blue-400 tabular-nums">
-                  {doneCount}/{filtered.length} ({pct}%)
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-all"
-                  style={{width: `${pct}%`}}
-                />
-              </div>
-            </div>
-          );
-        })()}
       </div>
 
       {/* Custom Bookmark Collections Bar */}
