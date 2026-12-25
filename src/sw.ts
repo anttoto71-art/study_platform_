@@ -244,7 +244,6 @@ self.addEventListener('push', (event) => {
     vibrate: isVoiceCall ? [450, 200, 450, 200, 450, 200, 450] : [200, 100, 200],
     icon: iconUrl,
     badge: badgeUrl,
-    image: isVoiceCall ? undefined : imageUrl,
     lang: 'ar',
     dir: 'rtl' as const,
     timestamp: Date.now(),
@@ -256,8 +255,8 @@ self.addEventListener('push', (event) => {
             {action: 'decline', title: 'رفض'},
           ],
         }
-      : {}),
-  } as NotificationOptions;
+      : {image: imageUrl}),
+  } as unknown as NotificationOptions;
 
   event.waitUntil(
     self.registration.showNotification(title, options).catch(() =>

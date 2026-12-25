@@ -80,6 +80,58 @@ function closeLocalCallNotification(callId: string): void {
     .catch(() => {});
 }
 
+function showLocalCallNotification(call: VoiceCall): void {
+  if (
+    typeof window === 'undefined' ||
+    typeof Notification === 'undefined' ||
+    Notification.permission !== 'granted' ||
+    !('serviceWorker' in navigator)
+  ) {
+    return;
+  }
+  const tag = `voice-call-${call.callId}`;
+  const title = `مكالمة صوتية واردة من ${(call.callerName || 'مستخدم').trim().slice(0, 80)}`;
+  const body = 'اضغط للرد على المكالمة الصوتية أو رفضها';
+  const url = `/?callAction=open&callId=${encodeURIComponent(call.callId)}`;
+  const icon = '/pwa-192x192.png';
+  const badge = '/pwa-192x192.png';
+  const data = {url, kind: 'voice_call', callId: call.callId};
+
+  void navigator.serviceWorker.ready
+    .then((reg) => {
+      if (typeof reg.showNotification !== 'function') return;
+      const fullOptions = {
+        body,
+        tag,
+        renotify: true,
+        requireInteraction: true,
+        vibrate: [450, 200, 450, 200, 450, 200, 450],
+        icon,
+        badge,
+        lang: 'ar',
+        dir: 'rtl' as const,
+        timestamp: Date.now(),
+        data,
+        actions: [
+          {action: 'answer', title: 'رد على المكالمة'},
+          {action: 'decline', title: 'رفض'},
+        ],
+      } as NotificationOptions;
+
+      return reg.showNotification(title, fullOptions).catch(() =>
+        reg.showNotification(title, {
+          body,
+          tag,
+          requireInteraction: true,
+          icon,
+          badge,
+          data,
+        }),
+      );
+    })
+    .catch(() => {});
+}
+
 export function formatCallDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const hrs = Math.floor(safe / 3600);
@@ -126,6 +178,7 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
   const ringAudioCtxRef = useRef<AudioContext | null>(null);
   const endingRef = useRef(false);
   const ignoredIncomingIdsRef = useRef<Set<string>>(new Set());
+  const notifiedIncomingIdRef = useRef<string | null>(null);
 
   activeCallRef.current = activeCall;
   phaseRef.current = phase;
@@ -168,8 +221,34 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
     (mode: 'incoming' | 'outgoing') => {
       stopRingtone();
       if (typeof window === 'undefined') return;
+      const playTone = (
+        ctx: AudioContext,
+        dest: AudioNode,
+        startAt: number,
+        freq: number,
+        duration: number,
+        peakGain: number,
+        wave: OscillatorType,
+      ) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = wave;
+        osc.frequency.setValueAtTime(freq, startAt);
+        gain.gain.setValueAtTime(0.001, startAt);
+        gain.gain.exponentialRampToValueAtTime(peakGain, startAt + 0.025);
+        gain.gain.setValueAtTime(peakGain * 0.9, startAt + Math.max(0.03, duration - 0.08));
+        gain.gain.exponentialRampToValueAtTime(0.001, startAt + duration);
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(startAt);
+        osc.stop(startAt + duration + 0.02);
+      };
+
       const playBurst = () => {
         try {
+          if (mode === 'incoming' && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate([400, 150, 400]);
+          }
           const AudioCtx =
             window.AudioContext ||
             (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
@@ -182,36 +261,44 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
             void ctx.resume().catch(() => {});
           }
           const now = ctx.currentTime;
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
+          // Compressor lets us drive ringtone much louder without harsh speaker clipping
+          const compressor = ctx.createDynamicsCompressor();
+          compressor.threshold.setValueAtTime(-10, now);
+          compressor.knee.setValueAtTime(12, now);
+          compressor.ratio.setValueAtTime(8, now);
+          compressor.attack.setValueAtTime(0.003, now);
+          compressor.release.setValueAtTime(0.15, now);
+
+          const masterGain = ctx.createGain();
+          masterGain.gain.setValueAtTime(mode === 'incoming' ? 0.95 : 0.45, now);
+          compressor.connect(masterGain);
+          masterGain.connect(ctx.destination);
+
           if (mode === 'incoming') {
-            osc.frequency.setValueAtTime(523.25, now);
-            osc.frequency.setValueAtTime(659.25, now + 0.16);
-            osc.frequency.setValueAtTime(783.99, now + 0.32);
-            gain.gain.setValueAtTime(0.001, now);
-            gain.gain.exponentialRampToValueAtTime(0.07, now + 0.04);
-            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(now);
-            osc.stop(now + 0.65);
+            // Crisp loud phone-style double chime (fundamental triangle + octave harmonic)
+            const notes = [659.25, 880, 1046.5];
+            notes.forEach((freq, i) => {
+              const t0 = now + i * 0.14;
+              playTone(ctx, compressor, t0, freq, 0.28, 0.55, 'triangle');
+              playTone(ctx, compressor, t0, freq * 2, 0.24, 0.18, 'sine');
+            });
+            const secondStart = now + 0.58;
+            notes.forEach((freq, i) => {
+              const t0 = secondStart + i * 0.14;
+              playTone(ctx, compressor, t0, freq, 0.34, 0.58, 'triangle');
+              playTone(ctx, compressor, t0, freq * 2, 0.28, 0.2, 'sine');
+            });
           } else {
-            osc.frequency.setValueAtTime(425, now);
-            gain.gain.setValueAtTime(0.001, now);
-            gain.gain.exponentialRampToValueAtTime(0.025, now + 0.05);
-            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(now);
-            osc.stop(now + 0.9);
+            // Clear ringback tone for outgoing calls
+            playTone(ctx, compressor, now, 440, 0.85, 0.35, 'sine');
+            playTone(ctx, compressor, now, 480, 0.85, 0.22, 'sine');
           }
         } catch {
           // Ignore browser autoplay restrictions
         }
       };
       playBurst();
-      ringtoneTimerRef.current = window.setInterval(playBurst, mode === 'incoming' ? 2200 : 3200);
+      ringtoneTimerRef.current = window.setInterval(playBurst, mode === 'incoming' ? 1800 : 3000);
     },
     [stopRingtone],
   );
@@ -442,16 +529,49 @@ export const VoiceCallProvider: React.FC<{children: React.ReactNode}> = ({childr
     return () => unsub();
   }, [authReady, user?.uid]);
 
-  // Manage incoming ringtone cleanly
+  // Manage incoming ringtone and background actionable notification cleanly
   useEffect(() => {
     if (incomingCall && phase === 'idle') {
       setPhase('ringing_incoming');
       startRingtone('incoming');
+      if (
+        notifiedIncomingIdRef.current !== incomingCall.callId &&
+        typeof document !== 'undefined' &&
+        (document.hidden || !document.hasFocus())
+      ) {
+        notifiedIncomingIdRef.current = incomingCall.callId;
+        showLocalCallNotification(incomingCall);
+      }
     } else if (!incomingCall && phase === 'ringing_incoming') {
       stopRingtone();
+      if (notifiedIncomingIdRef.current) {
+        closeLocalCallNotification(notifiedIncomingIdRef.current);
+        notifiedIncomingIdRef.current = null;
+      }
       setPhase('idle');
     }
   }, [incomingCall, phase, startRingtone, stopRingtone]);
+
+  // If user switches out of the app while a call is already ringing, surface the Answer/Decline notification immediately
+  useEffect(() => {
+    if (!incomingCall || phase !== 'ringing_incoming' || typeof document === 'undefined') return;
+    const ensureBackgroundNotif = () => {
+      if (
+        (document.hidden || !document.hasFocus()) &&
+        notifiedIncomingIdRef.current !== incomingCall.callId
+      ) {
+        notifiedIncomingIdRef.current = incomingCall.callId;
+        showLocalCallNotification(incomingCall);
+      }
+    };
+    ensureBackgroundNotif();
+    document.addEventListener('visibilitychange', ensureBackgroundNotif);
+    window.addEventListener('blur', ensureBackgroundNotif);
+    return () => {
+      document.removeEventListener('visibilitychange', ensureBackgroundNotif);
+      window.removeEventListener('blur', ensureBackgroundNotif);
+    };
+  }, [incomingCall, phase]);
 
   // Subscribe to active call document status changes
   const activeCallId = activeCall?.callId || null;
