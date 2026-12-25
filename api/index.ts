@@ -5228,11 +5228,23 @@ export function createApiApp(): express.Express {
       return;
     }
     const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents`;
+    const runPublicListQuery = (collectionId: string, limitCount: number) =>
+      fetch(`${base}:runQuery`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{collectionId}],
+            limit: limitCount,
+          },
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
     try {
       const [settingsRes, subjectsRes, staffRes] = await Promise.all([
         fetch(`${base}/settings/platform`, {signal: AbortSignal.timeout(8_000)}),
-        fetch(`${base}/subjects?pageSize=60`, {signal: AbortSignal.timeout(8_000)}),
-        fetch(`${base}/publicStaff?pageSize=60`, {signal: AbortSignal.timeout(8_000)}),
+        runPublicListQuery('subjects', 60),
+        runPublicListQuery('publicStaff', 60),
       ]);
 
       const hitQuota =
@@ -5257,12 +5269,28 @@ export function createApiApp(): express.Express {
       const settingsJson = settingsRes.ok
         ? ((await settingsRes.json()) as {name?: string; fields?: Record<string, unknown>})
         : null;
-      const subjectsJson = subjectsRes.ok
-        ? ((await subjectsRes.json()) as {documents?: Array<{name?: string; fields?: Record<string, unknown>}>})
+      const subjectsRows = subjectsRes.ok
+        ? ((await subjectsRes.json()) as Array<{document?: {name?: string; fields?: Record<string, unknown>}}>)
         : null;
-      const staffJson = staffRes.ok
-        ? ((await staffRes.json()) as {documents?: Array<{name?: string; fields?: Record<string, unknown>}>})
+      const staffRows = staffRes.ok
+        ? ((await staffRes.json()) as Array<{document?: {name?: string; fields?: Record<string, unknown>}}>)
         : null;
+
+      const subjects = Array.isArray(subjectsRows)
+        ? subjectsRows
+            .map((row) => row.document)
+            .filter((d): d is {name?: string; fields?: Record<string, unknown>} => Boolean(d?.fields))
+            .map(decodeFirestoreDoc)
+        : [];
+      const publicStaff = Array.isArray(staffRows)
+        ? staffRows
+            .map((row) => row.document)
+            .filter((d): d is {name?: string; fields?: Record<string, unknown>} => Boolean(d?.fields))
+            .map((d) => {
+              const decoded = decodeFirestoreDoc(d);
+              return {...decoded, uid: decoded.id};
+            })
+        : [];
 
       const payload = {
         ok: true,
@@ -5270,15 +5298,8 @@ export function createApiApp(): express.Express {
         fetchedAtMs: now,
         quotaExhausted: false,
         settings: settingsJson?.fields ? decodeFirestoreDoc(settingsJson) : null,
-        subjects: Array.isArray(subjectsJson?.documents)
-          ? subjectsJson.documents.map(decodeFirestoreDoc)
-          : [],
-        publicStaff: Array.isArray(staffJson?.documents)
-          ? staffJson.documents.map((d) => {
-              const decoded = decodeFirestoreDoc(d);
-              return {...decoded, uid: decoded.id};
-            })
-          : [],
+        subjects,
+        publicStaff,
       };
       publicSnapshotCache = {fetchedAtMs: now, data: payload};
       res.json(payload);
@@ -5303,10 +5324,20 @@ export function createApiApp(): express.Express {
   // Lightweight live quota health check for Admin Firestore Usage Monitor (1 single REST read)
   app.get('/api/quota-health', async (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/subjects?pageSize=1`;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents:runQuery`;
     const startedAt = Date.now();
     try {
-      const resp = await fetch(url, {signal: AbortSignal.timeout(8_000)});
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{collectionId: 'subjects'}],
+            limit: 1,
+          },
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
       const latencyMs = Date.now() - startedAt;
       if (resp.ok) {
         res.json({
@@ -5323,8 +5354,13 @@ export function createApiApp(): express.Express {
       const errText = await resp.text().catch(() => '');
       let message = `HTTP ${resp.status}`;
       try {
-        const parsed = JSON.parse(errText) as {error?: {message?: string}};
-        if (parsed?.error?.message) message = parsed.error.message.slice(0, 260);
+        const parsed = JSON.parse(errText) as
+          | {error?: {message?: string}}
+          | Array<{error?: {message?: string}}>;
+        const errMsg = Array.isArray(parsed)
+          ? parsed[0]?.error?.message
+          : parsed?.error?.message;
+        if (errMsg) message = errMsg.slice(0, 260);
       } catch {
         if (errText) message = errText.slice(0, 200);
       }
@@ -5348,6 +5384,293 @@ export function createApiApp(): express.Express {
         projectId: FIREBASE_PROJECT_ID,
         databaseId: FIRESTORE_DB_ID,
         checkedAtMs: Date.now(),
+      });
+    }
+  });
+
+  // Admin-only official Firestore usage metrics from Google Cloud Monitoring (Pacific Time)
+  let cachedMonitoringToken: {token: string; expiresAt: number} | null = null;
+  const monitoringDayCache = new Map<string, {fetchedAtMs: number; payload: Record<string, unknown>}>();
+  const MONITORING_CACHE_TTL_MS = 60_000;
+
+  async function getMonitoringAccessToken(): Promise<string | null> {
+    const raw = (
+      process.env.GOOGLE_MONITORING_SERVICE_ACCOUNT_JSON ||
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+      ''
+    ).trim();
+    if (!raw) return null;
+    if (cachedMonitoringToken && Date.now() < cachedMonitoringToken.expiresAt - 60_000) {
+      return cachedMonitoringToken.token;
+    }
+    try {
+      const sa = JSON.parse(raw) as {client_email?: string; private_key?: string; token_uri?: string};
+      if (!sa.client_email || !sa.private_key) return null;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const header = Buffer.from(JSON.stringify({alg: 'RS256', typ: 'JWT'})).toString('base64url');
+      const claim = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope: 'https://www.googleapis.com/auth/monitoring.read',
+          aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+          exp: nowSec + 3600,
+          iat: nowSec,
+        }),
+      ).toString('base64url');
+      const signingInput = `${header}.${claim}`;
+      const privateKey = sa.private_key.replace(/\\n/g, '\n');
+      const sig = crypto.createSign('RSA-SHA256').update(signingInput).sign(privateKey, 'base64url');
+      const tokenRes = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: `${signingInput}.${sig}`,
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!tokenRes.ok) return null;
+      const tokenJson = (await tokenRes.json()) as {access_token?: string; expires_in?: number};
+      if (!tokenJson.access_token) return null;
+      cachedMonitoringToken = {
+        token: tokenJson.access_token,
+        expiresAt: Date.now() + Math.max(300, Number(tokenJson.expires_in || 3600)) * 1000,
+      };
+      return tokenJson.access_token;
+    } catch {
+      return null;
+    }
+  }
+
+  function getPacificDateKeyServer(date: Date = new Date()): string {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const map: Record<string, string> = {};
+    for (const p of parts) map[p.type] = p.value;
+    return `${map.year}-${map.month}-${map.day}`;
+  }
+
+  function getPacificHourServer(isoTime: string): number {
+    const d = new Date(isoTime);
+    if (Number.isNaN(d.getTime())) return 0;
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(d);
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+    return Math.min(23, Math.max(0, h % 24));
+  }
+
+  function getPacificDayUtcRange(dayKey: string): {startIso: string; endIso: string} {
+    const [y, m, d] = dayKey.split('-').map(Number);
+    let guessMs = Date.UTC(y, m - 1, d, 8, 0, 0);
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    for (let i = 0; i < 2; i++) {
+      const parts = fmt.formatToParts(new Date(guessMs));
+      const map: Record<string, string> = {};
+      for (const p of parts) map[p.type] = p.value;
+      const asUtcMs = Date.UTC(
+        Number(map.year),
+        Number(map.month) - 1,
+        Number(map.day),
+        Number(map.hour) % 24,
+        Number(map.minute),
+        Number(map.second),
+      );
+      guessMs += Date.UTC(y, m - 1, d, 0, 0, 0) - asUtcMs;
+    }
+    const startMs = guessMs;
+    const endMs = Math.max(startMs + 60_000, Math.min(startMs + 24 * 3600 * 1000, Date.now()));
+    return {startIso: new Date(startMs).toISOString(), endIso: new Date(endMs).toISOString()};
+  }
+
+  app.get('/api/firestore-usage', requireVerifiedUser, requireFullAdmin, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawDay = typeof req.query.day === 'string' ? req.query.day.trim() : '';
+    const dayKey = /^\d{4}-\d{2}-\d{2}$/.test(rawDay) ? rawDay : getPacificDateKeyServer();
+    const force = req.query.force === '1';
+
+    const cached = monitoringDayCache.get(dayKey);
+    if (!force && cached && Date.now() - cached.fetchedAtMs < MONITORING_CACHE_TTL_MS) {
+      res.json(cached.payload);
+      return;
+    }
+
+    const token = await getMonitoringAccessToken();
+    if (!token) {
+      res.json({
+        ok: false,
+        configured: false,
+        reason: 'no_monitoring_credentials',
+        dayKey,
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DB_ID,
+        fetchedAtMs: Date.now(),
+      });
+      return;
+    }
+
+    const {startIso, endIso} = getPacificDayUtcRange(dayKey);
+
+    async function fetchMetricHourly(metricTypes: string[]): Promise<{
+      ok: boolean;
+      httpStatus: number;
+      errorMessage?: string;
+      hourly: number[];
+      total: number;
+    }> {
+      let lastStatus = 200;
+      let lastError: string | undefined;
+      for (const metricType of metricTypes) {
+        const filters = [
+          `metric.type="${metricType}" AND resource.labels.database_id="${FIRESTORE_DB_ID}"`,
+          `metric.type="${metricType}"`,
+        ];
+        for (const filter of filters) {
+          const params = new URLSearchParams({
+            filter,
+            'interval.startTime': startIso,
+            'interval.endTime': endIso,
+            'aggregation.alignmentPeriod': '3600s',
+            'aggregation.perSeriesAligner': 'ALIGN_SUM',
+            'aggregation.crossSeriesReducer': 'REDUCE_SUM',
+          });
+          const resp = await fetch(
+            `https://monitoring.googleapis.com/v3/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/timeSeries?${params.toString()}`,
+            {
+              headers: {Authorization: `Bearer ${token}`},
+              signal: AbortSignal.timeout(10_000),
+            },
+          );
+          lastStatus = resp.status;
+          if (!resp.ok) {
+            const txt = await resp.text().catch(() => '');
+            try {
+              const parsed = JSON.parse(txt) as {error?: {message?: string}};
+              lastError = parsed?.error?.message?.slice(0, 220) || `HTTP ${resp.status}`;
+            } catch {
+              lastError = `HTTP ${resp.status}`;
+            }
+            if (resp.status === 401 || resp.status === 403) {
+              return {ok: false, httpStatus: resp.status, errorMessage: lastError, hourly: new Array(24).fill(0), total: 0};
+            }
+            continue;
+          }
+          const json = (await resp.json()) as {
+            timeSeries?: Array<{
+              points?: Array<{
+                interval?: {startTime?: string; endTime?: string};
+                value?: {int64Value?: string; doubleValue?: number};
+              }>;
+            }>;
+          };
+          const series = json.timeSeries || [];
+          if (series.length === 0) continue;
+          const hourly = new Array<number>(24).fill(0);
+          let total = 0;
+          for (const s of series) {
+            for (const pt of s.points || []) {
+              const rawVal = pt.value?.int64Value ?? pt.value?.doubleValue ?? 0;
+              const val = Math.max(0, Math.round(Number(rawVal) || 0));
+              const timeRef = pt.interval?.startTime || pt.interval?.endTime || '';
+              if (timeRef) {
+                const hour = getPacificHourServer(timeRef);
+                hourly[hour] += val;
+              }
+              total += val;
+            }
+          }
+          return {ok: true, httpStatus: 200, hourly, total};
+        }
+      }
+      return {
+        ok: lastStatus === 200,
+        httpStatus: lastStatus,
+        errorMessage: lastError,
+        hourly: new Array(24).fill(0),
+        total: 0,
+      };
+    }
+
+    try {
+      const [reads, writes, deletes] = await Promise.all([
+        fetchMetricHourly([
+          'firestore.googleapis.com/document/read_ops_count',
+          'firestore.googleapis.com/document/read_count',
+        ]),
+        fetchMetricHourly([
+          'firestore.googleapis.com/document/write_ops_count',
+          'firestore.googleapis.com/document/write_count',
+        ]),
+        fetchMetricHourly([
+          'firestore.googleapis.com/document/delete_ops_count',
+          'firestore.googleapis.com/document/delete_count',
+        ]),
+      ]);
+
+      if (!reads.ok && (reads.httpStatus === 401 || reads.httpStatus === 403)) {
+        res.json({
+          ok: false,
+          configured: true,
+          reason: 'permission_denied',
+          httpStatus: reads.httpStatus,
+          message: reads.errorMessage || 'Missing monitoring.read permission',
+          dayKey,
+          projectId: FIREBASE_PROJECT_ID,
+          databaseId: FIRESTORE_DB_ID,
+          fetchedAtMs: Date.now(),
+        });
+        return;
+      }
+
+      const hours = Array.from({length: 24}, (_, h) => ({
+        hour: h,
+        reads: reads.hourly[h] || 0,
+        writes: writes.hourly[h] || 0,
+        deletes: deletes.hourly[h] || 0,
+      }));
+
+      const payload = {
+        ok: true,
+        configured: true,
+        source: 'cloud_monitoring',
+        dayKey,
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DB_ID,
+        totals: {
+          reads: reads.total,
+          writes: writes.total,
+          deletes: deletes.total,
+        },
+        hours,
+        fetchedAtMs: Date.now(),
+      };
+      monitoringDayCache.set(dayKey, {fetchedAtMs: Date.now(), payload});
+      res.json(payload);
+    } catch (err) {
+      res.json({
+        ok: false,
+        configured: true,
+        reason: 'network_error',
+        message: err instanceof Error ? err.message : 'Monitoring request failed',
+        dayKey,
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DB_ID,
+        fetchedAtMs: Date.now(),
       });
     }
   });

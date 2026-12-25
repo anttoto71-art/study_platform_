@@ -210,20 +210,36 @@ function notifyListeners(): void {
   }
 }
 
+function persistNow(state: StoredUsageState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    pruneOldDays(state);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota errors on restricted devices
+  }
+}
+
 function scheduleSave(): void {
   if (typeof window === 'undefined') return;
   if (saveTimer !== null) return;
   saveTimer = window.setTimeout(() => {
     saveTimer = null;
-    try {
-      const state = loadState();
-      pruneOldDays(state);
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // ignore storage quota errors on restricted devices
-    }
+    persistNow(loadState());
     notifyListeners();
   }, 1500);
+}
+
+let storageListenerAttached = false;
+function ensureStorageListener(): void {
+  if (storageListenerAttached || typeof window === 'undefined') return;
+  storageListenerAttached = true;
+  window.addEventListener('storage', (event) => {
+    if (event.key !== STORAGE_KEY) return;
+    memoryState = null;
+    loadState();
+    notifyListeners();
+  });
 }
 
 export function recordFirestoreUsage(
@@ -347,13 +363,70 @@ export function getDayHourlySeries(dateKey: string): HourlyBucket[] {
 }
 
 export function subscribeUsageUpdates(cb: () => void): () => void {
+  ensureStorageListener();
   listeners.add(cb);
   return () => {
     listeners.delete(cb);
   };
 }
 
+export function refreshUsageFromStorage(): ReturnType<typeof getUsageSnapshot> {
+  if (typeof window !== 'undefined') {
+    if (saveTimer !== null) {
+      window.clearTimeout(saveTimer);
+      saveTimer = null;
+      if (memoryState) {
+        persistNow(memoryState);
+      }
+    } else if (memoryState) {
+      // Merge any newer cross-tab writes safely without dropping local in-flight counts
+      try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<StoredUsageState>;
+          if (parsed.version === STORAGE_VERSION && parsed.days && typeof parsed.days === 'object') {
+            for (const [dayKey, remoteDay] of Object.entries(parsed.days)) {
+              const localDay = memoryState.days[dayKey];
+              if (!localDay) {
+                memoryState.days[dayKey] = remoteDay;
+                continue;
+              }
+              const rTotal =
+                (remoteDay.totals?.reads || 0) +
+                (remoteDay.totals?.writes || 0) +
+                (remoteDay.totals?.realtime || 0) +
+                (remoteDay.totals?.errors || 0);
+              const lTotal =
+                (localDay.totals?.reads || 0) +
+                (localDay.totals?.writes || 0) +
+                (localDay.totals?.realtime || 0) +
+                (localDay.totals?.errors || 0);
+              if (rTotal > lTotal) {
+                memoryState.days[dayKey] = remoteDay;
+              }
+            }
+            if ((parsed.quotaExhaustedAtMs || 0) > memoryState.quotaExhaustedAtMs) {
+              memoryState.quotaExhaustedAtMs = parsed.quotaExhaustedAtMs || 0;
+              memoryState.lastErrorMessage = parsed.lastErrorMessage || '';
+            }
+          }
+        }
+      } catch {
+        // keep current memoryState on parse error
+      }
+    } else {
+      loadState();
+    }
+  }
+  notifyListeners();
+  return getUsageSnapshot();
+}
+
 export function clearUsageHistory(): void {
+  if (saveTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
   memoryState = {
     version: STORAGE_VERSION,
     days: {},

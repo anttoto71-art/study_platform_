@@ -20,6 +20,7 @@ import {
   YAxis,
 } from 'recharts';
 import firebaseConfig from '../../../firebase-applet-config.json';
+import {auth} from '../../lib/firebase';
 import {
   clearQuotaExhausted,
   clearUsageHistory,
@@ -30,8 +31,31 @@ import {
   getDayHourlySeries,
   getMsUntilNextPacificMidnight,
   getUsageSnapshot,
+  refreshUsageFromStorage,
   subscribeUsageUpdates,
 } from '../../utils/firestoreUsageTracker';
+
+interface RemoteUsageResult {
+  ok: boolean;
+  configured: boolean;
+  source?: string;
+  reason?: string;
+  httpStatus?: number;
+  message?: string;
+  dayKey: string;
+  totals?: {
+    reads: number;
+    writes: number;
+    deletes: number;
+  };
+  hours?: Array<{
+    hour: number;
+    reads: number;
+    writes: number;
+    deletes: number;
+  }>;
+  fetchedAtMs: number;
+}
 
 interface QuotaHealthResult {
   ok: boolean;
@@ -65,6 +89,10 @@ export const AdminFirestoreUsageTab: React.FC = () => {
   const [selectedDay, setSelectedDay] = useState(() => getUsageSnapshot().todayKey);
   const [health, setHealth] = useState<QuotaHealthResult | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
+  const [remoteUsage, setRemoteUsage] = useState<RemoteUsageResult | null>(null);
+  const [updatingAll, setUpdatingAll] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [dataSource, setDataSource] = useState<'official' | 'local'>('local');
 
   // Live clock for Pacific Time reset countdown
   useEffect(() => {
@@ -72,7 +100,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
     return () => window.clearInterval(id);
   }, []);
 
-  // Subscribe to zero-cost local telemetry updates
+  // Subscribe to zero-cost local telemetry updates (including cross-tab storage events)
   useEffect(() => {
     return subscribeUsageUpdates(() => {
       const next = getUsageSnapshot();
@@ -104,10 +132,92 @@ export const AdminFirestoreUsageTab: React.FC = () => {
     }
   }, []);
 
+  const refreshAllReadings = useCallback(
+    async (targetDay?: string) => {
+      const dayToFetch = targetDay || selectedDay;
+      setUpdatingAll(true);
+      try {
+        // 1) Immediately flush & sync local + cross-tab telemetry (0 Firestore reads)
+        const nextSnap = refreshUsageFromStorage();
+        setSnapshot(nextSnap);
+
+        // 2) Live health check (1 REST read) + official Cloud Monitoring fetch (if configured)
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+        const healthPromise = checkHealth();
+        const remotePromise = idToken
+          ? fetch(`/api/firestore-usage?day=${encodeURIComponent(dayToFetch)}&force=1`, {
+              cache: 'no-store',
+              headers: {Authorization: `Bearer ${idToken}`},
+            })
+              .then(async (res) => (await res.json()) as RemoteUsageResult)
+              .catch(
+                (err): RemoteUsageResult => ({
+                  ok: false,
+                  configured: false,
+                  reason: 'network_error',
+                  message: err instanceof Error ? err.message : 'تعذر الاتصال بالخادم',
+                  dayKey: dayToFetch,
+                  fetchedAtMs: Date.now(),
+                }),
+              )
+          : Promise.resolve<RemoteUsageResult>({
+              ok: false,
+              configured: false,
+              reason: 'no_auth',
+              dayKey: dayToFetch,
+              fetchedAtMs: Date.now(),
+            });
+
+        const [, remote] = await Promise.all([healthPromise, remotePromise]);
+        setRemoteUsage(remote);
+        if (remote.ok) {
+          setDataSource('official');
+        } else {
+          setDataSource('local');
+        }
+        setLastUpdatedAt(new Date());
+      } finally {
+        setUpdatingAll(false);
+      }
+    },
+    [selectedDay, checkHealth],
+  );
+
+  const showingOfficial = Boolean(
+    dataSource === 'official' && remoteUsage?.ok && remoteUsage.dayKey === selectedDay && remoteUsage.totals,
+  );
+
   const dayRecord = snapshot.days[selectedDay];
-  const totals = dayRecord?.totals ?? {reads: 0, writes: 0, realtime: 0, errors: 0, cacheHits: 0};
+  const localTotals = dayRecord?.totals ?? {reads: 0, writes: 0, realtime: 0, errors: 0, cacheHits: 0};
+  const totals = showingOfficial && remoteUsage?.totals
+    ? {
+        reads: remoteUsage.totals.reads,
+        writes: remoteUsage.totals.writes,
+        realtime: localTotals.realtime,
+        deletes: remoteUsage.totals.deletes,
+        errors: localTotals.errors,
+        cacheHits: localTotals.cacheHits,
+      }
+    : {
+        reads: localTotals.reads,
+        writes: localTotals.writes,
+        realtime: localTotals.realtime,
+        deletes: 0,
+        errors: localTotals.errors,
+        cacheHits: localTotals.cacheHits,
+      };
 
   const chartData = useMemo(() => {
+    if (showingOfficial && remoteUsage?.hours) {
+      return remoteUsage.hours.map((row) => ({
+        label: formatPacificHourLabel(row.hour),
+        hour: row.hour,
+        reads: row.reads,
+        writes: row.writes,
+        realtime: row.deletes,
+        errors: 0,
+      }));
+    }
     return getDayHourlySeries(selectedDay).map((row) => ({
       label: formatPacificHourLabel(row.hour),
       hour: row.hour,
@@ -116,7 +226,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
       realtime: row.realtime,
       errors: row.errors,
     }));
-  }, [selectedDay, snapshot]);
+  }, [selectedDay, snapshot, showingOfficial, remoteUsage]);
 
   const topSources = useMemo(() => {
     const raw = dayRecord?.bySource || {};
@@ -150,12 +260,21 @@ export const AdminFirestoreUsageTab: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void checkHealth()}
-              disabled={checkingHealth}
+              onClick={() => void refreshAllReadings()}
+              disabled={updatingAll || checkingHealth}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
-              فحص حالة الحصة الآن
+              <RefreshCw className={`w-3.5 h-3.5 ${updatingAll ? 'animate-spin' : ''}`} />
+              تحديث القراءات الحقيقية
+            </button>
+            <button
+              type="button"
+              onClick={() => void checkHealth()}
+              disabled={checkingHealth || updatingAll}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 px-3 py-2 text-xs font-bold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100/70 disabled:opacity-60 cursor-pointer"
+            >
+              <Activity className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-pulse' : ''}`} />
+              فحص الحالة
             </button>
             <a
               href={`${consoleBase}/firestore/databases/${databaseId}/usage`}
@@ -168,6 +287,13 @@ export const AdminFirestoreUsageTab: React.FC = () => {
             </a>
           </div>
         </div>
+
+        {lastUpdatedAt && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <span>آخر تحديث: {formatEgyptClock(lastUpdatedAt)} (القاهرة)</span>
+            <span>بتوقيتهم (PT): {formatPacificClock(lastUpdatedAt)}</span>
+          </div>
+        )}
 
         {/* Dual Timezone Clocks + Reset Countdown */}
         <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -242,6 +368,62 @@ export const AdminFirestoreUsageTab: React.FC = () => {
             </a>
           </div>
         )}
+
+        {/* Cloud Monitoring Status Notice (only after clicking Update) */}
+        {remoteUsage && (
+          <div
+            className={`mt-3 rounded-lg border p-3 text-xs ${
+              remoteUsage.ok
+                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+                : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300'
+            }`}
+          >
+            {remoteUsage.ok ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  تم جلب إجمالي الاستهلاك الرسمي للمشروع بالكامل من Google Cloud Monitoring.
+                </span>
+                <div className="inline-flex rounded-lg border border-emerald-300 dark:border-emerald-800 overflow-hidden bg-white dark:bg-slate-900">
+                  <button
+                    type="button"
+                    onClick={() => setDataSource('official')}
+                    className={`px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                      showingOfficial ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    إجمالي المشروع (رسمي)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDataSource('local')}
+                    className={`px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                      !showingOfficial ? 'bg-[#0B57D0] text-white' : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    متصفحك المحلي
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <span>
+                  {remoteUsage.reason === 'permission_denied'
+                    ? 'تم تحديث القراءات المحلية وحالة قاعدة البيانات بنجاح. لجلب إجمالي المشروع لكل المستخدمين داخل اللوحة، يحتاج حساب الخدمة صلاحية قراءة Cloud Monitoring (roles/monitoring.viewer).'
+                    : 'تم تحديث القراءات المحلية وحالة قاعدة البيانات بنجاح. أرقام إجمالي المشروع الرسمي غير متصلة بالسيرفر حالياً، ويمكنك عرضها مباشرة من Firebase Console.'}
+                </span>
+                <a
+                  href={`${consoleBase}/firestore/databases/${databaseId}/usage`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0 font-bold text-[#0B57D0] dark:text-blue-300 hover:underline inline-flex items-center gap-1"
+                >
+                  فتح أرقام Console <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Day Selector & KPI Cards */}
@@ -253,7 +435,13 @@ export const AdminFirestoreUsageTab: React.FC = () => {
           <select
             id="usage-day-select"
             value={selectedDay}
-            onChange={(e) => setSelectedDay(e.target.value)}
+            onChange={(e) => {
+              const nextDay = e.target.value;
+              setSelectedDay(nextDay);
+              if (remoteUsage?.ok) {
+                void refreshAllReadings(nextDay);
+              }
+            }}
             className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-100"
           >
             {snapshot.availableDays.map((day) => (
@@ -277,26 +465,35 @@ export const AdminFirestoreUsageTab: React.FC = () => {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           {
-            label: 'Reads (مسجلة محليًا)',
+            label: showingOfficial ? 'Reads (رسمي للمشروع كله)' : 'Reads (مسجلة محليًا)',
             value: totals.reads,
             limit: FREE_TIER_LIMITS.reads,
             color: 'bg-[#0B57D0]',
             text: 'text-[#0B57D0] dark:text-blue-400',
           },
           {
-            label: 'Writes (مسجلة محليًا)',
+            label: showingOfficial ? 'Writes (رسمي للمشروع كله)' : 'Writes (مسجلة محليًا)',
             value: totals.writes,
             limit: FREE_TIER_LIMITS.writes,
             color: 'bg-amber-500',
             text: 'text-amber-600 dark:text-amber-400',
           },
-          {
-            label: 'Real-time updates',
-            value: totals.realtime,
-            limit: FREE_TIER_LIMITS.realtime,
-            color: 'bg-rose-500',
-            text: 'text-rose-600 dark:text-rose-400',
-          },
+          showingOfficial
+            ? {
+                label: 'Deletes (رسمي للمشروع كله)',
+                value: totals.deletes,
+                limit: 0,
+                sub: 'عمليات الحذف اليومية',
+                color: 'bg-rose-500',
+                text: 'text-rose-600 dark:text-rose-400',
+              }
+            : {
+                label: 'Real-time updates',
+                value: totals.realtime,
+                limit: FREE_TIER_LIMITS.realtime,
+                color: 'bg-rose-500',
+                text: 'text-rose-600 dark:text-rose-400',
+              },
           {
             label: 'ضربات الكاش / أخطاء',
             value: totals.cacheHits,
@@ -346,7 +543,9 @@ export const AdminFirestoreUsageTab: React.FC = () => {
               منحنى الاستهلاك بالساعة (24 ساعة بتوقيت Pacific Time)
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              يعرض نشاط العمليات المرصودة من هذا المتصفح لحظة بلحظة. للأرقام الإجمالية لكل المستخدمين استخدم زر Firebase Console أعلاه.
+              {showingOfficial
+                ? 'يعرض البيانات الرسمية الإجمالية للمشروع بالكامل من Google Cloud Monitoring.'
+                : 'يعرض نشاط العمليات المرصودة من هذا المتصفح لحظة بلحظة. للأرقام الإجمالية لكل المستخدمين استخدم زر Firebase Console أعلاه.'}
             </p>
           </div>
           <div className="flex items-center gap-3 text-[11px] font-bold">
@@ -357,7 +556,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
               <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> كتابات
             </span>
             <span className="inline-flex items-center gap-1 text-rose-600">
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-500" /> لحظي
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500" /> {showingOfficial ? 'حذف' : 'لحظي'}
             </span>
           </div>
         </div>
@@ -389,7 +588,7 @@ export const AdminFirestoreUsageTab: React.FC = () => {
               <Area
                 type="monotone"
                 dataKey="realtime"
-                name="Real-time"
+                name={showingOfficial ? 'Deletes' : 'Real-time'}
                 stroke="#E11D48"
                 fill="#E11D48"
                 fillOpacity={0.1}
