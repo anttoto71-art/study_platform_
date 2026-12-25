@@ -58,8 +58,15 @@ import {
 import {downloadCsv, formatArabicDate, formatCountdown} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {JitsiMeetRoom} from '../components/JitsiMeetRoom';
-import {LiveKitRoomView} from '../components/LiveKitRoomView';
+import {LiveKitRoomView, type LiveKitRoomPacket} from '../components/LiveKitRoomView';
 import {type MeetingPanelTab} from '../components/MeetingSidePanel';
+import {
+  isQuotaErrorMessage,
+  isQuotaExhaustedNow,
+  markQuotaExhausted,
+  recordFirestoreUsage,
+  recordSnapshotUsage,
+} from '../utils/firestoreUsageTracker';
 
 interface ActiveLiveConnection {
   sessionId: string;
@@ -113,6 +120,11 @@ export const LiveClassesPage: React.FC = () => {
   const [togglingHand, setTogglingHand] = useState(false);
   const [isKickedFromActive, setIsKickedFromActive] = useState(false);
   const dataSenderRef = React.useRef<((msg: LiveChatMessage) => void) | null>(null);
+  const packetSenderRef = React.useRef<((packet: LiveKitRoomPacket) => void) | null>(null);
+  const lkParticipantCountRef = React.useRef<number>(1);
+  const lastAdminMeterAtRef = React.useRef<number>(0);
+  const pendingStudentMinutesRef = React.useRef<number>(0);
+  const raisedHandsRef = React.useRef<LiveRaisedHand[]>([]);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -150,6 +162,17 @@ export const LiveClassesPage: React.FC = () => {
     [activeSession, isHostForSession],
   );
 
+  const isLiveKitActive = Boolean(
+    activeConnection &&
+      activeConnection.provider === 'livekit' &&
+      activeSession &&
+      activeSession.status !== 'ended',
+  );
+
+  useEffect(() => {
+    raisedHandsRef.current = raisedHands;
+  }, [raisedHands]);
+
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -168,10 +191,12 @@ export const LiveClassesPage: React.FC = () => {
       return onSnapshot(
         q,
         (snap) => {
+          recordSnapshotUsage(snap, 'live_sessions');
           setSessions(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
           setLoading(false);
         },
         (err) => {
+          if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
           console.error('LiveClassesPage sessions error:', err);
           setSessions([]);
           setLoading(false);
@@ -201,38 +226,49 @@ export const LiveClassesPage: React.FC = () => {
       onSnapshot(
         query(collection(db, 'liveSessions'), where('approvalStatus', '==', 'approved'), limit(80)),
         (snap) => {
+          recordSnapshotUsage(snap, 'live_sessions');
           approvedMap.clear();
           snap.docs.forEach((d) => approvedMap.set(d.id, {id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
           emit();
         },
         (err) => {
+          if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
           console.error('LiveClassesPage approved sessions error:', err);
           markDone();
         },
       ),
-      onSnapshot(
-        query(collection(db, 'liveSessions'), where('hostUid', '==', userUid), limit(40)),
-        (snap) => {
-          hostedMap.clear();
-          snap.docs.forEach((d) => hostedMap.set(d.id, {id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
-          emit();
-        },
-        () => {},
-      ),
-      onSnapshot(
-        query(collection(db, 'liveSessions'), where('createdBy', '==', userUid), limit(40)),
-        (snap) => {
-          createdMap.clear();
-          snap.docs.forEach((d) => createdMap.set(d.id, {id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
-          emit();
-        },
-        () => {},
-      ),
     ];
+
+    // Only staff can host or create live sessions (saves 2 listeners per student)
+    if (isStaff) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'liveSessions'), where('hostUid', '==', userUid), limit(40)),
+          (snap) => {
+            recordSnapshotUsage(snap, 'live_sessions_host');
+            hostedMap.clear();
+            snap.docs.forEach((d) => hostedMap.set(d.id, {id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
+            emit();
+          },
+          () => {},
+        ),
+        onSnapshot(
+          query(collection(db, 'liveSessions'), where('createdBy', '==', userUid), limit(40)),
+          (snap) => {
+            recordSnapshotUsage(snap, 'live_sessions_created');
+            createdMap.clear();
+            snap.docs.forEach((d) => createdMap.set(d.id, {id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)}));
+            emit();
+          },
+          () => {},
+        ),
+      );
+    }
+
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [authReady, userUid, isAdmin]);
+  }, [authReady, userUid, isAdmin, isStaff]);
 
   // Listen to live attendance & kicked rosters for admins and assigned hosts
   useEffect(() => {
@@ -244,18 +280,21 @@ export const LiveClassesPage: React.FC = () => {
     const unsubAtt = onSnapshot(
       query(collection(db, 'liveSessions', activeSessionId, 'attendance'), limit(300)),
       (snap) => {
+        recordSnapshotUsage(snap, 'live_attendance');
         const list = snap.docs
           .map((d) => d.data() as LiveAttendance)
           .sort((a, b) => tsToMs(b.lastActiveAt) - tsToMs(a.lastActiveAt));
         setAttendanceList(list);
       },
       (err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
         console.error('LiveClassesPage attendance error:', err);
       },
     );
     const unsubKick = onSnapshot(
       query(collection(db, 'liveSessions', activeSessionId, 'kicked'), limit(200)),
       (snap) => {
+        recordSnapshotUsage(snap, 'live_kicked');
         setKickedList(snap.docs.map((d) => d.data() as LiveKick));
       },
       (err) => {
@@ -268,28 +307,48 @@ export const LiveClassesPage: React.FC = () => {
     };
   }, [authReady, userUid, activeSessionId, canManageActive]);
 
-  // Listen to raised hands queue for anyone inside an active session
+  // Raised hands queue:
+  // - Inside LiveKit: 0 Firestore cost (synced over LiveKit DataChannel + host auto-sync on peer join)
+  // - Outside LiveKit (Jitsi fallback): host/admin sees full queue; each student listens only to own doc
   useEffect(() => {
     if (!authReady || !userUid || !activeSessionId) {
       setRaisedHands([]);
       return;
     }
+    if (isLiveKitActive) {
+      return;
+    }
+    if (canManageActive) {
+      return onSnapshot(
+        query(collection(db, 'liveSessions', activeSessionId, 'raisedHands'), limit(100)),
+        (snap) => {
+          recordSnapshotUsage(snap, 'live_raisedHands');
+          const list = snap.docs
+            .map((d) => d.data() as LiveRaisedHand)
+            .sort((a, b) => tsToMs(a.raisedAt) - tsToMs(b.raisedAt));
+          setRaisedHands(list);
+        },
+        (err) => {
+          console.warn('raisedHands listener error:', err);
+          setRaisedHands([]);
+        },
+      );
+    }
     return onSnapshot(
-      query(collection(db, 'liveSessions', activeSessionId, 'raisedHands'), limit(100)),
+      doc(db, 'liveSessions', activeSessionId, 'raisedHands', userUid),
       (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as LiveRaisedHand)
-          .sort((a, b) => tsToMs(a.raisedAt) - tsToMs(b.raisedAt));
-        setRaisedHands(list);
+        recordFirestoreUsage(snap.metadata?.fromCache ? 'cacheHits' : 'realtime', 1, 'live_raisedHand_self');
+        setRaisedHands(snap.exists() ? [snap.data() as LiveRaisedHand] : []);
       },
-      (err) => {
-        console.warn('raisedHands listener error:', err);
+      () => {
         setRaisedHands([]);
       },
     );
-  }, [authReady, userUid, activeSessionId]);
+  }, [authReady, userUid, activeSessionId, isLiveKitActive, canManageActive]);
 
-  // Listen to shared meeting chat messages (no orderBy so it never fails on missing index or pending serverTimestamp)
+  // Shared meeting chat messages:
+  // - Inside LiveKit: 0 Firestore cost (instant DataChannel only)
+  // - Outside LiveKit (Jitsi fallback): Firestore messages listener
   useEffect(() => {
     if (!authReady || !userUid || !activeSessionId) {
       setChatMessages([]);
@@ -299,9 +358,15 @@ export const LiveClassesPage: React.FC = () => {
       setActiveSidePanel(null);
       return;
     }
+    if (isLiveKitActive) {
+      setChatMessages([]);
+      setChatError(null);
+      return;
+    }
     return onSnapshot(
       query(collection(db, 'liveSessions', activeSessionId, 'messages'), limit(150)),
       (snap) => {
+        recordSnapshotUsage(snap, 'live_messages');
         setChatError(null);
         const list = snap.docs
           .map((d) => ({id: d.id, ...(d.data() as Omit<LiveChatMessage, 'id'>)}))
@@ -317,7 +382,7 @@ export const LiveClassesPage: React.FC = () => {
         setChatError('تعذر مزامنة سجل الشات من قاعدة البيانات — الرسائل الفورية ما زالت تعمل داخل الغرفة.');
       },
     );
-  }, [authReady, userUid, activeSessionId]);
+  }, [authReady, userUid, activeSessionId, isLiveKitActive]);
 
   const mergedChatMessages = useMemo(() => {
     if (liveDataMessages.length === 0) return chatMessages;
@@ -370,12 +435,50 @@ export const LiveClassesPage: React.FC = () => {
     dataSenderRef.current = fn;
   }, []);
 
+  const handleRegisterPacketSender = useCallback((fn: ((packet: LiveKitRoomPacket) => void) | null) => {
+    packetSenderRef.current = fn;
+  }, []);
+
+  const handleLiveParticipantCount = useCallback((count: number) => {
+    lkParticipantCountRef.current = Math.max(1, count);
+  }, []);
+
   const handleLiveChatData = useCallback((msg: LiveChatMessage) => {
     setLiveDataMessages((prev) => {
       if (prev.some((x) => x.id === msg.id)) return prev;
       return [...prev.slice(-149), msg];
     });
   }, []);
+
+  const handleLivePacket = useCallback(
+    (packet: LiveKitRoomPacket) => {
+      if (packet.type === 'chat_delete') {
+        setLiveDataMessages((prev) => prev.filter((m) => m.id !== packet.msgId));
+        setChatMessages((prev) => prev.filter((m) => m.id !== packet.msgId));
+        return;
+      }
+      if (packet.type === 'meter_active') {
+        lastAdminMeterAtRef.current = Date.now();
+        pendingStudentMinutesRef.current = 0;
+        return;
+      }
+      if (packet.type === 'hand') {
+        if (packet.action === 'raise') {
+          setRaisedHands((prev) => {
+            if (prev.some((h) => h.uid === packet.hand.uid)) return prev;
+            return [...prev, packet.hand];
+          });
+        } else if (packet.action === 'lower') {
+          setRaisedHands((prev) => prev.filter((h) => h.uid !== packet.uid));
+        } else if (packet.action === 'sync') {
+          setRaisedHands(packet.hands);
+        } else if (packet.action === 'peer_joined' && canControlActive && raisedHandsRef.current.length > 0) {
+          packetSenderRef.current?.({type: 'hand', action: 'sync', hands: raisedHandsRef.current});
+        }
+      }
+    },
+    [canControlActive],
+  );
 
   // Real-time kick enforcement for regular participants (non-host, non-admin)
   useEffect(() => {
@@ -402,18 +505,21 @@ export const LiveClassesPage: React.FC = () => {
   }, [authReady, userUid, activeSessionId, canManageActive, showToast]);
 
   const recordProviderUsageTick = useCallback(
-    async (addSession: boolean) => {
-      if (!user?.emailVerified) return;
+    async (addSession: boolean, minutesDelta = 1) => {
+      if (!user?.emailVerified || isQuotaExhaustedNow()) return;
+      const safeDelta = Math.max(0, Math.round(minutesDelta));
+      if (safeDelta === 0 && !addSession) return;
       const {dayKey, monthKey} = getUtcPeriodKeys();
       const bump = async (periodId: string, kind: 'day' | 'month') => {
         const ref = doc(db, 'liveProviderUsage', periodId);
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(ref);
+          recordFirestoreUsage('reads', 1, 'live_usage_meter');
           if (!snap.exists()) {
             tx.set(ref, {
               periodId,
               kind,
-              livekitMinutes: 1,
+              livekitMinutes: safeDelta,
               livekitSessions: addSession ? 1 : 0,
               updatedAt: serverTimestamp(),
             });
@@ -422,28 +528,62 @@ export const LiveClassesPage: React.FC = () => {
             tx.set(ref, {
               periodId,
               kind,
-              livekitMinutes: (Number(d.livekitMinutes) || 0) + 1,
+              livekitMinutes: (Number(d.livekitMinutes) || 0) + safeDelta,
               livekitSessions: (Number(d.livekitSessions) || 0) + (addSession ? 1 : 0),
               updatedAt: serverTimestamp(),
             });
           }
+          recordFirestoreUsage('writes', 1, 'live_usage_meter');
         });
       };
-      await Promise.all([bump(dayKey, 'day'), bump(monthKey, 'month')]).catch(() => {});
+      await Promise.all([bump(dayKey, 'day'), bump(monthKey, 'month')]).catch((err) => {
+        if (isQuotaErrorMessage(err)) markQuotaExhausted(err.message);
+      });
     },
     [user?.emailVerified],
   );
 
-  // Track participant-minutes every 60 seconds while inside a LiveKit Cloud session
+  // Track participant-minutes every 60 seconds while inside a LiveKit Cloud session:
+  // - When a Full Admin is in the room: ONLY that Admin writes once/minute with the exact participant count
+  //   (500 students = 2 writes/min total instead of 1,000 writes/min) and notifies students over DataChannel.
+  // - When NO Admin is in the room: small rooms (<=15) still update every 1 min; larger rooms batch +5 every 5 min.
   useEffect(() => {
     if (!activeConnection || activeConnection.provider !== 'livekit' || !activeSession || activeSession.status === 'ended') {
       return;
     }
+    if (isFullAdmin) {
+      packetSenderRef.current?.({type: 'meter_active', ts: Date.now()});
+    }
     const intervalId = window.setInterval(() => {
-      void recordProviderUsageTick(false);
+      if (isFullAdmin) {
+        packetSenderRef.current?.({type: 'meter_active', ts: Date.now()});
+        void recordProviderUsageTick(false, Math.max(1, lkParticipantCountRef.current));
+        return;
+      }
+      if (Date.now() - lastAdminMeterAtRef.current < 150_000) {
+        pendingStudentMinutesRef.current = 0;
+        return;
+      }
+      if (lkParticipantCountRef.current <= 15) {
+        void recordProviderUsageTick(false, 1);
+      } else {
+        pendingStudentMinutesRef.current += 1;
+        if (pendingStudentMinutesRef.current >= 5) {
+          const toFlush = Math.min(5, pendingStudentMinutesRef.current);
+          pendingStudentMinutesRef.current = 0;
+          void recordProviderUsageTick(false, toFlush);
+        }
+      }
     }, 60_000);
-    return () => window.clearInterval(intervalId);
-  }, [activeConnection, activeSession, recordProviderUsageTick]);
+    return () => {
+      window.clearInterval(intervalId);
+      if (!isFullAdmin && pendingStudentMinutesRef.current > 0 && Date.now() - lastAdminMeterAtRef.current >= 150_000) {
+        const rem = Math.min(5, pendingStudentMinutesRef.current);
+        pendingStudentMinutesRef.current = 0;
+        void recordProviderUsageTick(false, rem);
+      }
+    };
+  }, [activeConnection, activeSession, isFullAdmin, recordProviderUsageTick]);
 
   const visibleSessions = useMemo(() => {
     return sessions.filter((s) => {
@@ -747,26 +887,50 @@ export const LiveClassesPage: React.FC = () => {
   const handleToggleRaiseHand = useCallback(async () => {
     if (!activeSession || !user || togglingHand) return;
     setTogglingHand(true);
+    const name = (
+      isStaff
+        ? adminDisplayName || user.displayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')
+        : profile?.displayName || user.displayName || 'طالب'
+    )
+      .trim()
+      .slice(0, 100);
+
+    // LiveKit path: 0 Firestore reads/writes/pushes via DataChannel
+    if (isLiveKitActive && packetSenderRef.current) {
+      if (myHandRaised) {
+        setRaisedHands((prev) => prev.filter((h) => h.uid !== user.uid));
+        packetSenderRef.current({type: 'hand', action: 'lower', uid: user.uid});
+        showToast('تم خفض يدك.', 'info');
+      } else {
+        const hand: LiveRaisedHand = {
+          uid: user.uid,
+          studentName: name,
+          gradeId: isStaff ? 0 : profile?.gradeId ?? 0,
+          raisedAt: {seconds: Math.floor(Date.now() / 1000)},
+        };
+        setRaisedHands((prev) => (prev.some((h) => h.uid === user.uid) ? prev : [...prev, hand]));
+        packetSenderRef.current({type: 'hand', action: 'raise', hand});
+        showToast('تم رفع يدك وسيظهر للجميع في الحصة.', 'success');
+      }
+      setTogglingHand(false);
+      return;
+    }
+
     const ref = doc(db, 'liveSessions', activeSession.id, 'raisedHands', user.uid);
     try {
       if (myHandRaised) {
         await deleteDoc(ref);
+        recordFirestoreUsage('writes', 1, 'live_raisedHands');
         showToast('تم خفض يدك.', 'info');
       } else {
-        const name = (
-          isStaff
-            ? adminDisplayName || user.displayName || (isTeacher ? 'المعلم' : 'إدارة المنصة')
-            : profile?.displayName || user.displayName || 'طالب'
-        )
-          .trim()
-          .slice(0, 100);
         await setDoc(ref, {
           uid: user.uid,
           studentName: name,
           gradeId: isStaff ? 0 : profile?.gradeId ?? 0,
           raisedAt: serverTimestamp(),
         });
-        showToast('تم رفع يدك وسيظهر للجميع في الحصة.', 'success');
+        recordFirestoreUsage('writes', 1, 'live_raisedHands');
+        showToast('تم رفع يدك وسيظهر للمعلّم في الحصة.', 'success');
       }
     } catch (err) {
       console.warn('toggle raise hand error:', err);
@@ -774,18 +938,24 @@ export const LiveClassesPage: React.FC = () => {
     } finally {
       setTogglingHand(false);
     }
-  }, [activeSession, user, togglingHand, myHandRaised, isStaff, isTeacher, adminDisplayName, profile, showToast]);
+  }, [activeSession, user, togglingHand, myHandRaised, isStaff, isTeacher, adminDisplayName, profile, showToast, isLiveKitActive]);
 
   const handleLowerHand = useCallback(
     async (targetUid: string) => {
       if (!activeSession || (!canControlActive && targetUid !== userUid)) return;
+      if (isLiveKitActive && packetSenderRef.current) {
+        setRaisedHands((prev) => prev.filter((h) => h.uid !== targetUid));
+        packetSenderRef.current({type: 'hand', action: 'lower', uid: targetUid});
+        return;
+      }
       try {
         await deleteDoc(doc(db, 'liveSessions', activeSession.id, 'raisedHands', targetUid));
+        recordFirestoreUsage('writes', 1, 'live_raisedHands');
       } catch {
         showToast('تعذر خفض اليد.', 'error');
       }
     },
-    [activeSession, canControlActive, userUid, showToast],
+    [activeSession, canControlActive, userUid, showToast, isLiveKitActive],
   );
 
   const handleSendChatMessage = useCallback(
@@ -813,7 +983,7 @@ export const LiveClassesPage: React.FC = () => {
         createdAt: {seconds: nowSec},
       };
 
-      // Broadcast instantaneously via LiveKit DataChannel + show locally
+      // Broadcast instantaneously via LiveKit DataChannel + show locally (0 Firestore cost inside LiveKit)
       let sentViaLiveKit = false;
       if (dataSenderRef.current) {
         dataSenderRef.current(instantMsg);
@@ -822,6 +992,11 @@ export const LiveClassesPage: React.FC = () => {
       }
 
       setChatInput('');
+      if (isLiveKitActive && sentViaLiveKit) {
+        setSendingChat(false);
+        return;
+      }
+
       try {
         await addDoc(collection(db, 'liveSessions', activeSession.id, 'messages'), {
           senderUid: user.uid,
@@ -830,6 +1005,7 @@ export const LiveClassesPage: React.FC = () => {
           text,
           createdAt: serverTimestamp(),
         });
+        recordFirestoreUsage('writes', 1, 'live_messages');
       } catch (err) {
         console.warn('send live chat error:', err);
         if (!sentViaLiveKit) {
@@ -840,20 +1016,26 @@ export const LiveClassesPage: React.FC = () => {
         setSendingChat(false);
       }
     },
-    [activeSession, user, sendingChat, chatInput, isStaff, isTeacher, adminDisplayName, profile, canControlActive, showToast, handleLiveChatData],
+    [activeSession, user, sendingChat, chatInput, isStaff, isTeacher, adminDisplayName, profile, canControlActive, showToast, handleLiveChatData, isLiveKitActive],
   );
 
   const handleDeleteChatMessage = useCallback(
     async (msg: LiveChatMessage) => {
       if (!activeSession || !userUid) return;
       if (!canControlActive && msg.senderUid !== userUid) return;
+      if (isLiveKitActive || msg.id.startsWith('lk_')) {
+        setLiveDataMessages((prev) => prev.filter((m) => m.id !== msg.id));
+        packetSenderRef.current?.({type: 'chat_delete', msgId: msg.id});
+        return;
+      }
       try {
         await deleteDoc(doc(db, 'liveSessions', activeSession.id, 'messages', msg.id));
+        recordFirestoreUsage('writes', 1, 'live_messages');
       } catch {
         showToast('تعذر حذف الرسالة.', 'error');
       }
     },
-    [activeSession, userUid, canControlActive, showToast],
+    [activeSession, userUid, canControlActive, showToast, isLiveKitActive],
   );
 
   const exportAttendance = useCallback(() => {
@@ -1352,7 +1534,10 @@ export const LiveClassesPage: React.FC = () => {
                 activePanel={activeSidePanel}
                 onPanelChange={setActiveSidePanel}
                 onLiveChatData={handleLiveChatData}
+                onLivePacket={handleLivePacket}
+                onLiveParticipantCount={handleLiveParticipantCount}
                 onRegisterDataSender={handleRegisterDataSender}
+                onRegisterPacketSender={handleRegisterPacketSender}
               />
             ) : (
               <JitsiMeetRoom

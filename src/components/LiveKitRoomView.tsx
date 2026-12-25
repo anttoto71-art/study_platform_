@@ -32,7 +32,7 @@ import {
   type TrackPublication,
 } from 'livekit-client';
 import {authedFetch} from '../lib/firebase';
-import {type LiveChatMessage} from '../types';
+import {type LiveChatMessage, type LiveRaisedHand} from '../types';
 import {
   MeetingSidePanel,
   type MeetingPanelTab,
@@ -41,6 +41,15 @@ import {
   type MeetingSidePanelProps,
 } from './MeetingSidePanel';
 import {MeetingWhiteboard} from './MeetingWhiteboard';
+
+export type LiveKitRoomPacket =
+  | {type: 'chat'; msg: LiveChatMessage}
+  | {type: 'chat_delete'; msgId: string}
+  | {type: 'hand'; action: 'raise'; hand: LiveRaisedHand}
+  | {type: 'hand'; action: 'lower'; uid: string}
+  | {type: 'hand'; action: 'sync'; hands: LiveRaisedHand[]}
+  | {type: 'hand'; action: 'peer_joined'}
+  | {type: 'meter_active'; ts: number};
 
 export interface LiveKitRoomViewProps {
   sessionId?: string;
@@ -60,7 +69,10 @@ export interface LiveKitRoomViewProps {
   activePanel?: MeetingPanelTab;
   onPanelChange?: (tab: MeetingPanelTab) => void;
   onLiveChatData?: (msg: LiveChatMessage) => void;
+  onLivePacket?: (packet: LiveKitRoomPacket) => void;
+  onLiveParticipantCount?: (count: number) => void;
   onRegisterDataSender?: (fn: ((msg: LiveChatMessage) => void) | null) => void;
+  onRegisterPacketSender?: (fn: ((packet: LiveKitRoomPacket) => void) | null) => void;
 }
 
 interface ParticipantTileData {
@@ -289,7 +301,10 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
   activePanel = null,
   onPanelChange,
   onLiveChatData,
+  onLivePacket,
+  onLiveParticipantCount,
   onRegisterDataSender,
+  onRegisterPacketSender,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const roomRef = useRef<Room | null>(null);
@@ -298,6 +313,10 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
   const camFacingRef = useRef<'user' | 'environment'>('user');
   const onLiveChatDataRef = useRef(onLiveChatData);
   onLiveChatDataRef.current = onLiveChatData;
+  const onLivePacketRef = useRef(onLivePacket);
+  onLivePacketRef.current = onLivePacket;
+  const onLiveParticipantCountRef = useRef(onLiveParticipantCount);
+  onLiveParticipantCountRef.current = onLiveParticipantCount;
 
   const isMobileDevice =
     typeof navigator !== 'undefined' &&
@@ -361,6 +380,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     });
     setTiles(snap.tiles);
     setRoomParticipants(snap.participants);
+    onLiveParticipantCountRef.current?.(snap.participants.length);
     const lp: LocalParticipant = r.localParticipant;
     setMicOn(lp.isMicrophoneEnabled);
     setCamOn(lp.isCameraEnabled);
@@ -380,7 +400,11 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     };
 
     room
-      .on(RoomEvent.ParticipantConnected, handleSync)
+      .on(RoomEvent.ParticipantConnected, () => {
+        if (disposed) return;
+        refreshView();
+        onLivePacketRef.current?.({type: 'hand', action: 'peer_joined'});
+      })
       .on(RoomEvent.ParticipantDisconnected, handleSync)
       .on(RoomEvent.TrackSubscribed, handleSync)
       .on(RoomEvent.TrackUnsubscribed, handleSync)
@@ -392,15 +416,25 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       .on(RoomEvent.ParticipantMetadataChanged, handleSync)
       .on(RoomEvent.ActiveSpeakersChanged, handleSync)
       .on(RoomEvent.DataReceived, (payload: Uint8Array) => {
-        if (disposed || !onLiveChatDataRef.current) return;
+        if (disposed) return;
         try {
           const decoded = new TextDecoder().decode(payload);
-          const parsed = JSON.parse(decoded) as {type?: string; msg?: LiveChatMessage};
-          if (parsed?.type === 'chat' && parsed.msg?.text && parsed.msg?.senderUid) {
-            onLiveChatDataRef.current(parsed.msg);
+          const parsed = JSON.parse(decoded) as LiveKitRoomPacket;
+          if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) return;
+          if (parsed.type === 'chat' && parsed.msg?.text && parsed.msg?.senderUid) {
+            onLiveChatDataRef.current?.(parsed.msg);
+            onLivePacketRef.current?.(parsed);
+            return;
+          }
+          if (parsed.type === 'chat_delete' && typeof parsed.msgId === 'string') {
+            onLivePacketRef.current?.(parsed);
+            return;
+          }
+          if (parsed.type === 'hand' || parsed.type === 'meter_active') {
+            onLivePacketRef.current?.(parsed);
           }
         } catch {
-          // Ignore non-chat data packets
+          // Ignore non-JSON data packets
         }
       })
       .on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
@@ -413,16 +447,23 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
         if (!disposed) onLeave();
       });
 
+    const sendPacket = (packet: LiveKitRoomPacket) => {
+      if (room.state !== ConnectionState.Connected) return;
+      try {
+        const bytes = new TextEncoder().encode(JSON.stringify(packet));
+        void room.localParticipant.publishData(bytes, {reliable: true}).catch(() => {});
+      } catch {
+        // Ignore encoding/channel failures
+      }
+    };
+
     if (onRegisterDataSender) {
       onRegisterDataSender((msg: LiveChatMessage) => {
-        if (room.state !== ConnectionState.Connected) return;
-        try {
-          const bytes = new TextEncoder().encode(JSON.stringify({type: 'chat', msg}));
-          void room.localParticipant.publishData(bytes, {reliable: true}).catch(() => {});
-        } catch {
-          // Ignore encoding/channel failures; Firestore handles persistence
-        }
+        sendPacket({type: 'chat', msg});
       });
+    }
+    if (onRegisterPacketSender) {
+      onRegisterPacketSender(sendPacket);
     }
 
     void (async () => {
@@ -452,6 +493,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     return () => {
       disposed = true;
       if (onRegisterDataSender) onRegisterDataSender(null);
+      if (onRegisterPacketSender) onRegisterPacketSender(null);
       if (whiteboardTrackRef.current) {
         whiteboardTrackRef.current.stop();
         whiteboardTrackRef.current = null;
@@ -459,7 +501,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       roomRef.current = null;
       void room.disconnect();
     };
-  }, [url, token, isHost, refreshView, onLeave, onError, onRegisterDataSender]);
+  }, [url, token, isHost, refreshView, onLeave, onError, onRegisterDataSender, onRegisterPacketSender]);
 
   const stopWhiteboardShare = useCallback(async () => {
     const track = whiteboardTrackRef.current;
