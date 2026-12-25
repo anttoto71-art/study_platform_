@@ -360,19 +360,64 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {sidePanel && onPanelChange && (
-            <button
-              type="button"
-              onClick={() => onPanelChange(activePanel === 'participants' ? null : 'participants')}
-              title="عرض المشاركين"
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
-                activePanel === 'participants'
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span className="font-mono tabular-nums">{mergedParticipants.length}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onPanelChange(activePanel === 'participants' ? null : 'participants')}
+                title="عرض المشاركين"
+                aria-label="عرض المشاركين"
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold cursor-pointer ${
+                  activePanel === 'participants'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span className="font-mono tabular-nums">{mergedParticipants.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onPanelChange(activePanel === 'hands' ? null : 'hands')}
+                title={sidePanel.myHandRaised ? 'يدي مرفوعة (عرض طابور رفع اليد)' : 'رفع اليد'}
+                aria-label="رفع اليد"
+                className={`relative inline-flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer ${
+                  activePanel === 'hands' || sidePanel.myHandRaised
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <Hand className="w-3.5 h-3.5" />
+                {sidePanel.raisedHands.length > 0 && (
+                  <span
+                    className={`absolute -top-1.5 -left-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9.5px] font-bold font-mono ${
+                      activePanel === 'hands' || sidePanel.myHandRaised
+                        ? 'bg-slate-950 text-amber-300 ring-1 ring-amber-400'
+                        : 'bg-amber-500 text-slate-950 animate-pulse'
+                    }`}
+                  >
+                    {sidePanel.raisedHands.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onPanelChange(activePanel === 'chat' ? null : 'chat')}
+                title="شات الميتنج"
+                aria-label="شات الميتنج"
+                className={`relative inline-flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer ${
+                  activePanel === 'chat'
+                    ? 'bg-[#0B57D0] text-white'
+                    : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                {activePanel !== 'chat' && sidePanel.unreadChatCount > 0 && (
+                  <span className="absolute -top-1.5 -left-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9.5px] font-bold font-mono text-white animate-pulse">
+                    {sidePanel.unreadChatCount > 99 ? '99+' : sidePanel.unreadChatCount}
+                  </span>
+                )}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -383,44 +428,6 @@ export const JitsiMeetRoom: React.FC<JitsiMeetRoomProps> = ({
             {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">{expanded ? 'تصغير' : 'ملء الشاشة'}</span>
           </button>
-          {sidePanel && onPanelChange && (
-            <>
-              <button
-                type="button"
-                onClick={() => onPanelChange(activePanel === 'hands' ? null : 'hands')}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
-                  activePanel === 'hands' || sidePanel.myHandRaised
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
-                }`}
-              >
-                <Hand className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{sidePanel.myHandRaised ? 'يدي مرفوعة' : 'رفع اليد'}</span>
-                {sidePanel.raisedHands.length > 0 && (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-slate-950/30 px-1 text-[10px] font-bold font-mono">
-                    {sidePanel.raisedHands.length}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => onPanelChange(activePanel === 'chat' ? null : 'chat')}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
-                  activePanel === 'chat'
-                    ? 'bg-[#0B57D0] text-white'
-                    : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">الشات</span>
-                {activePanel !== 'chat' && sidePanel.unreadChatCount > 0 && (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold font-mono text-white animate-pulse">
-                    {sidePanel.unreadChatCount > 99 ? '99+' : sidePanel.unreadChatCount}
-                  </span>
-                )}
-              </button>
-            </>
-          )}
           {isHost && (
             <a
               href={fallbackUrl}

@@ -1,7 +1,9 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  Camera,
   ExternalLink,
   Hand,
+  ImagePlus,
   Maximize2,
   MessageSquare,
   Mic,
@@ -9,11 +11,14 @@ import {
   Minimize2,
   Monitor,
   MonitorOff,
+  PenTool,
   PhoneOff,
+  RefreshCw,
   ShieldCheck,
   Users,
   Video,
   VideoOff,
+  X,
 } from 'lucide-react';
 import {
   ConnectionState,
@@ -35,6 +40,7 @@ import {
   type MeetingParticipantRole,
   type MeetingSidePanelProps,
 } from './MeetingSidePanel';
+import {MeetingWhiteboard} from './MeetingWhiteboard';
 
 export interface LiveKitRoomViewProps {
   sessionId?: string;
@@ -63,6 +69,7 @@ interface ParticipantTileData {
   name: string;
   avatarUrl?: string;
   isLocal: boolean;
+  isMirrored?: boolean;
   isScreenShare: boolean;
   isSpeaking: boolean;
   videoTrack: Track | null;
@@ -136,7 +143,7 @@ const MediaTile: React.FC<{tile: ParticipantTileData; compact?: boolean}> = ({ti
           playsInline
           muted={tile.isLocal}
           className={`w-full h-full ${tile.isScreenShare ? 'object-contain bg-black' : 'object-cover'} ${
-            tile.isLocal && !tile.isScreenShare ? '-scale-x-100' : ''
+            tile.isMirrored ? '-scale-x-100' : ''
           }`}
         />
       ) : (
@@ -191,7 +198,7 @@ const MediaTile: React.FC<{tile: ParticipantTileData; compact?: boolean}> = ({ti
 
 function buildRoomSnapshot(
   room: Room | null,
-  localFallback: {isHost: boolean; role: MeetingParticipantRole; avatarUrl?: string},
+  localFallback: {isHost: boolean; role: MeetingParticipantRole; avatarUrl?: string; camFacing: 'user' | 'environment'},
 ): {tiles: ParticipantTileData[]; participants: MeetingParticipant[]} {
   if (!room) return {tiles: [], participants: []};
   const allParticipants: Participant[] = [
@@ -238,6 +245,7 @@ function buildRoomSnapshot(
         name: displayName,
         avatarUrl,
         isLocal,
+        isMirrored: false,
         isScreenShare: true,
         isSpeaking: false,
         videoTrack: screenTrack,
@@ -252,6 +260,7 @@ function buildRoomSnapshot(
       name: displayName,
       avatarUrl,
       isLocal,
+      isMirrored: isLocal && localFallback.camFacing === 'user',
       isScreenShare: false,
       isSpeaking: p.isSpeaking,
       videoTrack: camTrack,
@@ -285,8 +294,19 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const roomRef = useRef<Room | null>(null);
   const rawScreenTrackRef = useRef<LocalVideoTrack | null>(null);
+  const whiteboardTrackRef = useRef<LocalVideoTrack | null>(null);
+  const whiteboardKeepAliveRef = useRef<number | null>(null);
+  const imagePickerRef = useRef<HTMLInputElement | null>(null);
+  const camFacingRef = useRef<'user' | 'environment'>('user');
   const onLiveChatDataRef = useRef(onLiveChatData);
   onLiveChatDataRef.current = onLiveChatData;
+
+  const isMobileDevice =
+    typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  const supportsDisplayMedia =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices) &&
+    typeof navigator.mediaDevices.getDisplayMedia === 'function';
 
   const resolvedLocalRole: MeetingParticipantRole = localRole || (isHost ? 'host' : 'student');
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'reconnecting' | 'error'>('connecting');
@@ -306,8 +326,12 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
 
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
+  const [camFacing, setCamFacing] = useState<'user' | 'environment'>('user');
   const [screenOn, setScreenOn] = useState(false);
   const [screenBusy, setScreenBusy] = useState(false);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [initialBoardFiles, setInitialBoardFiles] = useState<File[] | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [permNotice, setPermNotice] = useState<string | null>(null);
   const [showOpenStandalone, setShowOpenStandalone] = useState(false);
@@ -315,6 +339,8 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
   const canMic = isHost || allowStudentMic;
   const canCam = isHost || allowStudentCamera;
   const canScreen = isHost || allowStudentScreenShare;
+
+  camFacingRef.current = camFacing;
 
   const isInIframe = (() => {
     try {
@@ -327,7 +353,12 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
   const refreshView = useCallback(() => {
     const r = roomRef.current;
     if (!r) return;
-    const snap = buildRoomSnapshot(r, {isHost, role: resolvedLocalRole, avatarUrl: localAvatarUrl});
+    const snap = buildRoomSnapshot(r, {
+      isHost,
+      role: resolvedLocalRole,
+      avatarUrl: localAvatarUrl,
+      camFacing: camFacingRef.current,
+    });
     setTiles(snap.tiles);
     setRoomParticipants(snap.participants);
     const lp: LocalParticipant = r.localParticipant;
@@ -421,6 +452,14 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     return () => {
       disposed = true;
       if (onRegisterDataSender) onRegisterDataSender(null);
+      if (whiteboardKeepAliveRef.current !== null) {
+        window.clearInterval(whiteboardKeepAliveRef.current);
+        whiteboardKeepAliveRef.current = null;
+      }
+      if (whiteboardTrackRef.current) {
+        whiteboardTrackRef.current.stop();
+        whiteboardTrackRef.current = null;
+      }
       if (rawScreenTrackRef.current) {
         rawScreenTrackRef.current.stop();
         rawScreenTrackRef.current = null;
@@ -429,6 +468,93 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       void room.disconnect();
     };
   }, [url, token, isHost, refreshView, onLeave, onError, onRegisterDataSender]);
+
+  const stopWhiteboardShare = useCallback(async () => {
+    if (whiteboardKeepAliveRef.current !== null) {
+      window.clearInterval(whiteboardKeepAliveRef.current);
+      whiteboardKeepAliveRef.current = null;
+    }
+    const track = whiteboardTrackRef.current;
+    whiteboardTrackRef.current = null;
+    const r = roomRef.current;
+    if (track) {
+      if (r) {
+        await r.localParticipant.unpublishTrack(track, true).catch(() => {});
+      }
+      track.stop();
+    }
+    setWhiteboardOpen(false);
+    setInitialBoardFiles(null);
+    refreshView();
+  }, [refreshView]);
+
+  const handleWhiteboardCanvasReady = useCallback(
+    async (canvas: HTMLCanvasElement) => {
+      const r = roomRef.current;
+      if (!r || !canScreen) return;
+      try {
+        if (typeof canvas.captureStream !== 'function') {
+          setPermNotice('متصفحك لا يدعم بث السبورة مباشرة.');
+          setWhiteboardOpen(false);
+          return;
+        }
+        const stream = canvas.captureStream(15);
+        const videoTrack = stream.getVideoTracks()[0];
+        if (!videoTrack) {
+          throw new Error('لم يتم التقاط مسار السبورة.');
+        }
+
+        const localTrack = new LocalVideoTrack(videoTrack, undefined, false);
+        localTrack.source = Track.Source.ScreenShare;
+
+        const tryPublish = async () => {
+          await r.localParticipant.publishTrack(localTrack, {source: Track.Source.ScreenShare});
+        };
+        try {
+          await tryPublish();
+        } catch (pubErr) {
+          const pubMsg = pubErr instanceof Error ? pubErr.message.toLowerCase() : String(pubErr || '').toLowerCase();
+          if (sessionId && (pubMsg.includes('permission') || pubMsg.includes('publish') || pubMsg.includes('allowed'))) {
+            await authedFetch('/api/live/sync-permissions', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({sessionId}),
+            }).catch(() => {});
+            await new Promise((res) => window.setTimeout(res, 350));
+            await tryPublish();
+          } else {
+            throw pubErr;
+          }
+        }
+
+        whiteboardTrackRef.current = localTrack;
+        // Keep-alive frame request so WebKit/Android WebRTC streams don't stall on static drawings
+        if (whiteboardKeepAliveRef.current !== null) {
+          window.clearInterval(whiteboardKeepAliveRef.current);
+        }
+        whiteboardKeepAliveRef.current = window.setInterval(() => {
+          const cap = videoTrack as MediaStreamTrack & {requestFrame?: () => void};
+          if (typeof cap.requestFrame === 'function') {
+            try {
+              cap.requestFrame();
+            } catch {
+              // ignore
+            }
+          }
+        }, 300);
+
+        refreshView();
+      } catch (err) {
+        console.warn('Whiteboard stream publish failed:', err);
+        setWhiteboardOpen(false);
+        setInitialBoardFiles(null);
+        setPermNotice(
+          'تعذر بث السبورة حاليًا — تأكد من تفعيل صلاحية مشاركة الشاشة من المضيف أو استخدم «مشاركة الكاميرا الخلفية».',
+        );
+      }
+    },
+    [canScreen, refreshView, sessionId],
+  );
 
   // Enforce real-time host permission toggles on students
   useEffect(() => {
@@ -443,8 +569,12 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       void lp.setCameraEnabled(false).then(refreshView).catch(() => {});
       setPermNotice('قام مضيف الحصة بإغلاق الكاميرا للطلاب حاليًا.');
     }
-    if (!allowStudentScreenShare && lp.isScreenShareEnabled) {
-      void lp.setScreenShareEnabled(false).then(refreshView).catch(() => {});
+    if (!allowStudentScreenShare && (lp.isScreenShareEnabled || whiteboardOpen)) {
+      if (whiteboardOpen) {
+        void stopWhiteboardShare();
+      } else {
+        void lp.setScreenShareEnabled(false).then(refreshView).catch(() => {});
+      }
       setPermNotice('قام مضيف الحصة بقصر مشاركة الشاشة على المضيف حاليًا.');
     }
     if (sessionId) {
@@ -472,7 +602,7 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     }
   };
 
-  const toggleCam = async () => {
+  const toggleCam = async (overrideFacing?: 'user' | 'environment') => {
     const r = roomRef.current;
     if (!r) return;
     if (!canCam) {
@@ -480,12 +610,29 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       return;
     }
     setPermNotice(null);
+    const targetFacing = overrideFacing || camFacingRef.current;
     try {
-      await r.localParticipant.setCameraEnabled(!camOn);
+      if (overrideFacing) {
+        if (camOn) {
+          await r.localParticipant.setCameraEnabled(false).catch(() => {});
+        }
+        camFacingRef.current = targetFacing;
+        setCamFacing(targetFacing);
+        await r.localParticipant.setCameraEnabled(true, {facingMode: targetFacing});
+      } else if (camOn) {
+        await r.localParticipant.setCameraEnabled(false);
+      } else {
+        await r.localParticipant.setCameraEnabled(true, {facingMode: targetFacing});
+      }
       refreshView();
     } catch {
       setPermNotice('تعذر فتح الكاميرا — تأكد من السماح للمتصفح باستخدام الكاميرا.');
     }
+  };
+
+  const flipCamera = () => {
+    const nextFacing: 'user' | 'environment' = camFacingRef.current === 'user' ? 'environment' : 'user';
+    void toggleCam(nextFacing);
   };
 
   const syncPermissionsBg = useCallback(() => {
@@ -554,52 +701,20 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
       : 'تعذر مشاركة الشاشة. تأكد من السماح للمتصفح بمشاركة الشاشة أو افتح المنصة من متصفح كمبيوتر حديث.';
   };
 
-  const toggleScreen = async () => {
+  const startNativeScreenShare = async () => {
     const r = roomRef.current;
     if (!r || screenBusy) return;
-    if (!canScreen) {
-      setPermNotice('مشاركة الشاشة متاحة للمضيف فقط حاليًا.');
-      return;
-    }
+    setShareMenuOpen(false);
     setPermNotice(null);
     setShowOpenStandalone(false);
-
-    if (screenOn) {
-      setScreenBusy(true);
-      try {
-        if (rawScreenTrackRef.current) {
-          await r.localParticipant.unpublishTrack(rawScreenTrackRef.current, true).catch(() => {});
-          rawScreenTrackRef.current.stop();
-          rawScreenTrackRef.current = null;
-        }
-        await r.localParticipant.setScreenShareEnabled(false).catch(() => {});
-        refreshView();
-      } catch (err) {
-        console.warn('Stop screen share error:', err);
-        refreshView();
-      } finally {
-        setScreenBusy(false);
-      }
-      return;
-    }
 
     if (typeof window !== 'undefined' && !window.isSecureContext) {
       setPermNotice('مشاركة الشاشة تتطلب اتصالًا آمنًا (HTTPS). افتح المنصة عبر رابط الموقع الرسمي.');
       return;
     }
 
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getDisplayMedia !== 'function'
-    ) {
-      const isMobile =
-        typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-      setPermNotice(
-        isMobile
-          ? 'متصفح الهاتف لا يدعم مشاركة الشاشة مباشرة. افتح الحصة من متصفح كمبيوتر (Chrome أو Edge) لمشاركة الشاشة.'
-          : 'هذا المتصفح لا يدعم مشاركة الشاشة. جرّب فتح المنصة في Chrome أو Edge أو Firefox.',
-      );
+    if (!supportsDisplayMedia) {
+      setShareMenuOpen(true);
       return;
     }
 
@@ -678,6 +793,47 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
     }
   };
 
+  const toggleScreen = async () => {
+    const r = roomRef.current;
+    if (!r || screenBusy) return;
+    if (!canScreen) {
+      setPermNotice('مشاركة الشاشة متاحة للمضيف فقط حاليًا.');
+      return;
+    }
+    setPermNotice(null);
+    setShowOpenStandalone(false);
+
+    if (whiteboardOpen || screenOn) {
+      setScreenBusy(true);
+      try {
+        if (whiteboardOpen) {
+          await stopWhiteboardShare();
+        }
+        if (rawScreenTrackRef.current) {
+          await r.localParticipant.unpublishTrack(rawScreenTrackRef.current, true).catch(() => {});
+          rawScreenTrackRef.current.stop();
+          rawScreenTrackRef.current = null;
+        }
+        await r.localParticipant.setScreenShareEnabled(false).catch(() => {});
+        refreshView();
+      } catch (err) {
+        console.warn('Stop screen share error:', err);
+        refreshView();
+      } finally {
+        setScreenBusy(false);
+      }
+      return;
+    }
+
+    // On phones (where browsers block getDisplayMedia) or unsupported browsers, show working alternatives directly
+    if (isMobileDevice || !supportsDisplayMedia) {
+      setShareMenuOpen((prev) => !prev);
+      return;
+    }
+
+    await startNativeScreenShare();
+  };
+
   const handleLeave = () => {
     const r = roomRef.current;
     roomRef.current = null;
@@ -739,19 +895,66 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {sidePanel && onPanelChange ? (
-            <button
-              type="button"
-              onClick={() => onPanelChange(activePanel === 'participants' ? null : 'participants')}
-              title="عرض المشاركين"
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
-                activePanel === 'participants'
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span className="font-mono tabular-nums">{participantCount}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onPanelChange(activePanel === 'participants' ? null : 'participants')}
+                title="عرض المشاركين"
+                aria-label="عرض المشاركين"
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                  activePanel === 'participants'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span className="font-mono tabular-nums">{participantCount}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onPanelChange(activePanel === 'hands' ? null : 'hands')}
+                title={sidePanel.myHandRaised ? 'يدي مرفوعة (عرض طابور رفع اليد)' : 'رفع اليد'}
+                aria-label="رفع اليد"
+                className={`relative inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  activePanel === 'hands' || sidePanel.myHandRaised
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                }`}
+              >
+                <Hand className="w-3.5 h-3.5" />
+                {sidePanel.raisedHands.length > 0 && (
+                  <span
+                    className={`absolute -top-1.5 -left-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9.5px] font-bold font-mono ${
+                      activePanel === 'hands' || sidePanel.myHandRaised
+                        ? 'bg-slate-950 text-amber-300 ring-1 ring-amber-400'
+                        : 'bg-amber-500 text-slate-950 animate-pulse'
+                    }`}
+                  >
+                    {sidePanel.raisedHands.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onPanelChange(activePanel === 'chat' ? null : 'chat')}
+                title="شات الميتنج"
+                aria-label="شات الميتنج"
+                className={`relative inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  activePanel === 'chat'
+                    ? 'bg-[#0B57D0] text-white'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                {activePanel !== 'chat' && sidePanel.unreadChatCount > 0 && (
+                  <span className="absolute -top-1.5 -left-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9.5px] font-bold font-mono text-white animate-pulse">
+                    {sidePanel.unreadChatCount > 99 ? '99+' : sidePanel.unreadChatCount}
+                  </span>
+                )}
+              </button>
+            </>
           ) : (
             <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200">
               <Users className="w-3.5 h-3.5" />
@@ -825,6 +1028,15 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
                 إغلاق
               </button>
             </div>
+          ) : whiteboardOpen ? (
+            <div className="flex-1 min-h-0 w-full flex flex-col rounded-xl overflow-hidden border border-slate-700">
+              <MeetingWhiteboard
+                initialFiles={initialBoardFiles}
+                onClearInitialFiles={() => setInitialBoardFiles(null)}
+                onCanvasReady={(canvas) => void handleWhiteboardCanvasReady(canvas)}
+                onStop={() => void stopWhiteboardShare()}
+              />
+            </div>
           ) : screenTiles.length > 0 ? (
             <>
               <div className="flex-1 min-h-0 w-full flex gap-2.5">
@@ -848,6 +1060,111 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Hidden multi-image picker for "عرض صورة أو صفحة كتاب" */}
+        <input
+          ref={imagePickerRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (files.length === 0) return;
+            setInitialBoardFiles(files);
+            setShareMenuOpen(false);
+            setWhiteboardOpen(true);
+          }}
+        />
+
+        {/* Mobile / Unsupported-Browser Share Options Overlay */}
+        {shareMenuOpen && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-4">
+            <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 text-white shadow-2xl p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold">خيارات المشاركة من الهاتف</h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    متصفحات الهواتف تمنع مشاركة شاشة الجهاز كاملة، لكن يمكنك مشاركة شرحك مباشرة بهذه الطرق:
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShareMenuOpen(false)}
+                  aria-label="إغلاق"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShareMenuOpen(false);
+                    setInitialBoardFiles(null);
+                    setWhiteboardOpen(true);
+                  }}
+                  className="w-full flex items-center gap-3 rounded-xl border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 px-3 py-2.5 text-right cursor-pointer transition-colors"
+                >
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#0B57D0] text-white">
+                    <PenTool className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">السبورة التفاعلية</div>
+                    <div className="text-[11px] text-slate-300">ارسم واكتب مباشرة وتظهر للجميع</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => imagePickerRef.current?.click()}
+                  className="w-full flex items-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-2.5 text-right cursor-pointer transition-colors"
+                >
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
+                    <ImagePlus className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">عرض صورة أو صفحة كتاب</div>
+                    <div className="text-[11px] text-slate-300">اختر صورًا من الهاتف واكتب عليها مباشرة</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canCam}
+                  onClick={() => {
+                    setShareMenuOpen(false);
+                    void toggleCam('environment');
+                  }}
+                  className="w-full flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-2.5 text-right cursor-pointer transition-colors disabled:opacity-40"
+                >
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-slate-950">
+                    <Camera className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">مشاركة الكاميرا الخلفية</div>
+                    <div className="text-[11px] text-slate-300">
+                      {canCam ? 'لتصوير الدفتر أو الكتاب بوضوح (بدون عكس)' : 'الكاميرا مغلقة للطلاب حاليًا'}
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              {supportsDisplayMedia && (
+                <button
+                  type="button"
+                  onClick={() => void startNativeScreenShare()}
+                  className="w-full pt-1 text-center text-[11px] font-semibold text-slate-400 hover:text-white underline cursor-pointer"
+                >
+                  تجربة مشاركة شاشة المتصفح مباشرة
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {sidePanel && onPanelChange && (
           <MeetingSidePanel
@@ -894,6 +1211,19 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
           {camOn ? 'إغلاق الكاميرا' : canCam ? 'تشغيل الكاميرا' : 'الكاميرا مغلقة'}
         </button>
 
+        {camOn && isMobileDevice && (
+          <button
+            type="button"
+            onClick={flipCamera}
+            disabled={connState !== 'connected'}
+            title={camFacing === 'user' ? 'التبديل للكاميرا الخلفية' : 'التبديل للكاميرا الأمامية'}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs font-bold text-slate-200 cursor-pointer disabled:opacity-40"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{camFacing === 'user' ? 'خلفية' : 'أمامية'}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => void toggleScreen()}
@@ -901,62 +1231,24 @@ export const LiveKitRoomView: React.FC<LiveKitRoomViewProps> = ({
           className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 ${
             !canScreen
               ? 'bg-slate-800 text-slate-500'
-              : screenOn
+              : whiteboardOpen || screenOn
                 ? 'bg-[#0B57D0] hover:bg-[#0842A0] text-white'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
           }`}
         >
-          {screenOn ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
-          {screenBusy ? 'جاري التحضير...' : screenOn ? 'إيقاف المشاركة' : canScreen ? 'مشاركة الشاشة' : 'للمضيف فقط'}
+          {whiteboardOpen || screenOn ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
+          {screenBusy
+            ? 'جاري التحضير...'
+            : whiteboardOpen
+              ? 'إيقاف السبورة'
+              : screenOn
+                ? 'إيقاف المشاركة'
+                : canScreen
+                  ? isMobileDevice || !supportsDisplayMedia
+                    ? 'مشاركة (سبورة / صور)'
+                    : 'مشاركة الشاشة'
+                  : 'للمضيف فقط'}
         </button>
-
-        {sidePanel && onPanelChange && (
-          <>
-            <button
-              type="button"
-              onClick={() => onPanelChange(activePanel === 'hands' ? null : 'hands')}
-              className={`relative inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
-                activePanel === 'hands'
-                  ? 'bg-amber-500 text-slate-950'
-                  : sidePanel.myHandRaised
-                    ? 'bg-amber-500/90 hover:bg-amber-500 text-slate-950'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-              }`}
-            >
-              <Hand className="w-4 h-4" />
-              <span>{sidePanel.myHandRaised ? 'يدي مرفوعة' : 'رفع اليد'}</span>
-              {sidePanel.raisedHands.length > 0 && (
-                <span
-                  className={`inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full px-1 text-[10px] font-bold font-mono ${
-                    activePanel === 'hands' || sidePanel.myHandRaised
-                      ? 'bg-slate-950/25 text-slate-950'
-                      : 'bg-amber-500 text-slate-950 animate-pulse'
-                  }`}
-                >
-                  {sidePanel.raisedHands.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onPanelChange(activePanel === 'chat' ? null : 'chat')}
-              className={`relative inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
-                activePanel === 'chat'
-                  ? 'bg-[#0B57D0] text-white'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-              }`}
-            >
-              <MessageSquare className="w-4 h-4" />
-              <span>شات الميتنج</span>
-              {activePanel !== 'chat' && sidePanel.unreadChatCount > 0 && (
-                <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold font-mono text-white animate-pulse">
-                  {sidePanel.unreadChatCount > 99 ? '99+' : sidePanel.unreadChatCount}
-                </span>
-              )}
-            </button>
-          </>
-        )}
 
         <button
           type="button"
