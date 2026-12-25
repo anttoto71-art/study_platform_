@@ -581,7 +581,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
           ))}
         </div>
 
-        <div className="relative min-w-[220px] flex-1 max-w-xs">
+        <div className="relative w-full sm:w-auto sm:min-w-[220px] min-w-0 sm:flex-1 sm:max-w-xs">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
@@ -802,7 +802,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
       {/* Modal: Review Completed Student Attempt */}
       {reviewAttempt && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-3xl max-h-[88dvh] overscroll-contain flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -881,7 +881,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
       {/* Modal: Live Draft Preview (Student Still Solving) */}
       {reviewDraft && selectedExam && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-2xl max-h-[88dvh] overscroll-contain flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">

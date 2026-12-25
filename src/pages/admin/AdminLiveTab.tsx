@@ -1368,7 +1368,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
       {/* Attendance Modal */}
       {rosterSession && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden max-h-[85vh] flex flex-col">
+          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden max-h-[88dvh] overscroll-contain flex flex-col">
             <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="font-bold text-sm text-slate-900 dark:text-white truncate">

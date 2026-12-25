@@ -531,7 +531,7 @@ export const HomePage: React.FC = () => {
       .join(' · ');
 
     return (
-      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-10">
+      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-5 sm:py-10 space-y-6 sm:space-y-10">
         <HomeHeroBanner
           eyebrow={tEyebrow}
           title="مساحة عملك لإدارة المحتوى والامتحانات"
@@ -563,7 +563,7 @@ export const HomePage: React.FC = () => {
     const gradeLabel = profile ? getGradeName(profile.gradeId) : 'حدد صفك الدراسي من الملف الشخصي';
 
     return (
-      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-7 sm:py-10 space-y-10">
+      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-5 sm:py-10 space-y-6 sm:space-y-10">
         <HomeHeroBanner
           eyebrow={`مرحبًا، ${firstName} · ${gradeLabel}${bookmarksCount > 0 ? ` · ${bookmarksCount} ملف محفوظ` : ''}`}
           title="مكانك للمذاكرة اليومية في كل مادة"
@@ -573,10 +573,10 @@ export const HomePage: React.FC = () => {
         />
 
         {/* 5-Column Flat KPI Strip */}
-        <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
-          <div className="space-y-1">
+        <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 sm:gap-6 border-b border-slate-200 dark:border-slate-800 pb-5 sm:pb-6">
+          <div className="space-y-0.5 sm:space-y-1">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">متوسط درجاتك</div>
-            <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            <div className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
               {attempts.length > 0 ? `${avgScore}%` : '—'}
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -664,12 +664,12 @@ export const HomePage: React.FC = () => {
         />
 
         {/* Primary 2-Column Study Desk: Progress Chart + Continue / Next Actions */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-stretch">
           {/* Chart */}
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+          <div className="lg:col-span-7 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 mb-4 sm:mb-5">
               <div>
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">تطور درجاتك</h2>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">تطور درجاتك</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {weakestSubject
                     ? `نقطة للمراجعة: ${weakestSubject.name} (${weakestSubject.avg}%)`
@@ -685,7 +685,7 @@ export const HomePage: React.FC = () => {
             </div>
 
             {chartData.length > 0 ? (
-              <div className="h-60 w-full mt-auto" dir="ltr">
+              <div className="h-52 sm:h-60 w-full mt-auto" dir="ltr">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={chartData} margin={{top: 10, right: 16, left: -12, bottom: 0}}>
                     <defs>
@@ -732,8 +732,8 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* Action Deck: Continue, Mistakes, Live, Latest Exams */}
-          <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col gap-5">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
+          <div className="lg:col-span-5 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col gap-4 sm:gap-5">
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
               تابع مذاكرتك
             </h2>
 
@@ -872,8 +872,8 @@ export const HomePage: React.FC = () => {
         )}
 
         {/* Recent Attempts & Quick Sections */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
+          <div className="lg:col-span-7 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">آخر محاولاتك</h2>
               <Link to="/results" className="text-xs font-semibold text-[#0B57D0] dark:text-blue-400 hover:underline">
@@ -909,7 +909,7 @@ export const HomePage: React.FC = () => {
             )}
           </div>
 
-          <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+          <div className="lg:col-span-5 rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-5">
             <div className="space-y-2.5">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">أقسام المناهج والملازم</h2>
               <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
@@ -950,7 +950,7 @@ export const HomePage: React.FC = () => {
   // 3. GUEST & ADMIN EDITORIAL LANDING VIEW
   // ---------------------------------------------------------------------------
   return (
-    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-12 space-y-12">
+    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-5 sm:py-12 space-y-7 sm:space-y-12">
       <HomeHeroBanner
         eyebrow={
           user && isAdmin
@@ -982,7 +982,7 @@ export const HomePage: React.FC = () => {
       />
 
       {/* Full-width 4-column Summary Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-y border-slate-200 dark:border-slate-800 py-6">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 border-y border-slate-200 dark:border-slate-800 py-5 sm:py-6">
         <div className="space-y-1">
           <div className="text-xs text-slate-500 dark:text-slate-400">ملفات المكتبة المتاحة</div>
           <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">{libraryTotal}</div>

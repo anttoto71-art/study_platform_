@@ -654,7 +654,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                             setRejectDrafts((prev) => ({...prev, [req.uid]: e.target.value}))
                           }
                           placeholder="سبب الرفض أو ملاحظة تظهر لصاحب الطلب (اختياري)..."
-                          className="flex-1 min-w-[220px] rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                          className="w-full sm:w-auto sm:flex-1 sm:min-w-[220px] min-w-0 rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
                         />
                         <button
                           type="button"

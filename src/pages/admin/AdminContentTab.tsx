@@ -1547,7 +1547,7 @@ export const AdminContentTab: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <div className="flex-1 min-w-[240px] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="w-full sm:w-auto sm:flex-1 sm:min-w-[240px] min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-600 dark:text-slate-400">اليوم</span>
@@ -2432,7 +2432,7 @@ export const AdminContentTab: React.FC<Props> = ({
       {/* Admin-only Sync Review Modal (with Teacher Folder Matching + Backfill) */}
       {canSync && syncPlan && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
-          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-5">
+          <div className="w-full max-w-2xl max-h-[88dvh] overscroll-contain overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 shadow-2xl space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h4 className="text-base font-bold text-slate-900 dark:text-white">مراجعة نتائج مزامنة Google Drive</h4>
@@ -2468,7 +2468,7 @@ export const AdminContentTab: React.FC<Props> = ({
                         onChange={(e) =>
                           setSyncFolderChoices((prev) => ({...prev, [uf.key]: e.target.value}))
                         }
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-semibold min-w-[200px]"
+                        className="w-full sm:w-auto sm:min-w-[200px] min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
                       >
                         <option value="">ترك بدون ربط حساب معلم</option>
                         {teachers.map((t) => (

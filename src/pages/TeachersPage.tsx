@@ -625,7 +625,7 @@ export const TeachersPage: React.FC = () => {
     const bio = buildTeacherBio(teacher);
 
     return (
-      <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <main className="mx-auto max-w-5xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
         <Link
           to="/teachers"
           className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400"
@@ -711,7 +711,7 @@ export const TeachersPage: React.FC = () => {
           <div
             role="tablist"
             aria-label="محتوى المعلم"
-            className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-fit max-w-full"
+            className="flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full sm:w-fit max-w-full overflow-x-auto no-scrollbar"
           >
             <button
               type="button"
@@ -1003,7 +1003,7 @@ export const TeachersPage: React.FC = () => {
   // VIEW 1: /teachers — DIRECTORY OF ALL TEACHERS WITH ACTIVITY, BIO & PREVIEW
   // =========================================================================
   return (
-    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div className="space-y-1.5">
           <div className="flex items-baseline gap-3">

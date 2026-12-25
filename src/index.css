@@ -18,8 +18,10 @@
     font-family: var(--font-sans);
     direction: rtl;
     scroll-behavior: smooth;
+    scroll-padding-top: 5.5rem;
     overflow-x: clip;
     max-width: 100%;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
@@ -47,6 +49,23 @@
   h1, h2, h3 {
     text-wrap: balance;
   }
+
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Protected PDF watermark pattern */

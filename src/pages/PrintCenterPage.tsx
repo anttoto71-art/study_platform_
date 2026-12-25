@@ -989,7 +989,7 @@ export const PrintCenterPage: React.FC = () => {
   // =========================================================================
   if (!routeLibraryUid) {
     return (
-      <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <main className="mx-auto max-w-5xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="space-y-1.5">
             <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">
@@ -1228,7 +1228,7 @@ export const PrintCenterPage: React.FC = () => {
   const unreadForThisLib = unreadByLibrary.get(selectedLibrary.uid) || 0;
 
   return (
-    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
       {/* Back breadcrumb */}
       <div className="flex items-center justify-between gap-3">
         <Link
@@ -1385,7 +1385,7 @@ export const PrintCenterPage: React.FC = () => {
       </section>
 
       {/* Section Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+      <div className="flex flex-nowrap sm:flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 overflow-x-auto no-scrollbar max-w-full">
         {!isLibrarian && (
           <button
             type="button"
@@ -1393,13 +1393,13 @@ export const PrintCenterPage: React.FC = () => {
               setDetailTab('upload');
               scrollPageToTop();
             }}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-2 rounded-xl sm:rounded-lg px-4 py-2 min-h-[42px] text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               detailTab === 'upload'
                 ? 'bg-[#0B57D0] text-white'
                 : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
-            <FileUp className="w-4 h-4" />
+            <FileUp className="w-4 h-4 shrink-0" />
             رفع ملف للطباعة
           </button>
         )}
@@ -1409,13 +1409,13 @@ export const PrintCenterPage: React.FC = () => {
             setDetailTab('products');
             scrollPageToTop();
           }}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
+          className={`inline-flex items-center gap-2 rounded-xl sm:rounded-lg px-4 py-2 min-h-[42px] text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             detailTab === 'products'
               ? 'bg-[#0B57D0] text-white'
               : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
           }`}
         >
-          <ShoppingBag className="w-4 h-4" />
+          <ShoppingBag className="w-4 h-4 shrink-0" />
           المنتجات والأسعار ({libraryProducts.length})
         </button>
         {!isLibrarian && (
@@ -1425,13 +1425,13 @@ export const PrintCenterPage: React.FC = () => {
               setDetailTab('orders');
               scrollPageToTop();
             }}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-2 rounded-xl sm:rounded-lg px-4 py-2 min-h-[42px] text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               detailTab === 'orders'
                 ? 'bg-[#0B57D0] text-white'
                 : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
-            <Package className="w-4 h-4" />
+            <Package className="w-4 h-4 shrink-0" />
             طلباتي {activeOrderCountForLibrary > 0 ? `(${activeOrderCountForLibrary})` : ''}
           </button>
         )}

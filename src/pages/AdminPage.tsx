@@ -3427,7 +3427,7 @@ export const AdminPage: React.FC = () => {
                         onChange={(e) => setTemplateLabel(e.target.value)}
                         maxLength={60}
                         placeholder="اسم مختصر للقالب (مثال: تذكير واجب الجمعة)"
-                        className="flex-1 min-w-[200px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                        className="w-full sm:w-auto sm:flex-1 sm:min-w-[200px] min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
                       />
                       <button
                         type="button"
@@ -4678,7 +4678,7 @@ export const AdminPage: React.FC = () => {
                       onChange={(e) => setSelfNameDraft(e.target.value)}
                       maxLength={100}
                       placeholder="اكتب الاسم الجديد..."
-                      className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                      className="w-full sm:w-auto sm:flex-1 sm:min-w-[200px] min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white"
                     />
                     <button
                       type="button"
@@ -4964,7 +4964,7 @@ export const AdminPage: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <form
             onSubmit={(e) => void handleSaveStaffEdit(e)}
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 space-y-4"
+            className="w-full max-w-lg max-h-[90dvh] overscroll-contain overflow-y-auto rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>

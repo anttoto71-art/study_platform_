@@ -143,7 +143,7 @@ export const PracticePage: React.FC = () => {
 
   if (!authReady) {
     return (
-      <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <main className="mx-auto max-w-4xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
         <div className="h-10 w-48 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
         <div className="h-52 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
       </main>
@@ -168,7 +168,7 @@ export const PracticePage: React.FC = () => {
   }
 
   return (
-    <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+    <main className="mx-auto max-w-4xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1.5">
           <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">تدريب على الأخطاء</h1>

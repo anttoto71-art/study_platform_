@@ -68,7 +68,7 @@ export const ServicesPage: React.FC = () => {
   });
 
   return (
-    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-12 space-y-14">
+    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-5 sm:py-12 space-y-8 sm:space-y-14">
       {/* Intro Highlights */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-10 space-y-6">
         <div className="max-w-3xl space-y-3">

@@ -290,9 +290,9 @@ export const LibraryPage: React.FC = () => {
   };
 
   return (
-    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 space-y-8">
-      <div className="space-y-2">
-        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">
+    <main className="mx-auto max-w-7xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-8">
+      <div className="space-y-1.5 sm:space-y-2">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
           المناهج والملازم{activeSubject !== 'all' ? ` — ${activeSubject}` : ''}
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
@@ -407,10 +407,10 @@ export const LibraryPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl overflow-x-auto no-scrollbar max-w-full">
           <button
             onClick={() => navigateCategory('/library')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeCategory === 'all'
                 ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -422,7 +422,7 @@ export const LibraryPage: React.FC = () => {
             <button
               key={cat.id}
               onClick={() => navigateCategory(`/library/${cat.id}`)}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeCategory === cat.id
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'

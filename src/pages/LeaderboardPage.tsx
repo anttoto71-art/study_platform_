@@ -78,7 +78,7 @@ export const LeaderboardPage: React.FC = () => {
   }, [displayedEntries, user]);
 
   return (
-    <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+    <main className="mx-auto max-w-5xl px-4 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1.5">
           <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">لوحة الشرف</h1>

@@ -533,19 +533,19 @@ export const AdminAiControlPanel: React.FC<Props> = ({
       </div>
 
       {/* Sub-navigation Tabs (keeps the page calm & organized) */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1 sm:gap-2 border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar max-w-full">
         {(
           [
-            {id: 'keys', label: 'المفاتيح والكوتا', icon: <Activity className="w-4 h-4" />},
-            {id: 'settings', label: 'الإعدادات والحدود', icon: <ShieldCheck className="w-4 h-4" />},
-            {id: 'logs', label: `السجلات (${aiLogs.length})`, icon: <Clock className="w-4 h-4" />},
+            {id: 'keys', label: 'المفاتيح والكوتا', icon: <Activity className="w-4 h-4 shrink-0" />},
+            {id: 'settings', label: 'الإعدادات والحدود', icon: <ShieldCheck className="w-4 h-4 shrink-0" />},
+            {id: 'logs', label: `السجلات (${aiLogs.length})`, icon: <Clock className="w-4 h-4 shrink-0" />},
           ] as const
         ).map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setSubTab(t.id)}
-            className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
+            className={`inline-flex items-center gap-2 border-b-2 px-3.5 sm:px-4 py-2.5 min-h-[42px] text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
               subTab === t.id
                 ? 'border-[#0B57D0] text-[#0B57D0] dark:text-blue-400'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'

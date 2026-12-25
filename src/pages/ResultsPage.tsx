@@ -219,7 +219,7 @@ export const ResultsPage: React.FC = () => {
     const wrongObjectiveCount = detail.items.filter((it) => it.type !== 'essay' && !it.isCorrect).length;
 
     return (
-      <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 space-y-6">
+      <main className="mx-auto max-w-4xl px-4 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3 no-print">
           <Link
             to="/results"
@@ -289,7 +289,7 @@ export const ResultsPage: React.FC = () => {
           </div>
         </div>
 
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+        <section className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 sm:space-y-5">
           <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/60 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
             <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <span>نسخة مراجعة دائمة (للقراءة فقط — غير قابلة للتعديل ومتاحة معك دائمًا بدرجتك الحقيقية ووقت الحل).</span>

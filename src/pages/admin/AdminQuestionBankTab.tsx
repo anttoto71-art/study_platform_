@@ -541,7 +541,7 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-auto">
           <form
             onSubmit={(e) => void handleSave(e)}
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 space-y-4"
+            className="w-full max-w-2xl max-h-[90dvh] overscroll-contain overflow-y-auto rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">

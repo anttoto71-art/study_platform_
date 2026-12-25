@@ -1489,7 +1489,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
         <div className="space-y-4">
           {/* Toolbar: Search + View Mode + Analytics Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="relative flex-1 min-w-[220px] max-w-md">
+            <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[220px] min-w-0 max-w-md">
               <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
@@ -2553,7 +2553,7 @@ export const AdminPrintTab: React.FC<Props> = ({canEdit, actorUid, actorName, on
               <select
                 value={selectedLibUid}
                 onChange={(e) => setSelectedLibUid(e.target.value)}
-                className="flex-1 min-w-[200px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold"
+                className="w-full sm:w-auto sm:flex-1 sm:min-w-[200px] min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-semibold"
               >
                 {allLibraries.map((lib) => (
                   <option key={lib.uid} value={lib.uid}>

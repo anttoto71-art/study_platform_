@@ -11,7 +11,7 @@ export const PrivacyPage: React.FC = () => {
   });
 
   return (
-    <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-12 space-y-8">
+    <main className="mx-auto max-w-4xl px-4 sm:px-6 py-5 sm:py-12 space-y-6 sm:space-y-8">
       <div className="space-y-3">
         <Link
           to="/"

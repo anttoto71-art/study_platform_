@@ -1201,7 +1201,7 @@ export const ExamRunnerPage: React.FC = () => {
               </label>
             </div>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-nowrap sm:flex-wrap gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
             {exam.questions.map((q, idx) => {
               const isAnswered = (answers[q.id] || '').trim().length > 0;
               const isFlagged = flaggedQids.has(q.id);
@@ -1216,7 +1216,7 @@ export const ExamRunnerPage: React.FC = () => {
                       document.getElementById(`exam-q-${idx}`)?.scrollIntoView({behavior: 'smooth', block: 'center'});
                     });
                   }}
-                  className={`relative w-8 h-8 rounded-lg border text-xs font-mono font-bold tabular-nums cursor-pointer transition-colors ${
+                  className={`relative w-9 h-9 sm:w-8 sm:h-8 shrink-0 rounded-lg border text-xs font-mono font-bold tabular-nums cursor-pointer transition-colors ${
                     isFlagged
                       ? 'border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-600 dark:bg-amber-950/60 dark:text-amber-200'
                       : isAnswered
@@ -1259,7 +1259,7 @@ export const ExamRunnerPage: React.FC = () => {
             <section
               id={`exam-q-${idx}`}
               key={q.id}
-              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
+              className="rounded-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4"
             >
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1">
@@ -1398,7 +1398,7 @@ export const ExamRunnerPage: React.FC = () => {
                           key={`${q.id}_${optIdx}_${opt}`}
                           type="button"
                           onClick={() => updateAnswer(q.id, opt)}
-                          className={`text-right rounded-lg border px-4 py-3 text-sm font-medium transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                          className={`text-right rounded-xl sm:rounded-lg border px-4 py-3.5 sm:py-3 min-h-[48px] text-sm font-medium transition-colors cursor-pointer flex items-center justify-between gap-2 active:scale-[0.99] ${
                             selected
                               ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:border-blue-500 dark:text-blue-300 font-semibold'
                               : 'border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -1427,24 +1427,24 @@ export const ExamRunnerPage: React.FC = () => {
                         <span className="font-mono text-xs text-slate-500 tabular-nums">{itemIdx + 1}.</span>
                         <span>{itemText}</span>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => moveOrderItem(q, itemIdx, -1)}
                           disabled={itemIdx === 0}
-                          className="p-1.5 rounded border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 disabled:opacity-30 cursor-pointer"
+                          className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 disabled:opacity-30 cursor-pointer"
                           aria-label="تحريك لأعلى"
                         >
-                          <ArrowUp className="w-3.5 h-3.5" />
+                          <ArrowUp className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => moveOrderItem(q, itemIdx, 1)}
                           disabled={itemIdx === orderItems.length - 1}
-                          className="p-1.5 rounded border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 disabled:opacity-30 cursor-pointer"
+                          className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 disabled:opacity-30 cursor-pointer"
                           aria-label="تحريك لأسفل"
                         >
-                          <ArrowDown className="w-3.5 h-3.5" />
+                          <ArrowDown className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                         </button>
                       </div>
                     </div>

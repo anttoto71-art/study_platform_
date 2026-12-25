@@ -1505,7 +1505,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       )}
 
       {/* Minimal Toast Queue */}
-      <div className="fixed bottom-4 left-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm">
+      <div className="fixed bottom-[calc(0.75rem+var(--mobile-nav-bottom-offset,0px))] lg:bottom-4 inset-x-3 sm:inset-x-auto sm:left-4 z-50 flex flex-col gap-2 pointer-events-none sm:max-w-sm">
         {toasts.map((t) => (
           <div
             key={t.id}

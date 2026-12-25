@@ -245,21 +245,21 @@ export const TimedExamBanner: React.FC = () => {
         return (
           <div
             key={`exam-${exam.id}`}
-            className={`border-b px-4 py-1.5 sm:py-2 text-xs sm:text-sm ${
+            className={`border-b px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm ${
               isLive
                 ? 'border-emerald-700/40 bg-emerald-700 text-white'
                 : 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/95 dark:text-amber-100'
             }`}
           >
-            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
                 {isLive ? (
-                  <Timer className="h-4 w-4 shrink-0 animate-pulse" />
+                  <Timer className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 animate-pulse" />
                 ) : (
-                  <Clock className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                  <Clock className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 text-amber-700 dark:text-amber-400" />
                 )}
-                <div className="min-w-0 truncate">
-                  <span className="font-bold">
+                <div className="min-w-0 truncate leading-tight">
+                  <span className="font-bold hidden sm:inline">
                     {isLive
                       ? isAdmin
                         ? 'جاري الآن (مراقبة): '
@@ -267,7 +267,7 @@ export const TimedExamBanner: React.FC = () => {
                       : 'امتحان مؤقت قادم: '}
                   </span>
                   <span className="font-semibold">{exam.title}</span>
-                  <span className="opacity-85">
+                  <span className="opacity-85 hidden md:inline">
                     {' '}
                     ({exam.subject}
                     {studentGradeId === null ? ` · ${getGradeShort(exam.gradeId)}` : ''})
@@ -275,38 +275,40 @@ export const TimedExamBanner: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 <div
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] sm:text-xs font-bold tabular-nums whitespace-nowrap ${
                     isLive
                       ? 'bg-white/20 text-white'
                       : 'bg-amber-200/80 text-amber-950 dark:bg-amber-900/60 dark:text-amber-100'
                   }`}
                 >
-                  <span>{isLive ? 'يُغلق خلال' : 'يبدأ خلال'}</span>
+                  <span className="hidden sm:inline">{isLive ? 'يُغلق خلال' : 'يبدأ خلال'}</span>
                   <span dir="ltr">{formatLiveDiff(remainingMs)}</span>
                 </div>
 
                 {isAdmin ? (
                   <Link
                     to={`/admin?tab=monitor&exam=${exam.id}`}
-                    className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-bold transition whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 sm:px-3 py-1 min-h-[32px] text-[11px] sm:text-xs font-bold transition whitespace-nowrap ${
                       isLive
                         ? 'bg-white text-emerald-800 hover:bg-emerald-50'
                         : 'bg-amber-900 text-white hover:bg-amber-800 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400'
                     }`}
                   >
-                    <Eye className="h-3.5 w-3.5" />
-                    {isLive ? 'مراقبة مباشرة' : 'تجهيز المراقبة'}
+                    <Eye className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden sm:inline">{isLive ? 'مراقبة مباشرة' : 'تجهيز المراقبة'}</span>
+                    <span className="sm:hidden">{isLive ? 'مراقبة' : 'تجهيز'}</span>
                   </Link>
                 ) : (
                   isLive && (
                     <Link
                       to={`/exams/${exam.id}`}
-                      className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-1 text-xs font-bold text-emerald-800 transition hover:bg-emerald-50 whitespace-nowrap"
+                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 sm:px-3 py-1 min-h-[32px] text-[11px] sm:text-xs font-bold text-emerald-800 transition hover:bg-emerald-50 whitespace-nowrap"
                     >
-                      دخول الامتحان الآن
-                      <ArrowLeft className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">دخول الامتحان الآن</span>
+                      <span className="sm:hidden">دخول</span>
+                      <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
                     </Link>
                   )
                 )}
@@ -323,25 +325,25 @@ export const TimedExamBanner: React.FC = () => {
         return (
           <div
             key={`live-${session.id}`}
-            className={`border-b px-4 py-1.5 sm:py-2 text-xs sm:text-sm ${
+            className={`border-b px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm ${
               isLive
                 ? 'border-red-700/40 bg-red-600 text-white'
                 : 'border-blue-200 bg-blue-50 text-blue-950 dark:border-blue-800/70 dark:bg-blue-950/95 dark:text-blue-100'
             }`}
           >
-            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
                 {isLive ? (
-                  <Radio className="h-4 w-4 shrink-0 animate-pulse" />
+                  <Radio className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 animate-pulse" />
                 ) : (
-                  <Video className="h-4 w-4 shrink-0 text-[#0B57D0] dark:text-blue-400" />
+                  <Video className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 text-[#0B57D0] dark:text-blue-400" />
                 )}
-                <div className="min-w-0 truncate">
-                  <span className="font-bold">
+                <div className="min-w-0 truncate leading-tight">
+                  <span className="font-bold hidden sm:inline">
                     {isLive ? 'حصة مباشرة الآن: ' : 'حصة مباشرة قادمة: '}
                   </span>
                   <span className="font-semibold">{session.title}</span>
-                  <span className="opacity-85">
+                  <span className="opacity-85 hidden md:inline">
                     {' '}
                     ({session.subject}
                     {studentGradeId === null && session.gradeId > 0
@@ -352,24 +354,25 @@ export const TimedExamBanner: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 {!isLive && scheduledMs > nowMs && (
-                  <div className="inline-flex items-center gap-1.5 rounded-md bg-blue-200/70 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-blue-950 dark:bg-blue-900/60 dark:text-blue-100">
-                    <span>تبدأ خلال</span>
+                  <div className="inline-flex items-center gap-1 rounded-md bg-blue-200/70 px-2 py-0.5 font-mono text-[11px] sm:text-xs font-bold tabular-nums text-blue-950 dark:bg-blue-900/60 dark:text-blue-100 whitespace-nowrap">
+                    <span className="hidden sm:inline">تبدأ خلال</span>
                     <span dir="ltr">{formatLiveDiff(remainingMs)}</span>
                   </div>
                 )}
 
                 <Link
                   to="/live"
-                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-bold transition whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 sm:px-3 py-1 min-h-[32px] text-[11px] sm:text-xs font-bold transition whitespace-nowrap ${
                     isLive
                       ? 'bg-white text-red-700 hover:bg-red-50'
                       : 'bg-[#0B57D0] text-white hover:bg-[#0842A0]'
                   }`}
                 >
-                  {isLive ? 'دخول الحصة الآن' : 'عرض الحصة'}
-                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{isLive ? 'دخول الحصة الآن' : 'عرض الحصة'}</span>
+                  <span className="sm:hidden">{isLive ? 'دخول' : 'عرض'}</span>
+                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
                 </Link>
               </div>
             </div>

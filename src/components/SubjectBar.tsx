@@ -36,12 +36,12 @@ export const SubjectBar: React.FC<SubjectBarProps> = ({
   return (
     <div className="space-y-2">
       {label && <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">{label}</div>}
-      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg w-full sm:w-fit max-w-full overflow-x-auto">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl w-full sm:w-fit max-w-full overflow-x-auto no-scrollbar">
         {showAll && (
           <button
             type="button"
             onClick={() => onSelect('all')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               selectedSubject === 'all'
                 ? 'bg-[#0B57D0] text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -57,7 +57,7 @@ export const SubjectBar: React.FC<SubjectBarProps> = ({
               key={sub}
               type="button"
               onClick={() => onSelect(sub)}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 active
                   ? 'bg-[#0B57D0] text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'

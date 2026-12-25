@@ -90,16 +90,16 @@ export const SectionUpdateAlert: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="mx-auto max-w-6xl px-3 sm:px-6 pt-3 no-print"
+      className="mx-auto max-w-6xl px-3 sm:px-6 pt-2.5 sm:pt-3 no-print"
     >
       <div
-        className={`relative flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-sm transition-all ${style.wrapper}`}
+        className={`relative flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 rounded-2xl border px-3 py-2.5 sm:px-4 sm:py-3 shadow-sm transition-all ${style.wrapper}`}
       >
-        <div className="flex items-start gap-3 min-w-0 flex-1">
+        <div className="flex items-start gap-2.5 sm:gap-3 min-w-0 flex-1">
           <span
-            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl shadow-xs ${style.iconWrap}`}
+            className={`inline-flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl shadow-xs ${style.iconWrap}`}
           >
-            <Icon className={`w-4.5 h-4.5 ${activeAlert.hasLiveNow ? 'animate-pulse' : ''}`} />
+            <Icon className={`w-4 h-4 sm:w-4.5 sm:h-4.5 ${activeAlert.hasLiveNow ? 'animate-pulse' : ''}`} />
           </span>
 
           <div className="min-w-0 flex-1 space-y-1">
@@ -117,7 +117,7 @@ export const SectionUpdateAlert: React.FC = () => {
                 {activeAlert.items.map((item) => (
                   <span
                     key={item.id}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold max-w-[260px] truncate ${
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold max-w-full sm:max-w-[260px] truncate ${
                       item.isLive
                         ? 'bg-red-600 text-white'
                         : style.badge
@@ -137,12 +137,12 @@ export const SectionUpdateAlert: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+        <div className="flex items-center justify-end gap-2 shrink-0 w-full sm:w-auto pt-1 sm:pt-0">
           {activeAlert.actionTo && activeAlert.actionLabel && (
             <Link
               to={activeAlert.actionTo}
               onClick={dismissAlert}
-              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${style.button}`}
+              className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 rounded-lg px-3 py-2 min-h-[38px] text-xs font-bold whitespace-nowrap transition-colors ${style.button}`}
             >
               {activeAlert.actionLabel}
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -151,7 +151,7 @@ export const SectionUpdateAlert: React.FC = () => {
           <button
             type="button"
             onClick={dismissAlert}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300/80 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-900 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300/80 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2 min-h-[38px] text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-900 cursor-pointer"
           >
             فهمت
           </button>
@@ -159,7 +159,7 @@ export const SectionUpdateAlert: React.FC = () => {
             type="button"
             onClick={dismissAlert}
             aria-label="إغلاق التنبيه"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
