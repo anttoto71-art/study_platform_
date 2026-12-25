@@ -34,4 +34,11 @@ try {
   // Ignore restricted WebView environments
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+try {
+  createRoot(document.getElementById('root')!).render(<App />);
+} catch (err) {
+  const showFallback = (window as unknown as {__manasaShowFallback?: (e?: unknown) => void}).__manasaShowFallback;
+  if (typeof showFallback === 'function') {
+    showFallback(err);
+  }
+}
