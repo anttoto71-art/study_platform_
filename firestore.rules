@@ -1319,7 +1319,7 @@ service cloud.firestore {
     match /exams/{examId} {
       allow get: if isValidId(examId) && (
         isViewerOrAdmin() ||
-        (isActiveTeacher() && resource.data.createdBy == request.auth.uid) ||
+        (isActiveTeacher() && (resource.data.createdBy == request.auth.uid || ('teacherUid' in resource.data && resource.data.teacherUid == request.auth.uid))) ||
         (resource.data.isPublished == true && (
           !('visibility' in resource.data) ||
           resource.data.visibility != 'teacher_students' ||
@@ -1329,7 +1329,7 @@ service cloud.firestore {
           ))
         ))
       );
-      allow list: if resource.data.isPublished == true || isViewerOrAdmin() || (isActiveTeacher() && resource.data.createdBy == request.auth.uid);
+      allow list: if resource.data.isPublished == true || isViewerOrAdmin() || (isActiveTeacher() && (resource.data.createdBy == request.auth.uid || ('teacherUid' in resource.data && resource.data.teacherUid == request.auth.uid)));
       allow create: if isValidId(examId) && isValidExam(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
         isFullAdmin() ||
         (isActiveTeacher() && (!teacherRequiresApproval() || incoming().isPublished == false))

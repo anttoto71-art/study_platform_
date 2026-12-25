@@ -74,6 +74,7 @@ import {
   uploadPrintFileViaServerResumable,
 } from '../utils/googleDrive';
 import {useSEO} from '../utils/seo';
+import {StaffPrintMobileRail} from '../components/StaffPrintMobileRail';
 
 type DetailTab = 'upload' | 'products' | 'orders';
 
@@ -233,6 +234,7 @@ export const PrintCenterPage: React.FC = () => {
     adminRole,
     isLibrarian,
     isFullAdmin,
+    isStaff,
     publicStaff,
     adminDisplayName,
     libraryInfo,
@@ -988,7 +990,13 @@ export const PrintCenterPage: React.FC = () => {
   // =========================================================================
   if (!routeLibraryUid) {
     return (
-      <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <>
+        {isStaff && <StaffPrintMobileRail />}
+        <main
+          className={`mx-auto max-w-5xl py-8 sm:py-10 space-y-6 ${
+            isStaff ? 'pl-[56px] pr-3 sm:pl-[60px] sm:pr-4 md:px-6' : 'px-4 sm:px-6'
+          }`}
+        >
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="space-y-1.5">
             <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white">
@@ -1186,6 +1194,7 @@ export const PrintCenterPage: React.FC = () => {
         )}
 
       </main>
+      </>
     );
   }
 
@@ -1227,7 +1236,13 @@ export const PrintCenterPage: React.FC = () => {
   const unreadForThisLib = unreadByLibrary.get(selectedLibrary.uid) || 0;
 
   return (
-    <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+    <>
+      {isStaff && <StaffPrintMobileRail />}
+      <main
+        className={`mx-auto max-w-6xl py-8 sm:py-10 space-y-6 ${
+          isStaff ? 'pl-[56px] pr-3 sm:pl-[60px] sm:pr-4 md:px-6' : 'px-4 sm:px-6'
+        }`}
+      >
       {/* Back breadcrumb */}
       <div className="flex items-center justify-between gap-3">
         <Link
@@ -2162,5 +2177,6 @@ export const PrintCenterPage: React.FC = () => {
       )}
 
     </main>
+    </>
   );
 };

@@ -20,21 +20,31 @@ export interface ParsedDocxExam {
 }
 
 export function detectGradeIdFromArabic(raw: string): number | null {
-  const n = normalizeArabicSearch(raw).replace(/[_-]+/g, ' ');
+  const n = normalizeArabicSearch(normalizeDigits(raw)).replace(/[_|،,–—\-\\/:()[\]]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!n) return null;
-  if (/(?:(?:اول|اولي|1)\s*(?:ال)?اعداد|\ba\s*1\b|\bg\s*7\b|صف\s*7\b)/.test(n)) return 7;
-  if (/(?:(?:ثاني|ثانيه|تاني|تانيه|2)\s*(?:ال)?اعداد|\ba\s*2\b|\bg\s*8\b|صف\s*8\b)/.test(n)) return 8;
-  if (/(?:(?:ثالث|ثالثه|تالت|تالته|3)\s*(?:ال)?اعداد|\ba\s*3\b|\bg\s*9\b|صف\s*9\b)/.test(n)) return 9;
-  if (/(?:(?:رابع|رابعه|4)\s*(?:ال)?ابتدا|\bb\s*4\b|\bg\s*4\b|صف\s*4\b)/.test(n)) return 4;
-  if (/(?:(?:خامس|خامسه|5)\s*(?:ال)?ابتدا|\bb\s*5\b|\bg\s*5\b|صف\s*5\b)/.test(n)) return 5;
-  if (/(?:(?:سادس|سادسه|6)\s*(?:ال)?ابتدا|\bb\s*6\b|\bg\s*6\b|صف\s*6\b)/.test(n)) return 6;
-  // Shorter grade hints (e.g. "الصف الرابع" without stage word)
-  if (/الصف\s*(?:ال)?اول(?:\s|$)/.test(n) && n.includes('اعداد')) return 7;
-  if (/الصف\s*(?:ال)?ثاني(?:\s|$)/.test(n) && n.includes('اعداد')) return 8;
-  if (/الصف\s*(?:ال)?ثالث(?:\s|$)/.test(n) && n.includes('اعداد')) return 9;
-  if (/الصف\s*(?:ال)?رابع(?:\s|$)/.test(n)) return 4;
-  if (/الصف\s*(?:ال)?خامس(?:\s|$)/.test(n)) return 5;
-  if (/الصف\s*(?:ال)?سادس(?:\s|$)/.test(n)) return 6;
+  const padded = ` ${n} `;
+  const hasPrep = /(?:اعداد|م\s+اعداد|\bprep(?:aratory)?\b)/.test(n);
+  const hasPrim = /(?:ابتدا|\bprim(?:ary)?\b|\belem(?:entary)?\b)/.test(n);
+
+  // Explicit stage + ordinal/number (tolerant to separators and Arabic word boundaries)
+  if (/(?:(?:الاول|اول|اولي|1)\s*(?:ال)?اعداد|\s(?:1\s*ع|ع\s*1|a\s*1|g\s*7|grade\s*7|prep\s*1|صف\s*7|اولي\s*ع|اول\s*ع)\s)/.test(padded)) return 7;
+  if (/(?:(?:الثاني|ثاني|ثانيه|تاني|تانيه|2)\s*(?:ال)?اعداد|\s(?:2\s*ع|ع\s*2|a\s*2|g\s*8|grade\s*8|prep\s*2|صف\s*8|ثانيه\s*ع|تانيه\s*ع|ثاني\s*ع|تاني\s*ع)\s)/.test(padded)) return 8;
+  if (/(?:(?:الثالث|ثالث|ثالثه|تالت|تالته|3)\s*(?:ال)?اعداد|\s(?:3\s*ع|ع\s*3|a\s*3|g\s*9|grade\s*9|prep\s*3|صف\s*9|ثالثه\s*ع|تالته\s*ع|ثالث\s*ع|تالت\s*ع)\s)/.test(padded)) return 9;
+  if (/(?:(?:الرابع|رابع|رابعه|4)\s*(?:ال)?ابتدا|\s(?:4\s*ب|ب\s*4|b\s*4|g\s*4|grade\s*4|prim\s*4|صف\s*4|رابعه\s*ب|رابع\s*ب)\s)/.test(padded)) return 4;
+  if (/(?:(?:الخامس|خامس|خامسه|5)\s*(?:ال)?ابتدا|\s(?:5\s*ب|ب\s*5|b\s*5|g\s*5|grade\s*5|prim\s*5|صف\s*5|خامسه\s*ب|خامس\s*ب)\s)/.test(padded)) return 5;
+  if (/(?:(?:السادس|سادس|سادسه|6)\s*(?:ال)?ابتدا|\s(?:6\s*ب|ب\s*6|b\s*6|g\s*6|grade\s*6|prim\s*6|صف\s*6|سادسه\s*ب|سادس\s*ب)\s)/.test(padded)) return 6;
+
+  // "الصف ..." variants where the stage word may be further away in the same line/table row
+  if (hasPrep) {
+    if (/(?:الصف\s*(?:ال)?اول|\s(?:اولي|اول|1)\s)/.test(padded)) return 7;
+    if (/(?:الصف\s*(?:ال)?ثاني|\s(?:ثانيه|تانيه|تاني|ثاني|2)\s)/.test(padded)) return 8;
+    if (/(?:الصف\s*(?:ال)?ثالث|\s(?:ثالثه|تالته|تالت|ثالث|3)\s)/.test(padded)) return 9;
+  }
+  if (hasPrim || /(?:^|\s)(?:الصف|صف)\s*(?:ال)?(?:رابع|خامس|سادس)/.test(n)) {
+    if (/(?:رابع|رابعه|\s4\s)/.test(padded)) return 4;
+    if (/(?:خامس|خامسه|\s5\s)/.test(padded)) return 5;
+    if (/(?:سادس|سادسه|\s6\s)/.test(padded)) return 6;
+  }
   return null;
 }
 
@@ -47,9 +57,13 @@ function detectTermFromText(raw: string): string {
 
 function detectAcademicYearFromText(raw: string): string {
   const d = normalizeDigits(raw);
-  const rangeMatch = d.match(/(20\d{2})\s*[/\-–—]\s*(20\d{2})/);
-  if (rangeMatch) return `${rangeMatch[1]}/${rangeMatch[2]}`;
-  const singleMatch = d.match(/(?:العام\s+الدراسي|لسنه|لعام|سنه)\s*[:\-–—]?\s*(20\d{2})/);
+  const fullRange = d.match(/(20\d{2})\s*[/\\\-–—]\s*(20\d{2})/);
+  if (fullRange) return `${fullRange[1]}/${fullRange[2]}`;
+  const shortSecond = d.match(/(20\d{2})\s*[/\\\-–—]\s*(\d{2})\b/);
+  if (shortSecond) return `${shortSecond[1]}/20${shortSecond[2]}`;
+  const bothShort = d.match(/(?:العام\s*الدراسي|للعام|عام|سنه|لسنه)\s*[:\-–—]?\s*(\d{2})\s*[/\\\-–—]\s*(\d{2})\b/);
+  if (bothShort) return `20${bothShort[1]}/20${bothShort[2]}`;
+  const singleMatch = d.match(/(?:العام\s+الدراسي|للعام\s+الدراسي|لسنه|لعام|سنه)\s*[:\-–—]?\s*(20\d{2})/);
   if (singleMatch) return singleMatch[1];
   return '';
 }
@@ -472,9 +486,15 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
             error?: string;
           };
           if (data.ok && Array.isArray(data.questions) && data.questions.length > 0) {
+            const metaSnippet = `${rawText.slice(0, 1000)} | ${file.name.replace(/\.docx$/i, '').replace(/[_-]+/g, ' ')}`;
             return {
               title: data.title,
               subject: data.subject,
+              gradeId: detectGradeIdFromArabic(metaSnippet),
+              term: detectTermFromText(metaSnippet),
+              academicYear: detectAcademicYearFromText(metaSnippet),
+              examType: detectExamTypeFromHeader(metaSnippet),
+              headerText: rawText.slice(0, 300).replace(/\s+/g, ' ').trim(),
               durationMinutes: data.durationMinutes,
               questions: data.questions,
               totalMarks: data.totalMarks,
@@ -560,34 +580,53 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
 
   const bodyLines = richLines.slice(0, bodyEndIdx);
 
-  // Extract metadata before first question / section heading / table question
+  // Helper to identify exam metadata tables (very common at the top of Egyptian Word exams)
+  const isMetadataTableRow = (cells: string[]): boolean => {
+    const joined = normalizeArabicSearch(cells.join(' '));
+    return /(?:الصف|الماده|ماده|الزمن|المده|الوقت|الدرجه|الفصل\s*الدراسي|الترم|العام\s*الدراسي|اسم\s*الطالب|الاستاذ|اعداد|مدرسه|اداره|مديريه|محافظه|وزاره|امتحان|اختبار|نموذج)/.test(
+      joined,
+    );
+  };
+
+  // Extract metadata before first question / section heading / non-metadata table question
   let firstQuestionIdx = bodyLines.findIndex((l) => {
     const plain = normalizeDigits(stripFormatMarkers(l.text));
-    return (
-      QUESTION_START_RE.test(plain) ||
-      isSectionHeadingLine(plain) ||
-      Boolean(l.tableCells && l.tableCells.length >= 2)
-    );
+    if (l.tableCells && l.tableCells.length >= 2) {
+      return !isMetadataTableRow(l.tableCells);
+    }
+    return QUESTION_START_RE.test(plain) || isSectionHeadingLine(plain);
   });
   if (firstQuestionIdx === -1) firstQuestionIdx = 0;
 
+  // Always include top metadata lines (and fallback-scan first 12 lines so headers after a section mark aren't lost)
   const head = bodyLines.slice(0, firstQuestionIdx).map((l) => normalizeDigits(stripFormatMarkers(l.text)));
-  const headerText = head.filter((h) => h && !isPlaceholderLine(h) && !/^(الاسم|اسم الطالب)\s*[:\-–—]/.test(h)).join(' | ');
-  const combinedHint = `${headerText} | ${file.name.replace(/\.docx$/i, '').replace(/[_-]+/g, ' ')}`;
+  const fallbackHead = bodyLines
+    .slice(0, Math.min(12, bodyLines.length))
+    .map((l) => normalizeDigits(stripFormatMarkers(l.text)));
+  const headerText = head
+    .filter((h) => h && !isPlaceholderLine(h) && !/^(الاسم|اسم الطالب)\s*[:\-–—]/.test(h))
+    .join(' | ');
+  const fileBaseHint = file.name.replace(/\.docx$/i, '').replace(/[_-]+/g, ' ');
+  const combinedHint = `${headerText} | ${fallbackHead.join(' | ')} | ${fileBaseHint}`;
   let detectedTitleFromHeader = '';
   let term = '';
   let academicYear = '';
   let gradeId: number | null = null;
   let examType: ExamType | null = null;
-  for (const h of head) {
-    if (!h || isPlaceholderLine(h)) continue;
-    // Skip student info fill-in line ("الاسم: ... الفصل: ... التاريخ: ...")
-    if (/^(الاسم|اسم الطالب)\s*[:\-–—]/.test(h)) continue;
+  const extractMetaFromLine = (h: string, allowTitle: boolean) => {
+    if (!h || isPlaceholderLine(h)) return;
+    if (/^(الاسم|اسم الطالب)\s*[:\-–—]/.test(h)) return;
 
-    if (!subject && /^(المادة|مادة)\s*[:\-–—]/.test(h)) {
-      subject = h.replace(/^(المادة|مادة)\s*[:\-–—]\s*/, '').slice(0, 60);
-    } else if (!subject && /\s*[–\-|]\s*الصف\s+/.test(h)) {
-      subject = h.split(/\s*[–\-|]\s*/)[0].trim().slice(0, 60);
+    if (!subject) {
+      const subjLabelMatch = h.match(/(?:^|\|\s*)(?:المادة|مادة)\s*[:\-–—]\s*([^|]+)/);
+      if (subjLabelMatch) {
+        subject = subjLabelMatch[1].trim().slice(0, 60);
+      } else if (/\s*[–\-|]\s*الصف\s+/.test(h)) {
+        const candidate = h.split(/\s*[–\-|]\s*/)[0].trim();
+        if (candidate && !/^(ادارة|إدارة|مديرية|محافظة|وزارة|مدرسة|اعداد|إعداد|امتحان|اختبار|نموذج)/.test(candidate)) {
+          subject = candidate.slice(0, 60);
+        }
+      }
     }
 
     if (gradeId === null) {
@@ -603,18 +642,31 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
       examType = detectExamTypeFromHeader(h);
     }
 
-    if (!detectedTitleFromHeader && /(?:نموذج\s+امتحان|امتحان\s+|اختبار\s+)/.test(h)) {
+    if (allowTitle && !detectedTitleFromHeader && /(?:نموذج\s+امتحان|امتحان\s+|اختبار\s+)/.test(h)) {
       detectedTitleFromHeader = h.split(/\s*[–\-|]\s*وفق\s+مواصفات/)[0].trim().slice(0, 120);
     }
 
     if (h.includes('دقيق') || h.includes('ساع') || h.includes('المدة') || h.includes('الزمن')) {
-      const timeSegMatch = h.match(/(?:الزمن|المدة|الوقت)\s*[:\-–—]\s*([^|]+?)(?=\s+(?:الدرج[ةه]|درج[ةه]|التاريخ|الفصل|الاسم)|$)/);
-      durationMinutes = parseArabicDuration(timeSegMatch ? timeSegMatch[1] : h);
+      const timeSegMatch = h.match(
+        /(?:الزمن|المدة|الوقت)\s*[:\-–—|]?\s*([^|]+?)(?=\s+(?:الدرج[ةه]|درج[ةه]|التاريخ|الفصل|الاسم|الصف|الماد[ةه])|$)/,
+      );
+      const parsedDur = parseArabicDuration(timeSegMatch ? timeSegMatch[1] : h);
+      if (parsedDur >= 5 && parsedDur <= 300) {
+        durationMinutes = parsedDur;
+      }
     }
 
     if (headerTotalMarks === null) {
-      const tm = h.match(/الدرج[ةه]\s+الكلي[ةه]\s*[:\-–—]?\s*(\d+(?:\.\d+)?)/);
+      const tm = h.match(/الدرج[ةه]\s+الكلي[ةه]\s*[:\-–—|]?\s*(\d+(?:\.\d+)?)/);
       if (tm) headerTotalMarks = Number(tm[1]);
+    }
+  };
+  for (const h of head) {
+    extractMetaFromLine(h, true);
+  }
+  for (const h of fallbackHead) {
+    if (gradeId === null || !term || !academicYear || examType === null || !subject) {
+      extractMetaFromLine(h, false);
     }
   }
   if (gradeId === null) gradeId = detectGradeIdFromArabic(combinedHint);
@@ -624,7 +676,14 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
   if (detectedTitleFromHeader) {
     title = detectedTitleFromHeader;
   }
-  if (!subject && head[0] && head[0].length < 40 && !/^(الاسم|الزمن|المدة|الفصل الدراسي)/.test(head[0])) {
+  if (
+    !subject &&
+    head[0] &&
+    head[0].length < 40 &&
+    !/^(الاسم|الزمن|المدة|الفصل الدراسي|الصف|إدارة|ادارة|مديرية|محافظة|وزارة|مدرسة|إعداد|اعداد|الأستاذ|الاستاذ|العام الدراسي)/.test(
+      head[0],
+    )
+  ) {
     subject = head[0].replace(/^(المادة|الصف)\s*[:\-–—]\s*/i, '').slice(0, 60);
   }
 

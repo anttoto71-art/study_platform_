@@ -183,7 +183,7 @@ export const FloatingLibraryChat: React.FC = () => {
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="fixed bottom-[calc(1.25rem+var(--mobile-nav-bottom-offset,0px))] lg:bottom-5 left-5 z-40 inline-flex h-14 w-14 items-center justify-center rounded-full bg-[#0B57D0] text-white shadow-lg hover:bg-[#0842A0] active:scale-95 transition-[bottom,transform,background-color] duration-250 ease-out cursor-pointer"
+        className="fixed bottom-[calc(1.25rem+var(--mobile-nav-bottom-offset,0px))] lg:bottom-5 left-14 md:left-5 z-40 inline-flex h-14 w-14 items-center justify-center rounded-full bg-[#0B57D0] text-white shadow-lg hover:bg-[#0842A0] active:scale-95 transition-[bottom,transform,background-color] duration-250 ease-out cursor-pointer"
         aria-label={open ? 'إغلاق المحادثات' : 'فتح محادثات المكتبة'}
         title="محادثات المكتبة"
       >
