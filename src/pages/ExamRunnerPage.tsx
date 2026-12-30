@@ -14,13 +14,14 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import {authedFetch, db, makeSafeId} from '../lib/firebase';
+import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
   getExamTypeLabel,
   getGradeName,
   type AttemptItem,
   type Exam,
+  type ExamAttempt,
   type ExamQuestion,
   type QuestionReportReason,
 } from '../types';
@@ -35,8 +36,15 @@ import {
   markQuotaExhausted,
   recordFirestoreUsage,
 } from '../utils/firestoreUsageTracker';
-import {syncPublicLeaderboardEntry} from '../utils/publicPreviews';
+import {
+  computeAttemptScoreSummary,
+  computeRandomBackoffDelayMs,
+  processAttemptEssayGrading,
+  syncLeaderboardFromCompletedAttempts,
+} from '../utils/essayGrading';
+import {enqueueOfflineAttempt, isLikelyNetworkError} from '../utils/offlineExamQueue';
 import {GuestTrialExam} from '../components/GuestTrialExam';
+import {TeacherExamPreview} from '../components/TeacherExamPreview';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -51,7 +59,8 @@ interface SpeechRecognitionInstance {
 export const ExamRunnerPage: React.FC = () => {
   const {examId} = useParams<{examId: string}>();
   const navigate = useNavigate();
-  const {user, authReady, profile, needsProfileCompletion, isAdmin, settings, loginWithGoogle, showToast} = useApp();
+  const {user, authReady, profile, needsProfileCompletion, isAdmin, isFullAdmin, isTeacher, settings, loginWithGoogle, showToast} = useApp();
+  const isTeacherOrAdmin = isTeacher || isAdmin;
 
   const [exam, setExam] = useState<Exam | null>(null);
   const [loading, setLoading] = useState(true);
@@ -172,7 +181,7 @@ export const ExamRunnerPage: React.FC = () => {
               const qtype = q?.type || 'essay';
               const rawOptions = Array.isArray(q?.options) ? q.options.map((o) => String(o ?? '')).filter(Boolean) : [];
               const options =
-                raw.shuffleOptions && qtype === 'mcq' && rawOptions.length > 1
+                !isTeacherOrAdmin && raw.shuffleOptions && qtype === 'mcq' && rawOptions.length > 1
                   ? seededShuffle(rawOptions, `${seedBase}_opt_${qid}`)
                   : rawOptions;
               return {
@@ -187,16 +196,16 @@ export const ExamRunnerPage: React.FC = () => {
               };
             })
           : [];
-        if (raw.shuffleQuestions && safeQuestions.length > 1) {
+        if (!isTeacherOrAdmin && raw.shuffleQuestions && safeQuestions.length > 1) {
           safeQuestions = seededShuffle(safeQuestions, `${seedBase}_qs`);
         }
         const ex: Exam = {id: snap.id, ...raw, questions: safeQuestions};
         if (!active) return;
-        if (!isAdmin && ex.isPublished === false) {
+        if (!isTeacherOrAdmin && ex.isPublished === false) {
           setErrorText('هذا الامتحان غير منشور حاليًا.');
           return;
         }
-        if (user && !isAdmin && profile && ex.gradeId !== profile.gradeId) {
+        if (user && !isTeacherOrAdmin && profile && ex.gradeId !== profile.gradeId) {
           setErrorText(
             `هذا الامتحان مخصص لـ ${getGradeName(ex.gradeId)} وليس لصفّك الدراسي (${getGradeName(profile.gradeId)}).`,
           );
@@ -205,8 +214,16 @@ export const ExamRunnerPage: React.FC = () => {
         setExam(ex);
 
         // Initialize order questions default list
-        const localDraft = getLocalDraft(examId);
+        const localDraft = isTeacherOrAdmin ? {} : getLocalDraft(examId);
         let mergedAnswers: Record<string, string> = {...localDraft};
+
+        if (isTeacherOrAdmin) {
+          if (active) {
+            setTimedGate(null);
+            setOpenedAtMs(null);
+          }
+          return;
+        }
 
         if (user?.emailVerified && !needsProfileCompletion && !isAdmin) {
           const openKey = makeSafeId(`${user.uid}_${examId}`);
@@ -333,7 +350,7 @@ export const ExamRunnerPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [examId, authReady, user, isAdmin, profile, needsProfileCompletion]);
+  }, [examId, authReady, user, isAdmin, isTeacherOrAdmin, profile, needsProfileCompletion]);
 
   // Warn before leaving page with active answers
   useEffect(() => {
@@ -517,6 +534,21 @@ export const ExamRunnerPage: React.FC = () => {
         const studentAnswer = (answers[q.id] || '').trim();
 
         if (q.type === 'essay') {
+          if (!studentAnswer) {
+            return {
+              questionId: q.id,
+              type: q.type,
+              prompt: q.prompt,
+              options: q.options,
+              studentAnswer: '',
+              correctAnswer: q.correctAnswer,
+              maxMarks: q.marks,
+              earnedMarks: 0,
+              feedback: 'لم تتم الإجابة على هذا السؤال.',
+              source: 'local',
+              isCorrect: false,
+            };
+          }
           essayQuestionsToGrade.push({
             questionId: q.id,
             prompt: q.prompt,
@@ -534,8 +566,8 @@ export const ExamRunnerPage: React.FC = () => {
             maxMarks: q.marks,
             earnedMarks: 0,
             feedback: settings.aiGradingEnabled
-              ? 'جاري تصحيح السؤال المقالي بالذكاء الاصطناعي...'
-              : 'معلّق للمراجعة اليدوية من قِبل الإدارة.',
+              ? 'بانتظار التصحيح بالذكاء الاصطناعي (لا تُحتسب ضمن الدرجة بعد)...'
+              : 'معلّق للمراجعة اليدوية (لا تُحتسب ضمن الدرجة بعد).',
             source: 'pending',
             isCorrect: false,
           };
@@ -575,12 +607,14 @@ export const ExamRunnerPage: React.FC = () => {
       });
 
       const hasEssay = essayQuestionsToGrade.length > 0;
+      const initialSummary = computeAttemptScoreSummary(gradedItems, maxScore);
       const initialStatus = hasEssay
         ? settings.aiGradingEnabled
           ? 'grading_ai'
           : 'pending'
         : 'graded';
-      const initialPct = maxScore > 0 ? Math.round((objectiveScore / maxScore) * 100) : 0;
+      // Show objective-only percentage while essays are pending so students never see a fake depressed score
+      const initialPct = hasEssay ? initialSummary.displayPct : initialSummary.finalPct;
 
       // Admins are NEVER recorded as students or in leaderboard/attempts.
       if (isAdmin) {
@@ -618,6 +652,11 @@ export const ExamRunnerPage: React.FC = () => {
           isLate,
           durationSeconds,
           gradingStatus: initialStatus,
+          gradingStartedAtMs: hasEssay && settings.aiGradingEnabled ? Date.now() : 0,
+          gradingNextRetryAtMs: hasEssay && settings.aiGradingEnabled ? Date.now() + computeRandomBackoffDelayMs(1) : 0,
+          gradingRetryCount: 0,
+          gradingLastError: '',
+          gradingErrorCode: '',
           submittedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -675,155 +714,77 @@ export const ExamRunnerPage: React.FC = () => {
           }
         }
 
-        // Update non-PII leaderboard summary and cache other attempt scores to avoid re-reading after AI grading
-        let cachedOtherAttemptPcts: number[] | null = null;
-        const writeLeaderboard = async (pcts: number[]) => {
-          const avg = Math.round((pcts.reduce((s, n) => s + n, 0) / pcts.length) * 10) / 10;
-          const best = Math.round(Math.max(...pcts) * 10) / 10;
-          const targetGrade = profile?.gradeId ?? exam.gradeId;
-          const clampedAvg = Math.min(100, avg);
-          const clampedBest = Math.min(100, best);
-          await setDoc(doc(db, 'leaderboardEntries', user.uid), {
+        // Only include completed attempts in the leaderboard (pending essays never lower student rank!)
+        const studentNameSafe = (profile?.displayName || user.displayName || 'طالب').slice(0, 100);
+        const targetGrade = profile?.gradeId ?? exam.gradeId;
+        if (!hasEssay) {
+          await syncLeaderboardFromCompletedAttempts({
             uid: user.uid,
-            displayName: (profile?.displayName || user.displayName || 'طالب').slice(0, 100),
-            aliasName: `طالب #${user.uid.slice(0, 4).toUpperCase()}`,
-            gradeId: targetGrade,
+            fallbackName: studentNameSafe,
+            fallbackGradeId: targetGrade,
             hideInLeaderboard: Boolean(profile?.hideInLeaderboard),
-            avgScore: clampedAvg,
-            attemptsCount: pcts.length,
-            bestScore: clampedBest,
-            updatedAt: serverTimestamp(),
           });
-          void syncPublicLeaderboardEntry({
-            uid: user.uid,
-            gradeId: targetGrade,
-            avgScore: clampedAvg,
-            bestScore: clampedBest,
-            attemptsCount: pcts.length,
-          }).catch(() => {});
-          recordFirestoreUsage('writes', 1, 'leaderboardEntries');
-        };
-        const refreshLeaderboard = async (latestTotalPct: number) => {
-          if (cachedOtherAttemptPcts === null) {
-            const allAttSnap = await getDocs(
-              query(collection(db, 'attempts'), where('uid', '==', user.uid), limit(100)),
-            );
-            recordFirestoreUsage('reads', allAttSnap.size || 1, 'attempts_leaderboard');
-            cachedOtherAttemptPcts = allAttSnap.docs
-              .filter((d) => d.id !== attemptId)
-              .map((d) => Number(d.data().percentage) || 0);
-          }
-          await writeLeaderboard([...cachedOtherAttemptPcts, latestTotalPct]);
-        };
-        await refreshLeaderboard(initialPct);
+        }
         triggerPushToAdmin({
-          title: `تسليم امتحان جديد: ${(profile?.displayName || user.displayName || 'طالب').slice(0, 60)}`,
-          body: `${exam.title} — ${getGradeName(profile?.gradeId ?? exam.gradeId)} (${initialPct}%)`,
+          title: `تسليم امتحان جديد: ${studentNameSafe.slice(0, 60)}`,
+          body: hasEssay
+            ? `${exam.title} — ${getGradeName(targetGrade)} (مقالي قيد التصحيح)`
+            : `${exam.title} — ${getGradeName(targetGrade)} (${initialPct}%)`,
           url: '/admin?tab=results',
           tag: `attempt-${attemptId}`,
         });
 
-        // Background AI essay grading (non-blocking navigate after firing!)
+        // Background fault-tolerant batched AI essay grading (automatically retried by EssayAutoRetryWorker if interrupted!)
         if (hasEssay && settings.aiGradingEnabled) {
-          const runAiGrading = async () => {
-            const t0 = Date.now();
-            try {
-              const resp = await authedFetch('/api/grade-essay', {
-                method: 'POST',
-                body: JSON.stringify({
-                  gradeName: getGradeName(profile?.gradeId ?? exam.gradeId),
-                  subject: exam.subject,
-                  questions: essayQuestionsToGrade,
-                }),
-              });
-              const data = (await resp.json()) as {
-                ok: boolean;
-                model?: string;
-                latencyMs?: number;
-                error?: string;
-                results?: Array<{questionId: string; score: number; feedback: string}>;
-              };
-
-              await setDoc(doc(collection(db, 'aiUsageLog')), {
-                uid: user.uid,
-                model: data.model || 'openai/gpt-oss-120b',
-                success: Boolean(data.ok),
-                latencyMs: Math.round(data.latencyMs || Date.now() - t0),
-                examId: exam.id,
-                attemptId,
-                errorMessage: data.ok ? '' : String(data.error || '').slice(0, 300),
-                createdAt: serverTimestamp(),
-              });
-              recordFirestoreUsage('writes', 1, 'aiUsageLog');
-
-              if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
-                const map = new Map(data.results.map((r) => [r.questionId, r]));
-                let essayScore = 0;
-                const updatedItems = gradedItems.map((it) => {
-                  if (it.type !== 'essay') return it;
-                  const g = map.get(it.questionId);
-                  if (!g) return {...it, source: 'pending' as const};
-                  const earned = Math.max(0, Math.min(it.maxMarks, g.score));
-                  essayScore += earned;
-                  return {
-                    ...it,
-                    earnedMarks: earned,
-                    feedback: g.feedback,
-                    source: 'ai' as const,
-                    isCorrect: earned >= it.maxMarks * 0.5,
-                  };
-                });
-                const totalScore = Math.round((objectiveScore + essayScore) * 100) / 100;
-                const pct = maxScore > 0 ? Math.min(100, Math.round((totalScore / maxScore) * 100)) : 0;
-
-                await updateDoc(doc(db, 'attempts', attemptId), {
-                  items: updatedItems,
-                  essayScore,
-                  totalScore,
-                  percentage: pct,
-                  hasPendingEssay: false,
-                  gradingStatus: 'graded',
-                  updatedAt: serverTimestamp(),
-                });
-                recordFirestoreUsage('writes', 1, 'attempts');
-
-                await setDoc(doc(collection(db, 'notifications')), {
-                  target: `user_${user.uid}`,
-                  targetUid: user.uid,
-                  title: 'اكتمل تصحيح الأسئلة المقالية',
-                  body: `تم تقييم امتحان "${exam.title}" بالذكاء الاصطناعي ودرجتك الحالية ${totalScore} من ${maxScore}.`,
-                  type: 'ai_graded',
-                  link: `/results/${attemptId}`,
-                  createdBy: user.uid,
-                  createdAt: serverTimestamp(),
-                });
-                recordFirestoreUsage('writes', 1, 'notifications');
-                triggerPushToSelf({
-                  title: 'اكتمل تصحيح الأسئلة المقالية',
-                  body: `تم تقييم امتحان "${exam.title}" ودرجتك ${totalScore} من ${maxScore}.`,
-                  url: `/results/${attemptId}`,
-                  tag: `ai-graded-${attemptId}`,
-                });
-                await refreshLeaderboard(pct);
-              } else {
-                await updateDoc(doc(db, 'attempts', attemptId), {
-                  gradingStatus: 'pending',
-                  hasPendingEssay: true,
-                  updatedAt: serverTimestamp(),
-                });
-                recordFirestoreUsage('writes', 1, 'attempts');
-              }
-            } catch {
-              await updateDoc(doc(db, 'attempts', attemptId), {
-                gradingStatus: 'pending',
-                hasPendingEssay: true,
-                updatedAt: serverTimestamp(),
-              })
-                .then(() => recordFirestoreUsage('writes', 1, 'attempts'))
-                .catch(() => {});
-            }
+          const initialAttemptObj: ExamAttempt = {
+            id: attemptId,
+            uid: user.uid,
+            studentName: studentNameSafe,
+            gradeId: targetGrade,
+            examId: exam.id,
+            examTitle: exam.title.slice(0, 180),
+            examType: exam.examType,
+            ...(exam.createdBy ? {examCreatedBy: exam.createdBy} : {}),
+            subject: exam.subject.slice(0, 80),
+            items: gradedItems,
+            objectiveScore,
+            essayScore: 0,
+            totalScore: objectiveScore,
+            maxScore: Math.max(1, maxScore),
+            percentage: Math.min(100, initialPct),
+            hasPendingEssay: true,
+            hasManualGrade: false,
+            isLate,
+            durationSeconds,
+            gradingStatus: 'grading_ai',
+            gradingStartedAtMs: Date.now(),
+            gradingRetryCount: 0,
           };
-          void runAiGrading();
+          void processAttemptEssayGrading({
+            attempt: initialAttemptObj,
+            actorUid: user.uid,
+            isManualTrigger: false,
+          }).then(async (res) => {
+            if (res.status === 'graded') {
+              await setDoc(doc(collection(db, 'notifications')), {
+                target: `user_${user.uid}`,
+                targetUid: user.uid,
+                title: 'اكتمل تصحيح الأسئلة المقالية',
+                body: `تم تقييم امتحان "${exam.title}" بالذكاء الاصطناعي ودرجتك الحالية ${res.totalScore} من ${maxScore}.`,
+                type: 'ai_graded',
+                link: `/results/${attemptId}`,
+                createdBy: user.uid,
+                createdAt: serverTimestamp(),
+              }).catch(() => {});
+              recordFirestoreUsage('writes', 1, 'notifications');
+              triggerPushToSelf({
+                title: 'اكتمل تصحيح الأسئلة المقالية',
+                body: `تم تقييم امتحان "${exam.title}" ودرجتك ${res.totalScore} من ${maxScore}.`,
+                url: `/results/${attemptId}`,
+                tag: `ai-graded-${attemptId}`,
+              });
+            }
+          }).catch(() => {});
         }
 
         showToast(
@@ -832,6 +793,49 @@ export const ExamRunnerPage: React.FC = () => {
         );
         navigate(`/results/${attemptId}`);
       } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          const studentNameSafe = (profile?.displayName || user.displayName || 'طالب').slice(0, 100);
+          const targetGrade = profile?.gradeId ?? exam.gradeId;
+          enqueueOfflineAttempt({
+            attemptId,
+            uid: user.uid,
+            studentName: studentNameSafe,
+            gradeId: targetGrade,
+            examId: exam.id,
+            examTitle: exam.title.slice(0, 180),
+            examType: exam.examType,
+            ...(exam.createdBy ? {examCreatedBy: exam.createdBy} : {}),
+            subject: exam.subject.slice(0, 80),
+            items: gradedItems,
+            objectiveScore,
+            essayScore: 0,
+            totalScore: objectiveScore,
+            maxScore: Math.max(1, maxScore),
+            percentage: Math.min(100, initialPct),
+            hasPendingEssay: hasEssay,
+            hasManualGrade: false,
+            isLate,
+            durationSeconds,
+            gradingStatus: initialStatus,
+            gradingStartedAtMs: hasEssay && settings.aiGradingEnabled ? Date.now() : 0,
+            gradingNextRetryAtMs: hasEssay && settings.aiGradingEnabled ? Date.now() + computeRandomBackoffDelayMs(1) : 0,
+            gradingRetryCount: 0,
+            gradingLastError: '',
+            gradingErrorCode: '',
+            hideInLeaderboard: Boolean(profile?.hideInLeaderboard),
+            aiGradingEnabled: Boolean(settings.aiGradingEnabled),
+            queuedAtMs: Date.now(),
+            retryCount: 0,
+          });
+          clearLocalDraft(examId);
+          setSubmitting(false);
+          showToast(
+            'انقطع الاتصال — تم حفظ تسليمك محليًا وسيُرسل تلقائيًا فور عودة الإنترنت.',
+            'info',
+          );
+          navigate('/exams');
+          return;
+        }
         submittedRef.current = false;
         setSubmitting(false);
         console.error(err);
@@ -895,7 +899,7 @@ export const ExamRunnerPage: React.FC = () => {
 
   // Live Countdown Timer anchored to server-stored openedAtMs and hard-clamped to availableUntilMs
   useEffect(() => {
-    if (!exam || openedAtMs === null || timedGate !== null) return;
+    if (!exam || openedAtMs === null || timedGate !== null || isTeacherOrAdmin) return;
     const durationDeadline = openedAtMs + exam.durationMinutes * 60 * 1000;
     const effectiveDeadline =
       exam.examType === 'timed' && typeof exam.availableUntilMs === 'number'
@@ -959,6 +963,20 @@ export const ExamRunnerPage: React.FC = () => {
           تسجيل الدخول بحساب Google
         </button>
       </main>
+    );
+  }
+
+  if (user && isTeacherOrAdmin) {
+    return (
+      <TeacherExamPreview
+        exam={exam}
+        userUid={user.uid}
+        teacherName={profile?.displayName || user.displayName || 'معلم'}
+        isTeacher={isTeacher}
+        isFullAdmin={isFullAdmin}
+        isViewerOrAdmin={isAdmin}
+        showToast={showToast}
+      />
     );
   }
 

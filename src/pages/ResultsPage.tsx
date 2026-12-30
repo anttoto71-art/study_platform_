@@ -1,14 +1,22 @@
 import React, {useEffect, useState} from 'react';
 import {Link, useParams} from 'react-router-dom';
-import {ArrowRight, Award, CheckCircle2, Clock, Lightbulb, Loader2, Lock, Printer, Share2, TrendingUp, XCircle} from 'lucide-react';
-import {collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, where} from 'firebase/firestore';
-import {db, handleFirestoreError, OperationType} from '../lib/firebase';
+import {useVisibleInterval} from '../hooks/useVisibleInterval';
+import {ArrowRight, Award, CheckCircle2, Clock, Flag, Lightbulb, Loader2, Lock, Printer, RefreshCw, Share2, TrendingUp, XCircle} from 'lucide-react';
+import {collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
+import {db, handleFirestoreError, makeSafeId, OperationType} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
-import {getExamTypeLabel, getGradeName, type Exam, type ExamAttempt, type MistakeLog} from '../types';
+import {getExamTypeLabel, getGradeName, type AttemptItem, type Exam, type ExamAttempt, type MistakeLog} from '../types';
 import {formatArabicDate} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {StudentInsightsPanel} from '../components/StudentInsightsPanel';
 import {AchievementCertificate} from '../components/AchievementCertificate';
+import {
+  computeAttemptScoreSummary,
+  getEssayErrorLabel,
+  isAttemptPendingOrStuck,
+  MAX_AUTO_RETRIES,
+  processAttemptEssayGrading,
+} from '../utils/essayGrading';
 
 function statusLabel(a: ExamAttempt): {text: string; cls: string} {
   if (a.gradingStatus === 'grading_ai') return {text: 'جاري التصحيح بالذكاء الاصطناعي', cls: 'text-[#0B57D0] dark:text-blue-400'};
@@ -42,6 +50,10 @@ export const ResultsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [showCertificate, setShowCertificate] = useState(false);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'wrong' | 'essay' | 'pending'>('all');
+  const [retryingAi, setRetryingAi] = useState(false);
+  const [requestingReviewQid, setRequestingReviewQid] = useState<string | null>(null);
+  const [requestedReviewIds, setRequestedReviewIds] = useState<Set<string>>(() => new Set());
+  const [nowTickMs, setNowTickMs] = useState(() => Date.now());
 
   useSEO({
     title: attemptId ? 'تفاصيل النتيجة' : 'نتائجي',
@@ -170,6 +182,66 @@ export const ResultsPage: React.FC = () => {
     };
   }, [authReady, userUid, attemptId]);
 
+  // Lightweight countdown tick only when viewing an attempt waiting for automatic retry
+  const hasActiveCountdown = Boolean(
+    detail && isAttemptPendingOrStuck(detail) && (Number(detail.gradingNextRetryAtMs) || 0) > Date.now(),
+  );
+  useVisibleInterval(() => setNowTickMs(Date.now()), hasActiveCountdown ? 5_000 : null);
+
+  const handleRetryAiGrading = async () => {
+    if (!detail || !user || retryingAi) return;
+    setRetryingAi(true);
+    try {
+      const res = await processAttemptEssayGrading({
+        attempt: detail,
+        actorUid: user.uid,
+        isManualTrigger: true,
+      });
+      if (res.status === 'graded') {
+        showToast('اكتمل تصحيح الأسئلة المقالية وتم تحديث درجتك بنجاح!', 'success');
+      } else if (res.status === 'partial') {
+        showToast(`تم تصحيح جزء من الأسئلة، وتبقى ${res.remainingPendingCount} سؤال قيد إعادة المحاولة التلقائية.`, 'info');
+      } else if (res.status === 'exhausted') {
+        showToast('تم تحويل المحاولة للمراجعة اليدوية من المعلم أو الإدارة.', 'info');
+      } else {
+        showToast(res.errorMessage || 'تعذر التصحيح الآن — تمت جدولة إعادة محاولة تلقائية قريبًا.', 'info');
+      }
+    } catch {
+      showToast('تعذر الاتصال حاليًا — سيُعاد التصحيح تلقائيًا قريبًا.', 'error');
+    } finally {
+      setRetryingAi(false);
+    }
+  };
+
+  const handleRequestTeacherReview = async (it: AttemptItem) => {
+    if (!detail || !user || requestingReviewQid || requestedReviewIds.has(it.questionId)) return;
+    setRequestingReviewQid(it.questionId);
+    try {
+      const reportId = makeSafeId(`rev_${user.uid.slice(0, 6)}_${detail.id.slice(-8)}_${it.questionId.slice(0, 12)}`);
+      await setDoc(doc(db, 'questionReports', reportId), {
+        uid: user.uid,
+        studentName: (profile?.displayName || user.displayName || 'طالب').slice(0, 100),
+        gradeId: detail.gradeId,
+        examId: detail.examId,
+        examTitle: detail.examTitle.slice(0, 180),
+        ...(detail.examCreatedBy ? {examCreatedBy: detail.examCreatedBy} : {}),
+        questionId: it.questionId.slice(0, 100),
+        questionPrompt: it.prompt.slice(0, 600),
+        reason: 'wrong_answer',
+        note: `طلب مراجعة تصحيح سؤال مقالي (الدرجة الحالية: ${it.earnedMarks}/${it.maxMarks})`.slice(0, 400),
+        status: 'open',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setRequestedReviewIds((prev) => new Set(prev).add(it.questionId));
+      showToast('تم إرسال طلب مراجعة السؤال للمعلم والإدارة بنجاح.', 'success');
+    } catch {
+      showToast('تعذر إرسال طلب المراجعة حاليًا.', 'error');
+    } finally {
+      setRequestingReviewQid(null);
+    }
+  };
+
   if (!authReady) {
     return (
       <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
@@ -217,6 +289,12 @@ export const ResultsPage: React.FC = () => {
     const st = statusLabel(detail);
     const exactDuration = formatDurationExact(detail.durationSeconds);
     const wrongObjectiveCount = detail.items.filter((it) => it.type !== 'essay' && !it.isCorrect).length;
+    const scoreSummary = computeAttemptScoreSummary(detail.items, detail.maxScore);
+    const isPendingEssayAttempt = isAttemptPendingOrStuck(detail);
+    const nextRetrySec =
+      isPendingEssayAttempt && (Number(detail.gradingNextRetryAtMs) || 0) > nowTickMs
+        ? Math.max(1, Math.ceil(((Number(detail.gradingNextRetryAtMs) || 0) - nowTickMs) / 1000))
+        : 0;
 
     return (
       <main className="mx-auto max-w-4xl px-4 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
@@ -319,10 +397,12 @@ export const ResultsPage: React.FC = () => {
 
             <div className="text-left">
               <div className="text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
-                {detail.totalScore} / {detail.maxScore}
+                {isPendingEssayAttempt
+                  ? `${scoreSummary.totalScore} / ${detail.maxScore - scoreSummary.essayMax + scoreSummary.gradedEssayCount > 0 ? scoreSummary.objectiveMax + detail.items.filter((i) => i.type === 'essay' && i.source !== 'pending').reduce((s, i) => s + i.maxMarks, 0) : detail.maxScore}`
+                  : `${detail.totalScore} / ${detail.maxScore}`}
               </div>
               <div className="text-sm font-semibold tabular-nums text-[#0B57D0] dark:text-blue-400">
-                {Math.round(detail.percentage)}%
+                {isPendingEssayAttempt ? `${scoreSummary.displayPct}% (من المصحَّح فقط)` : `${Math.round(detail.percentage)}%`}
               </div>
             </div>
           </div>
@@ -333,9 +413,37 @@ export const ResultsPage: React.FC = () => {
               {st.text}
             </span>
             <span className="text-slate-500 dark:text-slate-400 tabular-nums">
-              الموضوعي: {detail.objectiveScore} · المقالي: {detail.essayScore}
+              الموضوعي: {detail.objectiveScore} · المقالي: {isPendingEssayAttempt ? `${scoreSummary.pendingEssayCount} بانتظار التصحيح` : detail.essayScore}
             </span>
           </div>
+
+          {isPendingEssayAttempt && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-1 min-w-0">
+                <div className="font-bold text-amber-900 dark:text-amber-200">
+                  الأسئلة المقالية المتبقية ({scoreSummary.pendingEssayCount}) غير محتسبة بعد ضمن نتيجتك ولا تؤثر على ترتيبك في لوحة الشرف.
+                </div>
+                <div className="text-amber-800/90 dark:text-amber-300/90 tabular-nums">
+                  {detail.gradingErrorCode
+                    ? `السبب: ${getEssayErrorLabel(detail.gradingErrorCode, detail.gradingLastError)}`
+                    : 'يعمل النظام على تصحيحها وحفظ النتيجة فور اكتمالها.'}
+                  {nextRetrySec > 0 && ` · ستتم إعادة المحاولة تلقائيًا خلال ${nextRetrySec} ث`}
+                  {(Number(detail.gradingRetryCount) || 0) >= MAX_AUTO_RETRIES && ' · تم تحويلها للمراجعة اليدوية من المعلم.'}
+                </div>
+              </div>
+              {settings.aiGradingEnabled && !detail.hasManualGrade && (
+                <button
+                  type="button"
+                  disabled={retryingAi}
+                  onClick={() => void handleRetryAiGrading()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${retryingAi ? 'animate-spin' : ''}`} />
+                  {retryingAi ? 'جاري إعادة التصحيح...' : 'إعادة محاولة التصحيح الآن'}
+                </button>
+              )}
+            </div>
+          )}
 
           {compareStats && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
@@ -431,15 +539,31 @@ export const ResultsPage: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0 font-mono text-sm font-bold tabular-nums">
                   {it.source === 'pending' ? (
-                    <span className="text-amber-700 dark:text-amber-400 text-xs">معلّق</span>
+                    <span className="text-amber-700 dark:text-amber-400 text-xs font-sans font-semibold">
+                      بانتظار التصحيح · غير محتسب ({it.maxMarks} د)
+                    </span>
+                  ) : !String(it.studentAnswer || '').trim() ? (
+                    <>
+                      <span className="text-xs font-sans font-semibold text-slate-500 dark:text-slate-400">لم يُجب</span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        {it.earnedMarks} / {it.maxMarks}
+                      </span>
+                    </>
                   ) : it.isCorrect ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <span className="text-slate-900 dark:text-white">
+                        {it.earnedMarks} / {it.maxMarks}
+                      </span>
+                    </>
                   ) : (
-                    <XCircle className="w-4 h-4 text-red-600" />
+                    <>
+                      <XCircle className="w-4 h-4 text-red-600" />
+                      <span className="text-slate-900 dark:text-white">
+                        {it.earnedMarks} / {it.maxMarks}
+                      </span>
+                    </>
                   )}
-                  <span className="text-slate-900 dark:text-white">
-                    {it.earnedMarks} / {it.maxMarks}
-                  </span>
                 </div>
               </div>
 
@@ -474,6 +598,24 @@ export const ResultsPage: React.FC = () => {
                     <strong className="font-bold">تفسير الإجابة: </strong>
                     {explanations[it.questionId]}
                   </div>
+                </div>
+              )}
+
+              {it.type === 'essay' && it.source === 'ai' && (
+                <div className="pt-1 flex justify-end no-print">
+                  <button
+                    type="button"
+                    disabled={requestingReviewQid === it.questionId || requestedReviewIds.has(it.questionId)}
+                    onClick={() => void handleRequestTeacherReview(it)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] dark:hover:text-blue-400 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    {requestedReviewIds.has(it.questionId)
+                      ? 'تم إرسال طلب المراجعة للمعلم'
+                      : requestingReviewQid === it.questionId
+                        ? 'جاري الإرسال...'
+                        : 'طلب مراجعة المعلم'}
+                  </button>
                 </div>
               )}
             </div>

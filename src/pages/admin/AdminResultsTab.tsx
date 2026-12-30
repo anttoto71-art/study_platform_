@@ -1,19 +1,14 @@
 import React, {useMemo, useState} from 'react';
-import {ChevronLeft, ChevronRight, Download, Search, Sparkles, Trash2, X, Zap} from 'lucide-react';
+import {ChevronLeft, ChevronRight, Download, RefreshCw, Search, Sparkles, Trash2, X, Zap} from 'lucide-react';
 import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
 } from 'firebase/firestore';
-import {authedFetch, db} from '../../lib/firebase';
+import {db} from '../../lib/firebase';
 import {
   EXAM_TYPES,
   getExamTypeLabel,
@@ -26,6 +21,14 @@ import {
 import {downloadCsv, formatArabicDate} from '../../utils/arabic';
 import {triggerPushToStudents} from '../../utils/browserNotifications';
 import {AdminMessageButton} from '../../components/AdminMessageButton';
+import {
+  computeKeywordMatchHint,
+  getEssayErrorLabel,
+  isAttemptPendingOrStuck,
+  processAttemptEssayGrading,
+  syncLeaderboardFromCompletedAttempts,
+} from '../../utils/essayGrading';
+import {ExamQuestionAnalyticsPanel} from '../../components/ExamQuestionAnalyticsPanel';
 
 interface Props {
   attempts: ExamAttempt[];
@@ -38,50 +41,7 @@ interface Props {
 }
 
 async function syncLeaderboardForStudent(uid: string, fallbackName: string, fallbackGradeId: number) {
-  try {
-    const attSnap = await getDocs(query(collection(db, 'attempts'), where('uid', '==', uid), limit(100)));
-    const entryRef = doc(db, 'leaderboardEntries', uid);
-    const existing = await getDoc(entryRef);
-
-    if (attSnap.empty) {
-      if (existing.exists()) {
-        await deleteDoc(entryRef);
-      }
-      return;
-    }
-
-    const pcts = attSnap.docs.map((d) => Math.max(0, Math.min(100, Number(d.data().percentage) || 0)));
-    const avgScore = Math.min(100, Math.round((pcts.reduce((s, n) => s + n, 0) / pcts.length) * 10) / 10);
-    const bestScore = Math.min(100, Math.round(Math.max(...pcts) * 10) / 10);
-
-    if (existing.exists()) {
-      const data = existing.data();
-      await updateDoc(entryRef, {
-        displayName: String(data.displayName || fallbackName || 'طالب').slice(0, 100),
-        aliasName: String(data.aliasName || `طالب #${uid.slice(0, 4).toUpperCase()}`).slice(0, 60),
-        gradeId: Number(data.gradeId) >= 4 && Number(data.gradeId) <= 9 ? Number(data.gradeId) : fallbackGradeId,
-        hideInLeaderboard: Boolean(data.hideInLeaderboard),
-        avgScore,
-        attemptsCount: pcts.length,
-        bestScore,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(entryRef, {
-        uid,
-        displayName: (fallbackName || 'طالب').slice(0, 100),
-        aliasName: `طالب #${uid.slice(0, 4).toUpperCase()}`,
-        gradeId: fallbackGradeId,
-        hideInLeaderboard: false,
-        avgScore,
-        attemptsCount: pcts.length,
-        bestScore,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    console.warn('Leaderboard sync skipped:', err);
-  }
+  await syncLeaderboardFromCompletedAttempts({uid, fallbackName, fallbackGradeId});
 }
 
 export const AdminResultsTab: React.FC<Props> = ({
@@ -93,6 +53,7 @@ export const AdminResultsTab: React.FC<Props> = ({
   onAudit,
   showToast,
 }) => {
+  const [viewMode, setViewMode] = useState<'results' | 'analytics'>('results');
   const [searchQuery, setSearchQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [typeFilter, setTypeFilter] = useState<ExamType | 'all'>('all');
@@ -102,6 +63,7 @@ export const AdminResultsTab: React.FC<Props> = ({
   const [gradeAuditNote, setGradeAuditNote] = useState('');
   const [sequentialMode, setSequentialMode] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [bulkGradingLabel, setBulkGradingLabel] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmModalDelete, setConfirmModalDelete] = useState(false);
 
@@ -117,7 +79,7 @@ export const AdminResultsTab: React.FC<Props> = ({
     return attempts.filter((a) => {
       if (gradeFilter !== 'all' && a.gradeId !== gradeFilter) return false;
       if (typeFilter !== 'all' && a.examType !== typeFilter) return false;
-      if (statusFilter === 'pending' && !(a.hasPendingEssay || a.gradingStatus === 'pending')) return false;
+      if (statusFilter === 'pending' && !isAttemptPendingOrStuck(a)) return false;
       if (statusFilter === 'manual' && !a.hasManualGrade) return false;
       if (statusFilter === 'late' && !a.isLate) return false;
       if (q && !`${a.studentName} ${a.examTitle} ${a.subject}`.toLowerCase().includes(q)) return false;
@@ -127,8 +89,11 @@ export const AdminResultsTab: React.FC<Props> = ({
 
   const summary = useMemo(() => {
     const count = filtered.length;
-    const avg = count ? Math.round(filtered.reduce((s, a) => s + a.percentage, 0) / count) : 0;
-    const pending = filtered.filter((a) => a.hasPendingEssay || a.gradingStatus === 'pending').length;
+    const completed = filtered.filter((a) => !isAttemptPendingOrStuck(a));
+    const avg = completed.length
+      ? Math.round(completed.reduce((s, a) => s + a.percentage, 0) / completed.length)
+      : 0;
+    const pending = filtered.filter(isAttemptPendingOrStuck).length;
     return {count, avg, pending};
   }, [filtered]);
 
@@ -162,7 +127,7 @@ export const AdminResultsTab: React.FC<Props> = ({
   };
 
   const pendingQueue = useMemo(
-    () => filtered.filter((a) => a.hasPendingEssay || a.gradingStatus === 'pending'),
+    () => filtered.filter(isAttemptPendingOrStuck),
     [filtered],
   );
   const activeQueue = sequentialMode ? pendingQueue : filtered;
@@ -206,6 +171,10 @@ export const AdminResultsTab: React.FC<Props> = ({
         hasPendingEssay: false,
         hasManualGrade: true,
         gradingStatus: 'manual',
+        gradingStartedAtMs: 0,
+        gradingNextRetryAtMs: 0,
+        gradingLastError: '',
+        gradingErrorCode: '',
         updatedAt: serverTimestamp(),
       });
 
@@ -268,98 +237,84 @@ export const AdminResultsTab: React.FC<Props> = ({
 
   const regradeAttemptWithAi = async (a: ExamAttempt) => {
     if (!isFullAdmin) return;
-    const essayQs = a.items
-      .filter((it) => it.type === 'essay')
-      .map((it) => ({
-        questionId: it.questionId,
-        prompt: it.prompt,
-        modelAnswer: it.correctAnswer,
-        studentAnswer: it.studentAnswer,
-        maxMarks: it.maxMarks,
-      }));
-    if (essayQs.length === 0) {
+    const hasEssay = a.items.some((it) => it.type === 'essay');
+    if (!hasEssay) {
       showToast('هذه المحاولة لا تحتوي على أسئلة مقالية.', 'info');
       return;
     }
 
     setSaving(true);
     try {
-      const resp = await authedFetch('/api/grade-essay', {
-        method: 'POST',
-        body: JSON.stringify({
-          gradeName: getGradeName(a.gradeId),
-          subject: a.subject,
-          questions: essayQs,
-        }),
-      });
-      const data = (await resp.json()) as {
-        ok: boolean;
-        model?: string;
-        latencyMs?: number;
-        error?: string;
-        results?: Array<{questionId: string; score: number; feedback: string}>;
+      // Force re-grade all essay items by resetting their source to pending locally for this run
+      const resetAttempt: ExamAttempt = {
+        ...a,
+        items: a.items.map((it) => (it.type === 'essay' ? {...it, source: 'pending' as const} : it)),
+        hasPendingEssay: true,
+        hasManualGrade: false,
       };
-
-      await setDoc(doc(collection(db, 'aiUsageLog')), {
-        uid: adminUid,
-        model: data.model || 'openai/gpt-oss-120b',
-        success: Boolean(data.ok),
-        latencyMs: Math.round(data.latencyMs || 0),
-        examId: a.examId,
-        attemptId: a.id,
-        errorMessage: data.ok ? '' : String(data.error || '').slice(0, 300),
-        createdAt: serverTimestamp(),
+      const res = await processAttemptEssayGrading({
+        attempt: resetAttempt,
+        actorUid: adminUid,
+        isManualTrigger: true,
       });
 
-      if (!data.ok || !data.results) {
-        showToast(data.error || 'فشل إعادة التصحيح بالذكاء الاصطناعي', 'error');
-        return;
+      if (res.status === 'graded') {
+        await onAudit('ai_regrade', 'attempt', a.id, `إعادة تصحيح ذكي لمحاولة ${a.studentName} (${res.totalScore}/${a.maxScore})`);
+        showToast('تم إعادة التصحيح بالكامل وتحديث لوحة الشرف وإخراجها من قائمة الانتظار.', 'success');
+        setSelected(null);
+      } else if (res.status === 'partial') {
+        showToast(`تم تصحيح جزء من الأسئلة، وتبقى ${res.remainingPendingCount} سؤال في الانتظار.`, 'info');
+      } else {
+        showToast(res.errorMessage || 'تعذر إعادة التصحيح الآن — تمت جدولة محاولة تلقائية لاحقًا.', 'error');
       }
-
-      const map = new Map(data.results.map((r) => [r.questionId, r]));
-      let obj = 0;
-      let essay = 0;
-      const updatedItems = a.items.map((it) => {
-        if (it.type !== 'essay') {
-          obj += it.earnedMarks;
-          return it;
-        }
-        const g = map.get(it.questionId);
-        if (!g) return it;
-        const earned = Math.max(0, Math.min(it.maxMarks, g.score));
-        essay += earned;
-        return {
-          ...it,
-          earnedMarks: earned,
-          feedback: g.feedback,
-          source: 'ai' as const,
-          isCorrect: earned >= it.maxMarks * 0.5,
-        };
-      });
-      const total = Math.round((obj + essay) * 100) / 100;
-      const pct = a.maxScore > 0 ? Math.min(100, Math.round((total / a.maxScore) * 100)) : 0;
-
-      await updateDoc(doc(db, 'attempts', a.id), {
-        items: updatedItems,
-        essayScore: essay,
-        totalScore: total,
-        percentage: pct,
-        hasPendingEssay: false,
-        gradingStatus: 'graded',
-        updatedAt: serverTimestamp(),
-      });
-
-      await syncLeaderboardForStudent(a.uid, a.studentName, a.gradeId);
-
-      await onAudit('ai_regrade', 'attempt', a.id, `إعادة تصحيح ذكي لمحاولة ${a.studentName}`);
-      showToast('تم إعادة التصحيح وتحديث لوحة الشرف بنجاح', 'success');
-      setSelected(null);
       await onRefresh();
     } catch {
       showToast('تعذر الاتصال بخدمة الذكاء الاصطناعي.', 'error');
     } finally {
       setSaving(false);
     }
+  };
+
+  const regradeAllPendingWithAi = async () => {
+    if (!isFullAdmin || pendingQueue.length === 0 || bulkGradingLabel) return;
+    let completed = 0;
+    let failed = 0;
+    const queueSnapshot = [...pendingQueue];
+    for (let i = 0; i < queueSnapshot.length; i++) {
+      const att = queueSnapshot[i];
+      setBulkGradingLabel(`${i + 1}/${queueSnapshot.length}`);
+      try {
+        const res = await processAttemptEssayGrading({
+          attempt: att,
+          actorUid: adminUid,
+          isManualTrigger: true,
+        });
+        if (res.status === 'graded') {
+          completed += 1;
+          await setDoc(doc(collection(db, 'notifications')), {
+            target: `user_${att.uid}`,
+            targetUid: att.uid,
+            title: 'اكتمل تصحيح الأسئلة المقالية',
+            body: `تم تصحيح امتحان "${att.examTitle}" ودرجتك ${res.totalScore} من ${att.maxScore}.`,
+            type: 'ai_graded',
+            link: `/results/${att.id}`,
+            createdBy: adminUid,
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        } else {
+          failed += 1;
+        }
+      } catch {
+        failed += 1;
+      }
+    }
+    setBulkGradingLabel(null);
+    await onAudit('bulk_ai_regrade', 'attempts', 'pending_queue', `إعادة تصحيح جماعي: نجح ${completed}، تعثّر ${failed}`);
+    showToast(
+      `انتهى التصحيح الجماعي: اكتمل ${completed} محاولة وخرجت من قائمة الانتظار${failed > 0 ? `، وتبقى ${failed} قيد المراجعة` : ''}.`,
+      failed > 0 ? 'info' : 'success',
+    );
+    await onRefresh();
   };
 
   const handleDeleteAttempt = async (a: ExamAttempt) => {
@@ -382,6 +337,36 @@ export const AdminResultsTab: React.FC<Props> = ({
 
   return (
     <div className="space-y-5">
+      {/* Sub-view Switcher */}
+      <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-1">
+        <button
+          type="button"
+          onClick={() => setViewMode('results')}
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            viewMode === 'results'
+              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          النتائج الفردية ({filtered.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('analytics')}
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            viewMode === 'analytics'
+              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          تحليل أصعب الأسئلة
+        </button>
+      </div>
+
+      {viewMode === 'analytics' ? (
+        <ExamQuestionAnalyticsPanel attempts={attempts} showToast={showToast} />
+      ) : (
+        <>
       {/* Filters & Export */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
@@ -432,14 +417,27 @@ export const AdminResultsTab: React.FC<Props> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           {isFullAdmin && pendingQueue.length > 0 && (
-            <button
-              type="button"
-              onClick={() => openDetail(pendingQueue[0], true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer"
-            >
-              <Zap className="w-4 h-4" />
-              تصحيح سريع متتابع ({pendingQueue.length})
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={Boolean(bulkGradingLabel) || saving}
+                onClick={() => void regradeAllPendingWithAi()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B57D0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0842A0] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`w-4 h-4 ${bulkGradingLabel ? 'animate-spin' : ''}`} />
+                {bulkGradingLabel
+                  ? `جاري تصحيح (${bulkGradingLabel})...`
+                  : `تصحيح الكل المعلّق ذكيًا (${pendingQueue.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => openDetail(pendingQueue[0], true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer whitespace-nowrap"
+              >
+                <Zap className="w-4 h-4" />
+                تصحيح يدوي متتابع ({pendingQueue.length})
+              </button>
+            </>
           )}
           <button
             onClick={exportCsv}
@@ -517,12 +515,24 @@ export const AdminResultsTab: React.FC<Props> = ({
                     <td className="py-3 px-4 font-mono tabular-nums font-semibold whitespace-nowrap">
                       {a.totalScore}/{a.maxScore} ({Math.round(a.percentage)}%)
                     </td>
-                    <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
-                      {a.hasPendingEssay || a.gradingStatus === 'pending'
-                        ? <span className="text-amber-700 dark:text-amber-400">معلّق للمراجعة</span>
-                        : a.hasManualGrade
-                          ? <span className="text-emerald-700 dark:text-emerald-400">يدوي</span>
-                          : <span className="text-[#0B57D0] dark:text-blue-400">مُصحَّح</span>}
+                    <td className="py-3 px-4 text-xs font-semibold">
+                      {isAttemptPendingOrStuck(a) ? (
+                        <div className="space-y-0.5">
+                          <span className="text-amber-700 dark:text-amber-400">
+                            {a.gradingStatus === 'grading_ai' ? 'جاري التصحيح / عالق' : 'معلّق للمراجعة'}
+                          </span>
+                          {(a.gradingErrorCode || (Number(a.gradingRetryCount) || 0) > 0) && (
+                            <div className="text-[10.5px] font-normal text-slate-500 dark:text-slate-400 tabular-nums">
+                              {a.gradingErrorCode ? getEssayErrorLabel(a.gradingErrorCode, a.gradingLastError) : ''}
+                              {(Number(a.gradingRetryCount) || 0) > 0 ? ` · محاولة ${a.gradingRetryCount}` : ''}
+                            </div>
+                          )}
+                        </div>
+                      ) : a.hasManualGrade ? (
+                        <span className="text-emerald-700 dark:text-emerald-400">يدوي</span>
+                      ) : (
+                        <span className="text-[#0B57D0] dark:text-blue-400">مُصحَّح</span>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">{formatArabicDate(a.submittedAt)}</td>
                     <td className="py-3 px-4 text-left whitespace-nowrap">
@@ -670,6 +680,29 @@ export const AdminResultsTab: React.FC<Props> = ({
                   <div className="text-xs text-emerald-700 dark:text-emerald-400">
                     <strong>النموذجية: </strong>{it.correctAnswer || '—'}
                   </div>
+                  {isFullAdmin && it.type === 'essay' && it.studentAnswer.trim() && it.correctAnswer.trim() && (() => {
+                    const hint = computeKeywordMatchHint(it.studentAnswer, it.correctAnswer, it.maxMarks);
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded px-2.5 py-1.5">
+                        <span className="tabular-nums">
+                          اقتراح محلي (تطابق كلمات {hint.overlapPct}%): <strong>{hint.suggestedScore}/{it.maxMarks}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditedItems((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? {...row, earnedMarks: hint.suggestedScore, source: 'manual'} : row,
+                              ),
+                            )
+                          }
+                          className="text-[#0B57D0] dark:text-blue-400 font-semibold hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          تطبيق الاقتراح
+                        </button>
+                      </div>
+                    );
+                  })()}
                   <input
                     type="text"
                     disabled={!isFullAdmin}
@@ -786,6 +819,8 @@ export const AdminResultsTab: React.FC<Props> = ({
             )}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

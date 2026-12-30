@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {Link} from 'react-router-dom';
+import {useVisibleInterval} from '../hooks/useVisibleInterval';
 import {
   CalendarClock,
   CheckCircle2,
@@ -184,10 +185,7 @@ export const LiveClassesPage: React.FC = () => {
     raisedHandsRef.current = raisedHands;
   }, [raisedHands]);
 
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
+  useVisibleInterval(() => setNowMs(Date.now()), 1000);
 
   useEffect(() => {
     if (!authReady) return;

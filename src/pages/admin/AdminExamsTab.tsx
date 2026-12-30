@@ -281,6 +281,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [publishAtStr, setPublishAtStr] = useState('');
   const [shuffleQuestions, setShuffleQuestions] = useState(false);
   const [shuffleOptions, setShuffleOptions] = useState(false);
+  const [shareAnswersWithTeachers, setShareAnswersWithTeachers] = useState(false);
   const [isPublished, setIsPublished] = useState(true);
   const [visibility, setVisibility] = useState<ContentVisibility>('public');
   const [sourceFileName, setSourceFileName] = useState('');
@@ -374,6 +375,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setPublishAtStr('');
     setShuffleQuestions(false);
     setShuffleOptions(false);
+    setShareAnswersWithTeachers(false);
     setIsPublished(true);
     setVisibility('public');
     setSourceFileName('');
@@ -411,6 +413,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setPublishAtStr(toLocalDateTimeInput(ex.publishAtMs));
     setShuffleQuestions(Boolean(ex.shuffleQuestions));
     setShuffleOptions(Boolean(ex.shuffleOptions));
+    setShareAnswersWithTeachers(Boolean(ex.shareAnswersWithTeachers));
     setIsPublished(ex.isPublished !== false);
     setVisibility(ex.visibility === 'teacher_students' ? 'teacher_students' : 'public');
     setSourceFileName(ex.sourceFileName || '');
@@ -450,6 +453,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     setPublishAtStr('');
     setShuffleQuestions(Boolean(ex.shuffleQuestions));
     setShuffleOptions(Boolean(ex.shuffleOptions));
+    setShareAnswersWithTeachers(false);
     setIsPublished(false);
     setVisibility(ex.visibility === 'teacher_students' ? 'teacher_students' : 'public');
     setSourceFileName(ex.sourceFileName || '');
@@ -1039,6 +1043,16 @@ export const AdminExamsTab: React.FC<Props> = ({
         }
       }
 
+      const emptyModelEssays = cleanQuestions.filter(
+        (q) => q.type === 'essay' && !String(q.correctAnswer || '').trim(),
+      ).length;
+      if (emptyModelEssays > 0) {
+        showToast(
+          `تنبيه: يوجد ${emptyModelEssays} سؤال مقالي بدون إجابة نموذجية — يُنصح بإضافتها لضمان دقة التصحيح الذكي.`,
+          'info',
+        );
+      }
+
       const payload: Record<string, unknown> = {
         title: title.trim().slice(0, 180),
         examType,
@@ -1053,6 +1067,7 @@ export const AdminExamsTab: React.FC<Props> = ({
         visibility,
         shuffleQuestions,
         shuffleOptions,
+        shareAnswersWithTeachers,
       };
       if (publishAtStr) {
         const pubParsed = new Date(publishAtStr).getTime();
@@ -1208,6 +1223,37 @@ export const AdminExamsTab: React.FC<Props> = ({
       await onRefresh();
     } catch {
       showToast('تعذر تحديث حالة نشر الامتحان.', 'error');
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleToggleShareAnswers = async (ex: Exam) => {
+    if (!canManage) return;
+    const isOwner = isFullAdmin || ex.createdBy === adminUid || (Boolean(ex.teacherUid) && ex.teacherUid === adminUid);
+    if (!isOwner) return;
+    setTogglingId(`share_${ex.id}`);
+    const nextState = !ex.shareAnswersWithTeachers;
+    try {
+      await updateDoc(doc(db, 'exams', makeSafeId(ex.id)), {
+        shareAnswersWithTeachers: nextState,
+        updatedAt: serverTimestamp(),
+      });
+      await onAudit(
+        'toggle_exam_teacher_answers',
+        'exam',
+        ex.id,
+        `${nextState ? 'إتاحة' : 'إخفاء'} الإجابات النموذجية للمعلمين الآخرين في "${ex.title}"`,
+      );
+      showToast(
+        nextState
+          ? 'أصبحت الإجابات النموذجية ظاهرة للمعلمين الآخرين'
+          : 'تم إخفاء الإجابات النموذجية عن المعلمين الآخرين',
+        'success',
+      );
+      await onRefresh();
+    } catch {
+      showToast('تعذر تحديث إعداد مشاركة الإجابات للمعلمين.', 'error');
     } finally {
       setTogglingId(null);
     }
@@ -2062,6 +2108,15 @@ export const AdminExamsTab: React.FC<Props> = ({
               <option value="public">الظهور: عام لكل طلاب الصف</option>
               <option value="teacher_students">الظهور: طلابي المنضمون فقط</option>
             </select>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={shareAnswersWithTeachers}
+                onChange={(e) => setShareAnswersWithTeachers(e.target.checked)}
+                className="w-4 h-4 accent-[#0B57D0]"
+              />
+              السماح للمعلمين الآخرين برؤية الإجابات النموذجية
+            </label>
             {pendingDocxFile && (
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
                 <input
@@ -2466,6 +2521,32 @@ export const AdminExamsTab: React.FC<Props> = ({
                             <span className="rounded bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
                               لطلابي فقط
                             </span>
+                          </div>
+                        )}
+                        {canManage && (isFullAdmin || ex.createdBy === adminUid || (Boolean(ex.teacherUid) && ex.teacherUid === adminUid)) && (
+                          <div className="mt-1.5">
+                            <button
+                              type="button"
+                              disabled={togglingId === `share_${ex.id}`}
+                              onClick={() => void handleToggleShareAnswers(ex)}
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                                ex.shareAnswersWithTeachers
+                                  ? 'border-blue-200 bg-blue-50 text-[#0B57D0] hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300'
+                                  : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                              }`}
+                              title={
+                                ex.shareAnswersWithTeachers
+                                  ? 'إخفاء الإجابات النموذجية عن المعلمين الآخرين'
+                                  : 'إظهار الإجابات النموذجية للمعلمين الآخرين'
+                              }
+                            >
+                              {ex.shareAnswersWithTeachers ? (
+                                <Eye className="w-3 h-3" />
+                              ) : (
+                                <EyeOff className="w-3 h-3" />
+                              )}
+                              {ex.shareAnswersWithTeachers ? 'الإجابات للمعلمين' : 'أسئلة فقط للمعلمين'}
+                            </button>
                           </div>
                         )}
                       </td>

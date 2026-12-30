@@ -605,7 +605,7 @@ service cloud.firestore {
 
     function isValidExam(data) {
       return data.keys().hasAll(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'isPublished', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'publishAtMs', 'shuffleQuestions', 'shuffleOptions', 'singleAttempt', 'isPublished', 'visibility', 'teacherUid', 'teacherName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'publishAtMs', 'shuffleQuestions', 'shuffleOptions', 'singleAttempt', 'shareAnswersWithTeachers', 'isPublished', 'visibility', 'teacherUid', 'teacherName', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 180 &&
         isValidExamType(data.examType) &&
         isValidGrade(data.gradeId) &&
@@ -624,6 +624,7 @@ service cloud.firestore {
         (!('shuffleQuestions' in data) || data.shuffleQuestions is bool) &&
         (!('shuffleOptions' in data) || data.shuffleOptions is bool) &&
         (!('singleAttempt' in data) || data.singleAttempt is bool) &&
+        (!('shareAnswersWithTeachers' in data) || data.shareAnswersWithTeachers is bool) &&
         (data.examType != 'timed' || ('availableFromMs' in data && 'availableUntilMs' in data && data.availableUntilMs > data.availableFromMs)) &&
         data.isPublished is bool &&
         (!('visibility' in data) || isValidVisibility(data.visibility)) &&
@@ -685,7 +686,7 @@ service cloud.firestore {
 
     function isValidExamAttempt(data) {
       return data.keys().hasAll(['uid', 'studentName', 'gradeId', 'examId', 'examTitle', 'examType', 'subject', 'items', 'objectiveScore', 'essayScore', 'totalScore', 'maxScore', 'percentage', 'hasPendingEssay', 'hasManualGrade', 'isLate', 'durationSeconds', 'gradingStatus', 'submittedAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'studentName', 'gradeId', 'examId', 'examTitle', 'examType', 'examCreatedBy', 'subject', 'items', 'objectiveScore', 'essayScore', 'totalScore', 'maxScore', 'percentage', 'hasPendingEssay', 'hasManualGrade', 'isLate', 'durationSeconds', 'gradingStatus', 'submittedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'studentName', 'gradeId', 'examId', 'examTitle', 'examType', 'examCreatedBy', 'subject', 'items', 'objectiveScore', 'essayScore', 'totalScore', 'maxScore', 'percentage', 'hasPendingEssay', 'hasManualGrade', 'isLate', 'durationSeconds', 'gradingStatus', 'gradingStartedAtMs', 'gradingNextRetryAtMs', 'gradingRetryCount', 'gradingLastError', 'gradingErrorCode', 'submittedAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
         isValidGrade(data.gradeId) &&
@@ -708,6 +709,11 @@ service cloud.firestore {
         data.isLate is bool &&
         data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
         data.gradingStatus in ['graded', 'grading_ai', 'pending', 'manual'] &&
+        (!('gradingStartedAtMs' in data) || (data.gradingStartedAtMs is int && data.gradingStartedAtMs >= 0 && data.gradingStartedAtMs <= 9999999999999)) &&
+        (!('gradingNextRetryAtMs' in data) || (data.gradingNextRetryAtMs is int && data.gradingNextRetryAtMs >= 0 && data.gradingNextRetryAtMs <= 9999999999999)) &&
+        (!('gradingRetryCount' in data) || (data.gradingRetryCount is int && data.gradingRetryCount >= 0 && data.gradingRetryCount <= 50)) &&
+        (!('gradingLastError' in data) || isOptString(data.gradingLastError, 240)) &&
+        (!('gradingErrorCode' in data) || isOptString(data.gradingErrorCode, 60)) &&
         data.submittedAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -720,6 +726,17 @@ service cloud.firestore {
         data.itemTitle is string && data.itemTitle.size() >= 1 && data.itemTitle.size() <= 180 &&
         isValidCategory(data.category) &&
         isValidGrade(data.gradeId) &&
+        data.viewedAt is timestamp;
+    }
+
+    function isValidExamTeacherView(data) {
+      return data.keys().hasAll(['examId', 'examCreatedBy', 'teacherUid', 'teacherName', 'viewedAt']) &&
+        data.keys().hasOnly(['examId', 'examCreatedBy', 'examTeacherUid', 'teacherUid', 'teacherName', 'viewedAt']) &&
+        isValidId(data.examId) &&
+        isValidId(data.examCreatedBy) &&
+        (!('examTeacherUid' in data) || isValidId(data.examTeacherUid)) &&
+        isValidId(data.teacherUid) &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
         data.viewedAt is timestamp;
     }
 
@@ -1566,9 +1583,10 @@ service cloud.firestore {
         isFullAdmin() ||
         (isActiveTeacher() && (!teacherRequiresApproval() || incoming().isPublished == false))
       );
-      allow update: if isValidId(examId) && isValidExam(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'publishAtMs', 'shuffleQuestions', 'shuffleOptions', 'singleAttempt', 'isPublished', 'visibility', 'teacherUid', 'teacherName', 'updatedAt']) && (
+      allow update: if isValidId(examId) && isValidExam(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'publishAtMs', 'shuffleQuestions', 'shuffleOptions', 'singleAttempt', 'shareAnswersWithTeachers', 'isPublished', 'visibility', 'teacherUid', 'teacherName', 'updatedAt']) && (
         isFullAdmin() ||
-        (isActiveTeacher() && existing().createdBy == request.auth.uid && (!teacherRequiresApproval() || incoming().isPublished == false))
+        (isActiveTeacher() && existing().createdBy == request.auth.uid && (!teacherRequiresApproval() || incoming().isPublished == false)) ||
+        (isActiveTeacher() && 'teacherUid' in existing() && existing().teacherUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['shareAnswersWithTeachers', 'updatedAt']))
       );
       allow delete: if isValidId(examId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid && staffCanDeleteOwn()));
     }
@@ -1631,8 +1649,8 @@ service cloud.firestore {
         ((isFullAdmin() || (isActiveTeacher() && (
           ('examCreatedBy' in existing() && existing().examCreatedBy == request.auth.uid) ||
           get(/databases/$(database)/documents/exams/$(existing().examId)).data.createdBy == request.auth.uid
-        ))) && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'objectiveScore', 'essayScore', 'totalScore', 'percentage', 'hasPendingEssay', 'hasManualGrade', 'gradingStatus', 'updatedAt'])) ||
-        (incoming().uid == request.auth.uid && existing().gradingStatus == 'grading_ai' && incoming().hasManualGrade == false && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'essayScore', 'totalScore', 'percentage', 'hasPendingEssay', 'gradingStatus', 'updatedAt']))
+        ))) && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'objectiveScore', 'essayScore', 'totalScore', 'percentage', 'hasPendingEssay', 'hasManualGrade', 'gradingStatus', 'gradingStartedAtMs', 'gradingNextRetryAtMs', 'gradingRetryCount', 'gradingLastError', 'gradingErrorCode', 'updatedAt'])) ||
+        (incoming().uid == request.auth.uid && existing().hasManualGrade == false && existing().hasPendingEssay == true && existing().gradingStatus in ['grading_ai', 'pending'] && incoming().hasManualGrade == false && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'essayScore', 'totalScore', 'percentage', 'hasPendingEssay', 'gradingStatus', 'gradingStartedAtMs', 'gradingNextRetryAtMs', 'gradingRetryCount', 'gradingLastError', 'gradingErrorCode', 'updatedAt']))
       );
       allow delete: if isFullAdmin() && isValidId(attemptId);
     }
@@ -1642,6 +1660,27 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isViewerOrAdmin());
       allow create: if isVerifiedUser() && isValidId(viewId) && isValidFileView(incoming()) && incoming().uid == request.auth.uid && incoming().viewedAt == request.time && exists(/databases/$(database)/documents/libraryItems/$(incoming().itemId));
       allow update: if isVerifiedUser() && isValidId(viewId) && isValidFileView(incoming()) && incoming().uid == existing().uid && incoming().itemId == existing().itemId && incoming().viewedAt == request.time && incoming().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['viewedAt', 'itemTitle', 'category', 'gradeId']);
+      allow delete: if isFullAdmin() && isValidId(viewId);
+    }
+
+    match /examTeacherViews/{viewId} {
+      allow get: if isSignedIn() && isValidId(viewId) && (
+        isViewerOrAdmin() ||
+        (isActiveTeacher() && (
+          resource.data.teacherUid == request.auth.uid ||
+          resource.data.examCreatedBy == request.auth.uid ||
+          ('examTeacherUid' in resource.data && resource.data.examTeacherUid == request.auth.uid)
+        ))
+      );
+      allow list: if isSignedIn() && (
+        isViewerOrAdmin() ||
+        (isActiveTeacher() && (
+          resource.data.examCreatedBy == request.auth.uid ||
+          ('examTeacherUid' in resource.data && resource.data.examTeacherUid == request.auth.uid)
+        ))
+      );
+      allow create: if isActiveTeacher() && isValidId(viewId) && isValidExamTeacherView(incoming()) && incoming().teacherUid == request.auth.uid && viewId == incoming().examId + '_' + request.auth.uid && incoming().viewedAt == request.time && exists(/databases/$(database)/documents/exams/$(incoming().examId)) && incoming().examCreatedBy == get(/databases/$(database)/documents/exams/$(incoming().examId)).data.createdBy && (!('examTeacherUid' in incoming()) || ('teacherUid' in get(/databases/$(database)/documents/exams/$(incoming().examId)).data && incoming().examTeacherUid == get(/databases/$(database)/documents/exams/$(incoming().examId)).data.teacherUid));
+      allow update: if isActiveTeacher() && isValidId(viewId) && isValidExamTeacherView(incoming()) && incoming().teacherUid == existing().teacherUid && incoming().examId == existing().examId && incoming().examCreatedBy == existing().examCreatedBy && incoming().viewedAt == request.time && incoming().teacherUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['teacherName', 'viewedAt']);
       allow delete: if isFullAdmin() && isValidId(viewId);
     }
 

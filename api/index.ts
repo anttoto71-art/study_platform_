@@ -1,6 +1,7 @@
 import express, {type NextFunction, type Request, type Response} from 'express';
 import crypto from 'crypto';
 import {sendNotification, setVapidDetails} from 'web-push';
+import {runServerEssayRetrySweep, type ServerEssayQuestionInput} from './essayRetrySweep';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'anttoto71@gmail.com';
 const PUBLIC_FIREBASE_PROJECT_ID = 'gen-lang-client-0491724109';
@@ -126,6 +127,7 @@ async function verifyFirebaseIdToken(token: string): Promise<DecodedIdToken> {
 
 const DEFAULT_AI_BASE_URL = 'https://api.groq.com/openai/v1';
 const DEFAULT_AI_MODEL = 'openai/gpt-oss-120b';
+const DEFAULT_AI_FALLBACK_MODEL = 'llama-3.3-70b-versatile';
 
 interface AiConfig {
   apiKey: string;
@@ -2778,16 +2780,246 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Grade Arabic essay questions using Groq OpenAI-compatible API
-  app.post('/api/grade-essay', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
+  const essayFailureTimestamps: number[] = [];
+  let lastEssayAlertAtMs = 0;
+  const recordEssayFailureAndMaybeAlert = async (errorCode: string, detail: string) => {
+    const now = Date.now();
+    essayFailureTimestamps.push(now);
+    while (essayFailureTimestamps.length > 0 && now - essayFailureTimestamps[0] > 60 * 60 * 1000) {
+      essayFailureTimestamps.shift();
+    }
+    if (essayFailureTimestamps.length < 3 || now - lastEssayAlertAtMs < 60 * 60 * 1000) return;
+    lastEssayAlertAtMs = now;
+    const vapid = getVapidConfig();
+    if (!vapid) return;
+    try {
+      const {subs: adminSubs} = await resolveAdminPushSubscriptions();
+      if (adminSubs.length === 0) return;
+      setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+      const payloadStr = JSON.stringify({
+        title: 'تنبيه: تعثّر متكرر في التصحيح الذكي',
+        body: `حدثت ${essayFailureTimestamps.length} أعطال خلال آخر ساعة (${errorCode}). ${detail}`.slice(0, 220),
+        url: '/admin?tab=results',
+        tag: 'ai-grading-alert',
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+      });
+      await Promise.allSettled(
+        adminSubs.map((sub) =>
+          sendNotification({endpoint: sub.endpoint, keys: sub.keys}, payloadStr, {TTL: 3600}),
+        ),
+      );
+    } catch {
+      // non-blocking admin alert
+    }
+  };
+
+  const parseEssayScore = (raw: unknown, maxMarks: number): number | null => {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return Math.max(0, Math.min(maxMarks, Math.round(raw * 100) / 100));
+    }
+    if (typeof raw === 'boolean') return raw ? maxMarks : 0;
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/،/g, '.')
+      .replace(/,/g, '.')
+      .trim();
+    const m = cleaned.match(/-?\d+(?:\.\d+)?/);
+    if (!m) return null;
+    const num = Number(m[0]);
+    if (!Number.isFinite(num)) return null;
+    return Math.max(0, Math.min(maxMarks, Math.round(num * 100) / 100));
+  };
+
+  // Shared fault-tolerant essay grading helper used by /api/grade-essay & server-side retry sweep
+  async function gradeEssayBatchInternal(params: {
+    gradeName: string;
+    subject: string;
+    questions: ServerEssayQuestionInput[];
+    billingUid?: string;
+  }): Promise<{
+    ok: boolean;
+    model: string;
+    usedFallback?: boolean;
+    latencyMs: number;
+    results?: Array<{questionId: string; score: number; feedback: string}>;
+    errorCode?: string;
+    error?: string;
+  }> {
     const start = Date.now();
+    const config = getAiConfig();
+    if (!config) {
+      return {
+        ok: false,
+        model: getActiveAiModel(),
+        latencyMs: Date.now() - start,
+        errorCode: 'no_key',
+        error: 'لم يتم ضبط مفتاح AI_API_KEY على الخادم بعد.',
+      };
+    }
+
+    const sanitized = params.questions.map((q) => ({
+      questionId: String(q.questionId || '').slice(0, 100),
+      prompt: String(q.prompt || '').slice(0, 1000),
+      modelAnswer: String(q.modelAnswer || '').slice(0, 1200),
+      studentAnswer: String(q.studentAnswer || '').trim().slice(0, 3500),
+      maxMarks: Math.max(0.5, Math.min(100, Number(q.maxMarks) || 1)),
+    }));
+
+    // Short-circuit empty answers immediately without burning tokens
+    const emptyResults = sanitized
+      .filter((q) => q.studentAnswer.length === 0)
+      .map((q) => ({
+        questionId: q.questionId,
+        score: 0,
+        feedback: 'لم تتم الإجابة على هذا السؤال.',
+      }));
+
+    const nonEmpty = sanitized.filter((q) => q.studentAnswer.length > 0);
+    if (nonEmpty.length === 0) {
+      return {
+        ok: true,
+        model: 'local',
+        latencyMs: Date.now() - start,
+        results: emptyResults,
+      };
+    }
+
+    const systemInstruction = `أنت مصحح تربوي مصري خبير لمادة "${String(params.subject || 'غير محددة').slice(0, 80)}" لطلاب "${String(params.gradeName || 'التعليم العام').slice(0, 80)}".
+قواعد التصحيح:
+1. راعِ المرادفات العربية والأخطاء الإملائية البسيطة والصياغة المصرية المبسطة طالما المعنى العلمي صحيح.
+2. إذا كانت الإجابة عشوائية لا تمت للسؤال بصلة، أعطِ 0 مع ملاحظة مختصرة.
+3. إذا كانت الإجابة صحيحة تمامًا أو تحقق الفكرة الأساسية كاملة، امنح الدرجة الكاملة maxMarks.
+4. في الأسئلة متعددة الأجزاء، وزّع الدرجات بعدالة (تسمح بكسور عشرية أو أنصاف درجات).
+5. التزم بنفس قيمة questionId حرفيًا لكل سؤال ولا تنسَ أي سؤال.
+6. إذا كانت modelAnswer فارغة، قيّم الإجابة علميًا بدقة بناءً على prompt فقط.
+7. اكتب ملاحظة عربية مختصرة من جملة واحدة توضّح سبب الدرجة أو النصيحة.
+8. أعد كائن JSON صالح فقط بهذا الشكل دون أي نص خارج JSON:
+{"results":[{"questionId":"...","score":0,"feedback":"..."}]}`;
+
+    const maxById = new Map(nonEmpty.map((q) => [q.questionId, q.maxMarks]));
+    const normIdMap = new Map(
+      nonEmpty.map((q) => [q.questionId.toLowerCase().replace(/[^a-z0-9]/g, ''), q.questionId]),
+    );
+    const maxTokens = Math.min(4096, Math.max(1024, nonEmpty.length * 480));
+
+    const fallbackModelName = (process.env.AI_FALLBACK_MODEL || DEFAULT_AI_FALLBACK_MODEL).trim();
+    const fallbackBaseUrl = (process.env.AI_FALLBACK_BASE_URL || config.baseUrl).trim().replace(/\/+$/, '');
+    const modelAttempts: AiConfig[] = [config];
+    if (fallbackModelName && (fallbackModelName !== config.model || fallbackBaseUrl !== config.baseUrl)) {
+      modelAttempts.push({
+        ...config,
+        baseUrl: fallbackBaseUrl,
+        model: fallbackModelName,
+      });
+    }
+
+    let lastErrorCode = 'provider_error';
+    let lastErrorMessage = 'تعذر إتمام تصحيح الأسئلة المقالية حاليًا.';
+    let lastModel = config.model;
+
+    for (const attemptConfig of modelAttempts) {
+      lastModel = attemptConfig.model;
+      try {
+        incrementTodayAiCount(params.billingUid);
+        const raw = await callAiChat({
+          config: attemptConfig,
+          systemInstruction,
+          userInput: `قيّم إجابات الطالب التالية وأعد JSON فقط مطابقًا للمخطط:\n${JSON.stringify(nonEmpty)}`,
+          jsonMode: true,
+          maxTokens,
+          timeoutMs: 32_000,
+        });
+
+        let parsed: {results?: Array<{questionId?: unknown; score?: unknown; feedback?: unknown}>};
+        try {
+          parsed = JSON.parse(extractJsonObject(stripReasoningTags(raw || '{"results":[]}')));
+        } catch {
+          lastErrorCode = 'bad_json';
+          lastErrorMessage = 'تنسيق رد الذكاء الاصطناعي غير صالح.';
+          continue;
+        }
+
+        const rawList = Array.isArray(parsed.results) ? parsed.results : [];
+        if (rawList.length === 0) {
+          lastErrorCode = 'empty_results';
+          lastErrorMessage = 'لم يُرجع النموذج أي نتائج للأسئلة.';
+          continue;
+        }
+
+        const aiResults: Array<{questionId: string; score: number; feedback: string}> = [];
+        const seen = new Set<string>();
+        rawList.forEach((item, idx) => {
+          const rawId = String(item?.questionId || '');
+          let resolvedId = maxById.has(rawId)
+            ? rawId
+            : normIdMap.get(rawId.toLowerCase().replace(/[^a-z0-9]/g, ''));
+          if (!resolvedId && rawList.length === nonEmpty.length && !seen.has(nonEmpty[idx].questionId)) {
+            resolvedId = nonEmpty[idx].questionId;
+          }
+          if (!resolvedId || seen.has(resolvedId)) return;
+          const cap = maxById.get(resolvedId) ?? 1;
+          const safeScore = parseEssayScore(item?.score, cap);
+          if (safeScore === null) return;
+          seen.add(resolvedId);
+          aiResults.push({
+            questionId: resolvedId,
+            score: safeScore,
+            feedback: String(item?.feedback || 'تم تقييم الإجابة.').slice(0, 300),
+          });
+        });
+
+        if (aiResults.length === 0) {
+          lastErrorCode = 'bad_json';
+          lastErrorMessage = 'لم تتطابق معرفات أو درجات الأسئلة في رد الذكاء الاصطناعي.';
+          continue;
+        }
+
+        return {
+          ok: true,
+          model: attemptConfig.model,
+          usedFallback: attemptConfig.model !== config.model,
+          latencyMs: Date.now() - start,
+          results: [...emptyResults, ...aiResults],
+        };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'unknown';
+        const status = error instanceof AiProviderHttpError ? error.status : 0;
+        if (status === 429) {
+          lastErrorCode = 'rate_limit';
+          lastErrorMessage = 'ضغط مؤقت على مزود الذكاء الاصطناعي.';
+        } else if (/abort|timeout/i.test(msg)) {
+          lastErrorCode = 'timeout';
+          lastErrorMessage = 'انتهت مهلة الاتصال بمزود الذكاء الاصطناعي.';
+        } else {
+          lastErrorCode = 'provider_error';
+          lastErrorMessage = 'تعذر إتمام تصحيح الأسئلة المقالية حاليًا.';
+        }
+        console.error(`Essay grading error (${attemptConfig.model}):`, msg);
+      }
+    }
+
+    return {
+      ok: false,
+      model: lastModel,
+      latencyMs: Date.now() - start,
+      errorCode: lastErrorCode,
+      error: lastErrorMessage,
+    };
+  }
+
+  // Grade Arabic essay questions using Groq OpenAI-compatible API with fallback model & robust parsing
+  app.post('/api/grade-essay', sameOriginGuard, requireVerifiedUser, async (req: AuthedRequest, res) => {
     const decoded = req.decodedToken!;
     const rawToken = req.rawIdToken!;
 
-    if (!consumeRateLimit(`grade_essay_${decoded.uid}`, 15, 60 * 60 * 1000)) {
+    if (!consumeRateLimit(`grade_essay_${decoded.uid}`, 25, 60 * 60 * 1000)) {
       res.status(429).json({
         ok: false,
-        error: 'تم تجاوز الحد المسموح لتصحيح الأسئلة المقالية حاليًا. حاول لاحقًا.',
+        errorCode: 'rate_limit',
+        error: 'تم تجاوز الحد المسموح لتصحيح الأسئلة المقالية حاليًا. ستُعاد المحاولة تلقائيًا بعد قليل.',
       });
       return;
     }
@@ -2796,6 +3028,7 @@ export function createApiApp(): express.Express {
     if (!platformSettings.aiGradingEnabled) {
       res.status(503).json({
         ok: false,
+        errorCode: 'disabled',
         error: 'تم إيقاف التصحيح بالذكاء الاصطناعي مؤقتًا من إعدادات الإدارة.',
       });
       return;
@@ -2805,7 +3038,8 @@ export function createApiApp(): express.Express {
     if (platformSettings.aiDailyLimit > 0 && getTodayAiCount() >= platformSettings.aiDailyLimit) {
       res.status(429).json({
         ok: false,
-        error: 'تم الوصول للحد اليومي للتصحيح الذكي. ستُراجع الإجابة يدويًا من الإدارة.',
+        errorCode: 'quota_daily',
+        error: 'تم الوصول للحد اليومي للتصحيح الذكي. ستُراجع الإجابة يدويًا أو يُعاد التصحيح لاحقًا.',
       });
       return;
     }
@@ -2818,98 +3052,76 @@ export function createApiApp(): express.Express {
       if (!staffRole || !staffRole.isActive) {
         res.status(429).json({
           ok: false,
+          errorCode: 'quota_student',
           error: 'تم الوصول لحدك اليومي من استخدام الذكاء الاصطناعي. ستُراجع إجابتك يدويًا من المعلم أو الإدارة.',
         });
         return;
       }
     }
 
-    const config = getAiConfig();
-    if (!config) {
-      res.status(503).json({
-        ok: false,
-        model: getActiveAiModel(),
-        error: 'لم يتم ضبط مفتاح AI_API_KEY على الخادم بعد.',
-      });
-      return;
-    }
-
     const {gradeName, subject, questions} = req.body as {
       gradeName?: string;
       subject?: string;
-      questions?: Array<{
-        questionId: string;
-        prompt: string;
-        modelAnswer: string;
-        studentAnswer: string;
-        maxMarks: number;
-      }>;
+      questions?: ServerEssayQuestionInput[];
     };
 
     if (!Array.isArray(questions) || questions.length === 0 || questions.length > 20) {
-      res.status(400).json({ok: false, error: 'بيانات الأسئلة المقالية غير صالحة.'});
+      res.status(400).json({ok: false, errorCode: 'bad_json', error: 'بيانات الأسئلة المقالية غير صالحة.'});
       return;
     }
 
-    const sanitized = questions.map((q) => ({
-      questionId: String(q.questionId || '').slice(0, 100),
-      prompt: String(q.prompt || '').slice(0, 800),
-      modelAnswer: String(q.modelAnswer || '').slice(0, 800),
-      studentAnswer: String(q.studentAnswer || '').trim().slice(0, 2000),
-      maxMarks: Math.max(0.5, Math.min(100, Number(q.maxMarks) || 1)),
-    }));
+    const result = await gradeEssayBatchInternal({
+      gradeName: String(gradeName || 'التعليم العام'),
+      subject: String(subject || 'غير محددة'),
+      questions,
+      billingUid: decoded.uid,
+    });
 
-    const systemInstruction = `أنت مصحح تربوي مصري خبير لمادة "${String(subject || 'غير محددة').slice(0, 80)}" لطلاب "${String(gradeName || 'التعليم العام').slice(0, 80)}".
-قواعد التصحيح:
-1. إذا كانت إجابة الطالب فارغة أو عشوائية لا تمت للسؤال بصلة، أعطِ 0 مع ملاحظة تشجيعية مختصرة.
-2. إذا كانت الإجابة صحيحة أو صحيحة جزئيًا وتعبّر عن الفكرة الأساسية المطلوبة، امنح الدرجة الكاملة وفق منطق المنصة التشجيعي.
-3. التزم بالدرجة العظمى maxMarks لكل سؤال.
-4. اكتب ملاحظة عربية مختصرة وواضحة من جملة واحدة توضّح سبب الدرجة أو النصيحة.
-5. أعد كائن JSON صالح فقط بهذا الشكل بالضبط دون أي نص خارج JSON:
-{"results":[{"questionId":"...","score":0,"feedback":"..."}]}`;
-
-    try {
-      incrementTodayAiCount(decoded.uid);
-      const raw = await callAiChat({
-        config,
-        systemInstruction,
-        userInput: `قيّم إجابات الطالب التالية وأعد JSON فقط مطابقًا للمخطط:\n${JSON.stringify(sanitized)}`,
-        jsonMode: true,
-        maxTokens: 2048,
-        timeoutMs: 35_000,
-      });
-
-      const parsed = JSON.parse(extractJsonObject(raw || '{"results":[]}')) as {
-        results?: Array<{questionId: string; score: number; feedback: string}>;
-      };
-
-      const maxById = new Map(sanitized.map((q) => [q.questionId, q.maxMarks]));
-      const results = (Array.isArray(parsed.results) ? parsed.results : []).map((item) => {
-        const cap = maxById.get(item.questionId) ?? 1;
-        const safeScore = Math.max(0, Math.min(cap, Number(item.score) || 0));
-        return {
-          questionId: item.questionId,
-          score: Math.round(safeScore * 100) / 100,
-          feedback: String(item.feedback || 'تم تقييم الإجابة.').slice(0, 300),
-        };
-      });
-
-      res.json({
-        ok: true,
-        model: config.model,
-        latencyMs: Date.now() - start,
-        results,
-      });
-    } catch (error) {
-      console.error('Essay grading error:', error instanceof Error ? error.message : 'unknown');
-      res.status(502).json({
-        ok: false,
-        model: config.model,
-        latencyMs: Date.now() - start,
-        error: 'تعذر إتمام تصحيح الأسئلة المقالية حاليًا.',
-      });
+    if (result.ok) {
+      res.json(result);
+      return;
     }
+
+    if (result.errorCode === 'no_key') {
+      res.status(503).json(result);
+      return;
+    }
+
+    void recordEssayFailureAndMaybeAlert(
+      result.errorCode || 'provider_error',
+      result.error || 'تعذر إتمام تصحيح الأسئلة المقالية حاليًا.',
+    );
+    res.status(result.errorCode === 'rate_limit' ? 429 : 502).json(result);
   });
+
+  // Trigger a server-side essay grading retry sweep on demand (Admin only)
+  app.post('/api/admin/essay-retry/run', sameOriginGuard, requireVerifiedUser, requireFullAdmin, async (_req: AuthedRequest, res) => {
+    const report = await runServerEssayRetrySweep({
+      projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIRESTORE_DB_ID,
+      getAccessToken: getServiceAccountAccessToken,
+      gradeQuestions: (p) => gradeEssayBatchInternal(p),
+      onAlertFailure: (code, msg) => {
+        void recordEssayFailureAndMaybeAlert(code, msg);
+      },
+    });
+    res.json({ok: true, ...report});
+  });
+
+  if (process.env.VERCEL !== '1' && process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()) {
+    setInterval(() => {
+      if (!getAiConfig()) return;
+      void runServerEssayRetrySweep({
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DB_ID,
+        getAccessToken: getServiceAccountAccessToken,
+        gradeQuestions: (p) => gradeEssayBatchInternal(p),
+        onAlertFailure: (code, msg) => {
+          void recordEssayFailureAndMaybeAlert(code, msg);
+        },
+      }).catch(() => {});
+    }, 90_000).unref();
+  }
 
   // Smart Word (.docx) exam parser (Admin only)
   app.post('/api/parse-exam', sameOriginGuard, requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {

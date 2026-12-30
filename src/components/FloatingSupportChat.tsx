@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocation} from 'react-router-dom';
+import {useVisibleInterval} from '../hooks/useVisibleInterval';
 import {UserAvatar} from './UserAvatar';
 import {
   collection,
@@ -311,11 +312,8 @@ export const FloatingSupportChat: React.FC = () => {
     };
   }, []);
 
-  // Periodically refresh online/last-seen calculations every 15s
-  useEffect(() => {
-    const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
-    return () => window.clearInterval(id);
-  }, []);
+  // Periodically refresh online/last-seen calculations every 15s while tab is visible
+  useVisibleInterval(() => setNowTick(Date.now()), 15_000);
 
   // Listen for direct admin chat requests triggered from user rows/cards
   useEffect(() => {

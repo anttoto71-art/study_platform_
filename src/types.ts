@@ -557,6 +557,7 @@ export interface Exam {
   shuffleQuestions?: boolean;
   shuffleOptions?: boolean;
   singleAttempt?: boolean;
+  shareAnswersWithTeachers?: boolean;
   isPublished: boolean;
   visibility?: ContentVisibility;
   teacherUid?: string;
@@ -564,6 +565,16 @@ export interface Exam {
   createdBy: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
+}
+
+export interface ExamTeacherView {
+  id: string;
+  examId: string;
+  examCreatedBy: string;
+  examTeacherUid?: string;
+  teacherUid: string;
+  teacherName: string;
+  viewedAt?: TimestampLike | null;
 }
 
 export interface SubjectItem {
@@ -613,6 +624,11 @@ export interface ExamAttempt {
   isLate: boolean;
   durationSeconds: number;
   gradingStatus: GradingStatus;
+  gradingStartedAtMs?: number;
+  gradingNextRetryAtMs?: number;
+  gradingRetryCount?: number;
+  gradingLastError?: string;
+  gradingErrorCode?: string;
   submittedAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
 }

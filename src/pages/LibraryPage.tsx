@@ -1,7 +1,7 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
-import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Printer, Search, SlidersHorizontal, WifiOff, X} from 'lucide-react';
-import {collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
+import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Printer, QrCode, RefreshCw, Search, SlidersHorizontal, WifiOff, X} from 'lucide-react';
+import {collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
@@ -30,6 +30,7 @@ import {
   removeOfflineFile,
 } from '../utils/offlineFiles';
 import {ProtectedPdfModal} from '../components/ProtectedPdfModal';
+import {QrShareModal} from '../components/QrShareModal';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
 import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
 
@@ -93,6 +94,8 @@ export const LibraryPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [activeItem, setActiveItem] = useState<LibraryItem | null>(null);
   const [previewItem, setPreviewItem] = useState<LibraryItem | null>(null);
+  const [qrItem, setQrItem] = useState<LibraryItem | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [teacherFilter, setTeacherFilter] = useState<string>('all');
   const [myTeachersOnly, setMyTeachersOnly] = useState(false);
@@ -140,27 +143,29 @@ export const LibraryPage: React.FC = () => {
     }
   }, [studentGradeId]);
 
+  const loadLibraryItems = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const q =
+        studentGradeId !== null
+          ? query(collection(db, 'libraryItems'), where('gradeId', '==', studentGradeId), limit(200))
+          : query(collection(db, 'libraryItems'), limit(200));
+      const snap = await getDocs(q);
+      const list = snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)}));
+      setItems(list);
+    } catch {
+      setItems([]);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [studentGradeId]);
+
   useEffect(() => {
     if (!authReady) return;
-    setLoading(true);
-    const q =
-      studentGradeId !== null
-        ? query(collection(db, 'libraryItems'), where('gradeId', '==', studentGradeId), limit(200))
-        : query(collection(db, 'libraryItems'), limit(200));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)}));
-        setItems(list);
-        setLoading(false);
-      },
-      () => {
-        setItems([]);
-        setLoading(false);
-      },
-    );
-    return unsub;
-  }, [authReady, studentGradeId]);
+    void loadLibraryItems(false);
+  }, [authReady, loadLibraryItems]);
 
   const userUid = user?.uid ?? null;
   useEffect(() => {
@@ -168,16 +173,17 @@ export const LibraryPage: React.FC = () => {
       setViewedIds(new Set());
       return;
     }
-    const unsub = onSnapshot(
-      query(collection(db, 'fileViews'), where('uid', '==', userUid), limit(200)),
-      (snap) => {
-        setViewedIds(new Set(snap.docs.map((d) => String(d.data().itemId))));
-      },
-      () => {
-        // ignore
-      },
-    );
-    return unsub;
+    let cancelled = false;
+    void getDocs(query(collection(db, 'fileViews'), where('uid', '==', userUid), limit(200)))
+      .then((snap) => {
+        if (!cancelled) setViewedIds(new Set(snap.docs.map((d) => String(d.data().itemId))));
+      })
+      .catch(() => {
+        // non-blocking
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [userUid]);
 
   const bookmarkSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
@@ -327,6 +333,31 @@ export const LibraryPage: React.FC = () => {
               className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pr-10 pl-4 py-2.5 min-h-[44px] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setShowBookmarksOnly((v) => !v)}
+            title="عرض الملفات المحفوظة في المفضلة"
+            aria-pressed={showBookmarksOnly}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 min-h-[44px] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              showBookmarksOnly
+                ? 'border-[#0B57D0] bg-blue-50 text-[#0B57D0] dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-700'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[#0B57D0]'
+            }`}
+          >
+            {showBookmarksOnly ? <BookmarkCheck className="w-4 h-4" /> : <Bookmark className="w-4 h-4" />}
+            <span className="hidden sm:inline">المحفوظة</span>
+            <span className="font-mono tabular-nums">{bookmarks.length}</span>
+          </button>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void loadLibraryItems(true)}
+            title="تحديث قائمة الملفات"
+            aria-label="تحديث قائمة الملفات"
+            className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:border-[#0B57D0] disabled:opacity-50 cursor-pointer transition-colors"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
           {(() => {
             const activeCount =
               (activeCategory !== 'all' ? 1 : 0) +
@@ -697,6 +728,15 @@ export const LibraryPage: React.FC = () => {
                           >
                             <Printer className="w-4 h-4" />
                           </Link>
+                          <button
+                            type="button"
+                            onClick={() => setQrItem(item)}
+                            className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:border-[#0B57D0] transition-colors shrink-0 cursor-pointer"
+                            title="مشاركة الملف بـ QR Code"
+                            aria-label={`مشاركة ${item.title} برمز QR`}
+                          >
+                            <QrCode className="w-4 h-4" />
+                          </button>
                         </div>
                         <div className="flex flex-wrap items-center gap-1">
                           {canAttemptOfflineCache(item.fileUrl) && (
@@ -884,6 +924,18 @@ export const LibraryPage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {qrItem && (
+        <QrShareModal
+          title={qrItem.title}
+          subtitle={`${getCategoryLabel(qrItem.category)} · ${qrItem.subject} · ${getGradeName(qrItem.gradeId)}`}
+          url={`${window.location.origin}/print?${new URLSearchParams({
+            fileUrl: qrItem.fileUrl,
+            fileName: qrItem.title,
+            ...(qrItem.pagesCount > 0 ? {pages: String(qrItem.pagesCount)} : {}),
+          }).toString()}`}
+          onClose={() => setQrItem(null)}
+        />
       )}
     </main>
   );

@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
-import {ArrowLeft, ClipboardCheck, Clock, Lock, Search, SlidersHorizontal, Timer, X} from 'lucide-react';
+import {ArrowLeft, ClipboardCheck, Clock, Eye, Lock, QrCode, Search, SlidersHorizontal, Timer, X} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
 import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
 import {
@@ -15,6 +15,8 @@ import {normalizeArabicSearch} from '../utils/arabic';
 import {useSEO} from '../utils/seo';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
 import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
+import {useVisibleInterval} from '../hooks/useVisibleInterval';
+import {QrShareModal} from '../components/QrShareModal';
 
 export const ExamsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -23,6 +25,7 @@ export const ExamsPage: React.FC = () => {
     user,
     authReady,
     isAdmin,
+    isTeacher,
     isStaff,
     loginWithGoogle,
     activeSubjectNames,
@@ -38,7 +41,9 @@ export const ExamsPage: React.FC = () => {
   const [myTeachersOnly, setMyTeachersOnly] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [qrExam, setQrExam] = useState<{id: string; title: string; subtitle: string} | null>(null);
 
+  const isTeacherOrAdmin = isTeacher || isAdmin;
   const studentGradeId = !isStaff && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
   const userUid = user?.uid ?? null;
 
@@ -112,11 +117,7 @@ export const ExamsPage: React.FC = () => {
   }, [studentGradeId]);
 
   const hasTimedExams = useMemo(() => exams.some((ex) => ex.examType === 'timed'), [exams]);
-  useEffect(() => {
-    if (!hasTimedExams) return;
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [hasTimedExams]);
+  useVisibleInterval(() => setNowMs(Date.now()), hasTimedExams ? 1000 : null);
 
   const filtered = useMemo(() => {
     const q = normalizeArabicSearch(searchText);
@@ -379,7 +380,7 @@ export const ExamsPage: React.FC = () => {
             const isTimed = ex.examType === 'timed' && typeof ex.availableFromMs === 'number' && typeof ex.availableUntilMs === 'number';
             const isUpcoming = isTimed && nowMs < ex.availableFromMs!;
             const isExpired = isTimed && nowMs >= ex.availableUntilMs!;
-            const alreadyEntered = isTimed && !isAdmin && enteredIds.has(ex.id);
+            const alreadyEntered = isTimed && !isTeacherOrAdmin && enteredIds.has(ex.id);
             const formatWindow = (ms: number) =>
               new Date(ms).toLocaleString('ar-EG', {
                 month: 'short',
@@ -457,11 +458,21 @@ export const ExamsPage: React.FC = () => {
                   )}
                 </div>
 
-                {alreadyEntered ? (
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                {isTeacherOrAdmin ? (
+                  <Link
+                    to={`/exams/${ex.id}`}
+                    className="w-full inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] px-4 py-2.5 text-sm font-semibold text-white transition-colors"
+                  >
+                    <Eye className="w-4 h-4 shrink-0" />
+                    عرض الامتحان
+                  </Link>
+                ) : alreadyEntered ? (
                   attemptByExam.get(ex.id) ? (
                     <Link
                       to={`/results/${attemptByExam.get(ex.id)}`}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg border border-[#0B57D0] bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/40 px-4 py-2.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
+                      className="w-full inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg border border-[#0B57D0] bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/40 px-4 py-2.5 text-sm font-semibold text-[#0B57D0] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
                     >
                       مراجعة النتيجة والتفاصيل
                       <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -470,32 +481,32 @@ export const ExamsPage: React.FC = () => {
                     <button
                       type="button"
                       disabled
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-slate-200 dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                      className="w-full inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-slate-200 dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed"
                     >
                       <Lock className="w-4 h-4 shrink-0" />
                       تم دخول الامتحان مسبقًا
                     </button>
                   )
-                ) : isUpcoming && !isAdmin ? (
+                ) : isUpcoming ? (
                   <Link
                     to={`/exams/${ex.id}`}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40 px-4 py-2.5 text-sm font-semibold text-amber-900 dark:text-amber-200"
+                    className="w-full inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40 px-4 py-2.5 text-sm font-semibold text-amber-900 dark:text-amber-200"
                   >
                     <Clock className="w-4 h-4 shrink-0" />
                     يبدأ خلال <span className="font-mono tabular-nums" dir="ltr">{formatShortLeft(ex.availableFromMs! - nowMs)}</span>
                   </Link>
-                ) : isExpired && !isAdmin ? (
+                ) : isExpired ? (
                   <button
                     type="button"
                     disabled
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-slate-200 dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                    className="w-full inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg bg-slate-200 dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed"
                   >
                     انتهى موعد الامتحان
                   </button>
                 ) : (
                   <Link
                     to={`/exams/${ex.id}`}
-                    className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition-colors ${
+                    className={`w-full inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl sm:rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition-colors ${
                       isTimed ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-[#0B57D0] hover:bg-[#0842A0]'
                     }`}
                   >
@@ -503,10 +514,36 @@ export const ExamsPage: React.FC = () => {
                     <ArrowLeft className="w-4 h-4 shrink-0" />
                   </Link>
                 )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQrExam({
+                        id: ex.id,
+                        title: ex.title,
+                        subtitle: `${getExamTypeLabel(ex.examType)} · ${ex.subject} · ${getGradeName(ex.gradeId)}`,
+                      })
+                    }
+                    title="مشاركة الامتحان بـ QR Code"
+                    aria-label={`مشاركة ${ex.title} برمز QR`}
+                    className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#0B57D0] hover:border-[#0B57D0] transition-colors cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             );
           })}
         </div>
+      )}
+
+      {qrExam && (
+        <QrShareModal
+          title={qrExam.title}
+          subtitle={qrExam.subtitle}
+          url={`${window.location.origin}/exams/${qrExam.id}`}
+          onClose={() => setQrExam(null)}
+        />
       )}
     </main>
   );

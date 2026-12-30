@@ -25,8 +25,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -160,7 +160,7 @@ interface TeacherAggregate {
 
 export const TeachersPage: React.FC = () => {
   const {teacherUid: routeTeacherUid} = useParams<{teacherUid?: string}>();
-  const {user, profile, isStaff, publicStaff, loginWithGoogle, showToast} = useApp();
+  const {user, profile, isStaff, isAdmin, isTeacher, publicStaff, loginWithGoogle, showToast} = useApp();
   const {startCall} = useVoiceCall();
   const {approvedTeacherUids, enrollmentByTeacher} = useStudentEnrollments();
 
@@ -180,41 +180,23 @@ export const TeachersPage: React.FC = () => {
   const bookmarkSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
 
   useEffect(() => {
-    let libReady = false;
-    let examsReady = false;
-    const checkDone = () => {
-      if (libReady && examsReady) setLoadingContent(false);
-    };
-
-    const unsubLib = onSnapshot(
-      query(collection(db, 'libraryItems'), limit(300)),
-      (snap) => {
-        setLibraryItems(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
-        libReady = true;
-        checkDone();
-      },
-      () => {
-        libReady = true;
-        checkDone();
-      },
-    );
-
-    const unsubExams = onSnapshot(
-      query(collection(db, 'exams'), where('isPublished', '==', true), limit(200)),
-      (snap) => {
-        setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
-        examsReady = true;
-        checkDone();
-      },
-      () => {
-        examsReady = true;
-        checkDone();
-      },
-    );
-
+    let active = true;
+    setLoadingContent(true);
+    void Promise.allSettled([
+      getDocs(query(collection(db, 'libraryItems'), limit(300))),
+      getDocs(query(collection(db, 'exams'), where('isPublished', '==', true), limit(200))),
+    ]).then(([libRes, examRes]) => {
+      if (!active) return;
+      if (libRes.status === 'fulfilled') {
+        setLibraryItems(libRes.value.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LibraryItem, 'id'>)})));
+      }
+      if (examRes.status === 'fulfilled') {
+        setExams(examRes.value.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
+      }
+      setLoadingContent(false);
+    });
     return () => {
-      unsubLib();
-      unsubExams();
+      active = false;
     };
   }, []);
 
@@ -224,16 +206,19 @@ export const TeachersPage: React.FC = () => {
       setSessions([]);
       return;
     }
-    const unsubSessions = onSnapshot(
-      query(collection(db, 'liveSessions'), where('approvalStatus', '==', 'approved'), limit(150)),
-      (snap) => {
+    let active = true;
+    void getDocs(query(collection(db, 'liveSessions'), where('approvalStatus', '==', 'approved'), limit(150)))
+      .then((snap) => {
+        if (!active) return;
         setSessions(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<LiveSession, 'id'>)})));
-      },
-      () => {
+      })
+      .catch(() => {
+        if (!active) return;
         setSessions([]);
-      },
-    );
-    return unsubSessions;
+      });
+    return () => {
+      active = false;
+    };
   }, [user]);
 
   const activeTeachers = useMemo(() => {
@@ -941,7 +926,7 @@ export const TeachersPage: React.FC = () => {
                         to={`/exams/${encodeURIComponent(exam.id)}`}
                         className="inline-flex items-center gap-1 rounded-lg bg-[#0B57D0] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0842A0] transition-colors"
                       >
-                        ابدأ الامتحان
+                        {isTeacher || isAdmin ? 'عرض الامتحان' : 'ابدأ الامتحان'}
                       </Link>
                     </div>
                   </article>

@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
+import {useVisibleInterval} from '../hooks/useVisibleInterval';
 import {ArrowLeft, Clock, Eye, Radio, Timer, Video} from 'lucide-react';
 import {useApp} from '../contexts/AppContext';
 import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
@@ -149,11 +150,7 @@ export const TimedExamBanner: React.FC = () => {
     [timedExams, liveSessions, nowMs],
   );
 
-  useEffect(() => {
-    if (!hasRelevantSchedule) return;
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [hasRelevantSchedule]);
+  useVisibleInterval(() => setNowMs(Date.now()), hasRelevantSchedule ? 1000 : null);
 
   // Notify admin/student on timed exam 10-minute warning or exact transition to LIVE
   useEffect(() => {

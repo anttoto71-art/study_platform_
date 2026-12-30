@@ -1,4 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {useVisibleInterval} from '../../hooks/useVisibleInterval';
 import {
   Activity,
   AlertTriangle,
@@ -94,11 +95,8 @@ export const AdminFirestoreUsageTab: React.FC = () => {
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [dataSource, setDataSource] = useState<'official' | 'local'>('local');
 
-  // Live clock for Pacific Time reset countdown
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
+  // Live clock for Pacific Time reset countdown (pauses in background)
+  useVisibleInterval(() => setNow(new Date()), 1000);
 
   // Subscribe to zero-cost local telemetry updates (including cross-tab storage events)
   useEffect(() => {

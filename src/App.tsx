@@ -14,6 +14,8 @@ import {VoiceCallProvider} from './contexts/VoiceCallContext';
 import {VoiceCallOverlay} from './components/VoiceCallOverlay';
 import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScreen';
 import {StaffPrintMobileRail} from './components/StaffPrintMobileRail';
+import {EssayAutoRetryWorker} from './components/EssayAutoRetryWorker';
+import {OfflineSubmitWorker} from './components/OfflineSubmitWorker';
 import {HomePage} from './pages/HomePage';
 import {NotFoundPage} from './pages/NotFoundPage';
 
@@ -151,6 +153,8 @@ const AppShell: React.FC = () => {
       <OfflineIndicator />
       <PWAInstallModal />
       <AppUpdateBanner />
+      <EssayAutoRetryWorker />
+      <OfflineSubmitWorker />
       {!showPendingStaff && isStaff && <StaffPrintMobileRail />}
       <Suspense fallback={null}>
         {!showPendingStaff && !isLibrarian && <FloatingSupportChat />}

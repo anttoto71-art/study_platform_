@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
+import {useVisibleInterval} from '../../hooks/useVisibleInterval';
 import {
   CheckCircle2,
   Clock,
@@ -155,11 +156,8 @@ export const AdminMonitorTab: React.FC<Props> = ({
     setReviewDraft(null);
   };
 
-  // Live 1-second clock tick for countdowns and remaining times
-  useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
+  // Live 1-second clock tick for countdowns and remaining times (pauses in background)
+  useVisibleInterval(() => setNowMs(Date.now()), 1000);
 
   // Real-time listeners scoped strictly to the selected exam (low quota!)
   useEffect(() => {

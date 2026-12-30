@@ -1,5 +1,6 @@
 import React, {lazy, Suspense, useCallback, useEffect, useMemo, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
+import {useVisibleInterval} from '../hooks/useVisibleInterval';
 import {scrollPageToTop} from '../utils/scroll';
 import {
   Activity,
@@ -970,11 +971,8 @@ export const AdminPage: React.FC = () => {
     [questionReports],
   );
 
-  // Re-evaluate live online status every 15s so disconnected users flip off promptly
-  useEffect(() => {
-    const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
-    return () => window.clearInterval(id);
-  }, []);
+  // Re-evaluate live online status every 15s while tab is visible
+  useVisibleInterval(() => setNowTick(Date.now()), 15_000);
 
   const loadAll = useCallback(async () => {
     setReloadKey((k) => k + 1);

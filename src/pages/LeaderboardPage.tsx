@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Trophy} from 'lucide-react';
-import {collection, getDocs, limit, onSnapshot, query, where} from 'firebase/firestore';
+import {collection, getDocs, limit, query, where} from 'firebase/firestore';
 import {db} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
@@ -70,9 +70,12 @@ export const LeaderboardPage: React.FC = () => {
     }
     setPublicTop([]);
     setLoading(true);
-    const unsub = onSnapshot(
+    let active = true;
+    void getDocs(
       query(collection(db, 'leaderboardEntries'), where('gradeId', '==', effectiveGradeId), limit(100)),
-      (snap) => {
+    )
+      .then((snap) => {
+        if (!active) return;
         const list = snap.docs
           .map((d) => d.data() as LeaderboardEntry)
           .filter((e) => !(isAdmin && e.uid === userUid))
@@ -82,13 +85,15 @@ export const LeaderboardPage: React.FC = () => {
           });
         setEntries(list);
         setLoading(false);
-      },
-      () => {
+      })
+      .catch(() => {
+        if (!active) return;
         setEntries([]);
         setLoading(false);
-      },
-    );
-    return unsub;
+      });
+    return () => {
+      active = false;
+    };
   }, [authReady, userUid, isAdmin, effectiveGradeId]);
 
   const handleSyncPublicTop = async () => {

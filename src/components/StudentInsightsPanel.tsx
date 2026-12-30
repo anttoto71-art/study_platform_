@@ -14,6 +14,7 @@ import {
 import {Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis} from 'recharts';
 import {getGradeName, type ExamAttempt, type MistakeLog} from '../types';
 import {timestampToMs} from '../utils/browserNotifications';
+import {isAttemptPendingOrStuck} from '../utils/essayGrading';
 
 interface StudentInsightsPanelProps {
   attempts: ExamAttempt[];
@@ -70,9 +71,20 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
     });
   }, [attempts, windowMode]);
 
+  const completedAttempts = useMemo(
+    () => attempts.filter((a) => !isAttemptPendingOrStuck(a)),
+    [attempts],
+  );
+  const pendingAttemptsCount = attempts.length - completedAttempts.length;
+
+  const filteredCompleted = useMemo(
+    () => filteredAttempts.filter((a) => !isAttemptPendingOrStuck(a)),
+    [filteredAttempts],
+  );
+
   const subjectStats = useMemo(() => {
     const map = new Map<string, {subject: string; sum: number; count: number; best: number}>();
-    for (const a of filteredAttempts) {
+    for (const a of filteredCompleted) {
       const subj = (a.subject || 'عام').trim();
       const prev = map.get(subj) ?? {subject: subj, sum: 0, count: 0, best: 0};
       prev.sum += Number(a.percentage) || 0;
@@ -95,22 +107,27 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
         };
       })
       .sort((a, b) => a.avg - b.avg);
-  }, [filteredAttempts, mistakes]);
+  }, [filteredCompleted, mistakes]);
 
   const overallAvg = useMemo(() => {
-    if (filteredAttempts.length === 0) return 0;
-    const total = filteredAttempts.reduce((acc, a) => acc + (Number(a.percentage) || 0), 0);
-    return Math.round(total / filteredAttempts.length);
-  }, [filteredAttempts]);
+    if (filteredCompleted.length === 0) return 0;
+    const total = filteredCompleted.reduce((acc, a) => acc + (Number(a.percentage) || 0), 0);
+    return Math.round(total / filteredCompleted.length);
+  }, [filteredCompleted]);
 
   const streak = useMemo(() => computeStreak(attempts), [attempts]);
   const masteredCount = useMemo(() => mistakes.filter((m) => m.mastered).length, [mistakes]);
   const unmasteredCount = useMemo(() => mistakes.filter((m) => !m.mastered).length, [mistakes]);
-  const hasPerfectScore = useMemo(() => attempts.some((a) => Math.round(a.percentage) >= 100), [attempts]);
+  const hasPerfectScore = useMemo(
+    () => completedAttempts.some((a) => Math.round(a.percentage) >= 100),
+    [completedAttempts],
+  );
   const allTimeAvg = useMemo(() => {
-    if (attempts.length === 0) return 0;
-    return Math.round(attempts.reduce((s, a) => s + (Number(a.percentage) || 0), 0) / attempts.length);
-  }, [attempts]);
+    if (completedAttempts.length === 0) return 0;
+    return Math.round(
+      completedAttempts.reduce((s, a) => s + (Number(a.percentage) || 0), 0) / completedAttempts.length,
+    );
+  }, [completedAttempts]);
 
   const badges = useMemo(
     () => [
@@ -119,9 +136,9 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
       {id: 'mistakes', title: 'متقن الأخطاء', desc: 'إتقان 10 أخطاء سابقة', unlocked: masteredCount >= 10},
       {id: 'streak', title: 'مثابرة 3 أيام', desc: 'سلسلة مذاكرة 3 أيام', unlocked: streak >= 3},
       {id: 'five', title: 'بطل 5 امتحانات', desc: 'إتمام 5 امتحانات', unlocked: attempts.length >= 5},
-      {id: 'consistent', title: 'ثبات التميز', desc: 'متوسط 85%+ في 3 امتحانات', unlocked: attempts.length >= 3 && allTimeAvg >= 85},
+      {id: 'consistent', title: 'ثبات التميز', desc: 'متوسط 85%+ في 3 امتحانات مكتملة', unlocked: completedAttempts.length >= 3 && allTimeAvg >= 85},
     ],
-    [attempts.length, hasPerfectScore, masteredCount, streak, allTimeAvg],
+    [attempts.length, completedAttempts.length, hasPerfectScore, masteredCount, streak, allTimeAvg],
   );
 
   const studyPlan = useMemo(() => {
@@ -212,6 +229,11 @@ export const StudentInsightsPanel: React.FC<StudentInsightsPanelProps> = ({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               متابعة نقاط القوة والضعف حسب المادة وسلسلة المذاكرة والأوسمة.
+              {pendingAttemptsCount > 0 && (
+                <span className="mr-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                  · ({pendingAttemptsCount} قيد التصحيح ولا تُحتسب في المتوسط بعد)
+                </span>
+              )}
             </p>
           </div>
 
