@@ -204,7 +204,7 @@ export const AdminSubjectsTab: React.FC<Props> = ({
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">المواد الدراسية</h2>
           {isFullAdmin && (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              كل مادة تقابل مجلدًا رئيسيًا داخل <span className="font-mono">static data</span> وبداخله نفس تقسيمة الصفوف والأقسام والامتحانات.
+              كل مادة تقابل مجلدًا رئيسيًا داخل <span className="font-mono">static data</span> بالترتيب: <span className="font-mono" dir="ltr">static data / المادة / اسم المدرس / الصف / الأقسام والامتحانات</span>.
             </p>
           )}
         </div>

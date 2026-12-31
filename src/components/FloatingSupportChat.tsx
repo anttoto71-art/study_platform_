@@ -183,6 +183,7 @@ export const FloatingSupportChat: React.FC = () => {
     isFullAdmin,
     isTeacher,
     adminRole,
+    adminMember,
     adminDisplayName,
     adminPhotoURL,
     activeSubjectNames,
@@ -206,7 +207,7 @@ export const FloatingSupportChat: React.FC = () => {
   const [studentChat, setStudentChat] = useState<SupportChat | null>(null);
   const [studentMessages, setStudentMessages] = useState<SupportChatMessage[]>([]);
   const [catalogSummary, setCatalogSummary] = useState('');
-  const catalogLoadedForGradeRef = useRef<number | null>(null);
+  const catalogLoadedKeyRef = useRef<string | null>(null);
 
   // Admin state
   const [adminChats, setAdminChats] = useState<SupportChat[]>([]);
@@ -821,39 +822,56 @@ export const FloatingSupportChat: React.FC = () => {
     selectedAdminChat?.adminLastReadAt,
   ]);
 
-  // Load bounded platform catalog summary for AI grounding when student opens chat
+  // Load bounded platform catalog summary scoped strictly to user role (teacher scope vs student grade)
   useEffect(() => {
     if (!isOpen || isAdmin || !userUid) return;
-    if (catalogLoadedForGradeRef.current === studentGradeId) return;
-    catalogLoadedForGradeRef.current = studentGradeId;
+    const teacherScopeKey = isTeacher
+      ? `teacher_${(adminMember?.allowedSubjects || []).join(',')}_${(adminMember?.allowedGrades || []).join(',')}`
+      : `student_${studentGradeId}`;
+    if (catalogLoadedKeyRef.current === teacherScopeKey) return;
+    catalogLoadedKeyRef.current = teacherScopeKey;
 
     void (async () => {
       try {
         const [libSnap, examSnap] = await Promise.all([
-          getDocs(
-            query(
-              collection(db, 'libraryItems'),
-              where('gradeId', '==', studentGradeId),
-              limit(20),
-            ),
-          ),
+          isTeacher
+            ? getDocs(query(collection(db, 'libraryItems'), limit(30)))
+            : getDocs(
+                query(
+                  collection(db, 'libraryItems'),
+                  where('gradeId', '==', studentGradeId),
+                  limit(20),
+                ),
+              ),
           getDocs(
             query(collection(db, 'exams'), where('isPublished', '==', true), limit(40)),
           ),
         ]);
 
+        const allowedGrades = isTeacher && adminMember?.allowedGrades?.length ? new Set(adminMember.allowedGrades) : null;
+        const allowedSubjects = isTeacher && adminMember?.allowedSubjects?.length
+          ? adminMember.allowedSubjects.map((s) => s.trim())
+          : null;
+
+        const matchesTeacherScope = (itemGrade: number, itemSubj?: string) => {
+          if (allowedGrades && !allowedGrades.has(itemGrade)) return false;
+          if (allowedSubjects && itemSubj && !allowedSubjects.some((s) => itemSubj.includes(s) || s.includes(itemSubj))) {
+            return false;
+          }
+          return true;
+        };
+
         const libLines = libSnap.docs
-          .map((d) => {
-            const item = d.data() as LibraryItem;
-            return `- [${getCategoryLabel(item.category)}] ${item.subject || ''}: ${item.title}`;
-          })
-          .slice(0, 15);
+          .map((d) => d.data() as LibraryItem)
+          .filter((item) => (isTeacher ? matchesTeacherScope(item.gradeId, item.subject) : true))
+          .slice(0, 15)
+          .map((item) => `- [${getCategoryLabel(item.category)}] ${item.subject || ''} (${getGradeName(item.gradeId)}): ${item.title}`);
 
         const examLines = examSnap.docs
           .map((d) => d.data() as Exam)
-          .filter((e) => e.gradeId === studentGradeId)
+          .filter((e) => (isTeacher ? matchesTeacherScope(e.gradeId, e.subject) : e.gradeId === studentGradeId))
           .slice(0, 15)
-          .map((e) => `- [${getExamTypeLabel(e.examType)}] ${e.subject || ''}: ${e.title} (${e.durationMinutes} دقيقة)`);
+          .map((e) => `- [${getExamTypeLabel(e.examType)}] ${e.subject || ''} (${getGradeName(e.gradeId)}): ${e.title} (${e.durationMinutes} دقيقة)`);
 
         const parts: string[] = [];
         if (libLines.length > 0) {
@@ -864,10 +882,10 @@ export const FloatingSupportChat: React.FC = () => {
         }
         setCatalogSummary(parts.join('\n\n'));
       } catch {
-        // Non-blocking: AI still has subjects & grade info
+        // Non-blocking: AI still has server-verified role/subjects/grade info
       }
     })();
-  }, [isOpen, isAdmin, userUid, studentGradeId]);
+  }, [isOpen, isAdmin, isTeacher, userUid, studentGradeId, adminMember?.allowedGrades, adminMember?.allowedSubjects]);
 
   // Auto-scroll to latest message
   const activeMessages = isAdmin ? adminMessages : studentMessages;
@@ -1086,7 +1104,7 @@ export const FloatingSupportChat: React.FC = () => {
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
             message: cleanText,
-            gradeName: getGradeName(studentGradeId),
+            ...(isTeacher ? {} : {gradeName: getGradeName(studentGradeId)}),
             subjects: activeSubjectNames,
             history: historyPayload,
             catalogSummary,
@@ -1144,6 +1162,7 @@ export const FloatingSupportChat: React.FC = () => {
   }, [
     draft,
     user,
+    isTeacher,
     sending,
     studentChat,
     studentNameClean,
@@ -2385,13 +2404,20 @@ export const FloatingSupportChat: React.FC = () => {
                         <Sparkles className="h-6 w-6" />
                       </div>
                       <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                        أهلًا بك يا {studentNameClean.split(' ')[0]}!
+                        {isTeacher
+                          ? `أهلًا بك يا أ/ ${studentNameClean.split(' ')[0]}!`
+                          : `أهلًا بك يا ${studentNameClean.split(' ')[0]}!`}
                       </p>
                       <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                        اسألني عن أي شيء يخص منصة المذاكرة أو الكتب والملازم والامتحانات المتاحة لصفك. وإذا كان سؤالك خارج المنصة أو تريد التحدث مع الإدارة سأحوّل رسالتك لهم فورًا مع حفظ المحادثة.
+                        {isTeacher
+                          ? `أساعدك ضمن نطاقك كمعلم${adminMember?.allowedSubjects?.length ? ` (${adminMember.allowedSubjects.join('، ')})` : ''}: إنشاء ومعاينة الامتحانات، بنك الأسئلة، المكتبة، الحصص المباشرة، ومتابعة طلابك.`
+                          : `أساعدك ضمن نطاق ${getGradeName(studentGradeId)}: الكتب والملازم والامتحانات المنشورة، أو أي استفسار يخص المنصة. وإذا طلبت الإدارة سأحوّل رسالتك لهم فورًا مع حفظ المحادثة.`}
                       </p>
                       <div className="mt-4 flex flex-wrap justify-center gap-1.5">
-                        {['ما المواد المتاحة؟', 'كيف أحل الامتحان؟', 'أريد التحدث مع الإدارة'].map((suggestion) => (
+                        {(isTeacher
+                          ? ['كيف أضيف امتحانًا؟', 'كيف أتحكم في إظهار الإجابات للمعلمين؟', 'أين أجد طلابي المنضمين؟']
+                          : ['ما المواد المتاحة لصفي؟', 'كيف أحل الامتحان؟', 'أريد التحدث مع الإدارة']
+                        ).map((suggestion) => (
                           <button
                             key={suggestion}
                             type="button"

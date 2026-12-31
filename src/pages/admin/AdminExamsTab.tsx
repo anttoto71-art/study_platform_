@@ -254,6 +254,17 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [syncTeacherFolderId, setSyncTeacherFolderId] = useState('');
   const [syncTeacherUnmatched, setSyncTeacherUnmatched] = useState(false);
   const [driveUploadFailedConfirm, setDriveUploadFailedConfirm] = useState<string | null>(null);
+  const [unmatchedExamFolders, setUnmatchedExamFolders] = useState<
+    Array<{
+      key: string;
+      folderName: string;
+      folderId?: string;
+      filesCount: number;
+      existingExamIds: string[];
+    }>
+  >([]);
+  const [unmatchedFolderChoices, setUnmatchedFolderChoices] = useState<Record<string, string>>({});
+  const [linkingFolderKey, setLinkingFolderKey] = useState<string | null>(null);
   const activeDriveSyncFile = driveSyncQueue.length > 0 ? driveSyncQueue[driveSyncIndex] ?? null : null;
 
   // Inline add-subject state
@@ -346,16 +357,24 @@ export const AdminExamsTab: React.FC<Props> = ({
     return {uid: '', name: '', driveFolderName: '', driveFolderId: ''};
   }, [isTeacher, adminUid, resolvedSelfTeacherName, activeDriveSyncFile, syncTeacherName, syncTeacherFolderId, selectedTeacherUid, teachers]);
 
-  const targetDrivePathLabel = useMemo(
-    () =>
-      `static data / ${getExamDrivePath(
+  const needsTeacherForDrive =
+    isFullAdmin && !effectiveTeacher.driveFolderName && !effectiveTeacher.name;
+
+  const targetDrivePathLabel = useMemo(() => {
+    const folderTeacher = effectiveTeacher.driveFolderName || effectiveTeacher.name;
+    if (folderTeacher) {
+      return `static data / ${getExamDrivePath(
         subject || defaultSubject,
         gradeId,
         examType,
-        effectiveTeacher.name || undefined,
-      ).join(' / ')}`,
-    [subject, defaultSubject, gradeId, examType, effectiveTeacher.name],
-  );
+        folderTeacher,
+      ).join(' / ')}`;
+    }
+    const base = getExamDrivePath(subject || defaultSubject, gradeId, examType);
+    return isFullAdmin
+      ? `static data / ${[base[0], '[اختر المدرس]', ...base.slice(1)].join(' / ')}`
+      : `static data / ${base.join(' / ')}`;
+  }, [subject, defaultSubject, gradeId, examType, effectiveTeacher.driveFolderName, effectiveTeacher.name, isFullAdmin]);
 
   const resetForm = () => {
     setEditingExamId(null);
@@ -663,13 +682,59 @@ export const AdminExamsTab: React.FC<Props> = ({
       }
 
       // Backfill missing/mismatched teacher attribution on already-synced exams automatically
+      // and collect any unmatched teacher folders so admin can link them in one click.
       let backfilledCount = 0;
+      const unmatchedMap = new Map<
+        string,
+        {
+          key: string;
+          folderName: string;
+          folderId?: string;
+          filesCount: number;
+          existingExamIds: string[];
+        }
+      >();
+      const getFolderKey = (f: DriveListedExamFile) =>
+        f.teacherFolderId || normalizeArabicSearch(f.teacherName || '') || 'unknown';
+
       for (const f of discovered) {
         if (!f.teacherName && !f.teacherFolderId) continue;
         const existingList = examsByDriveId.get(f.id);
-        if (!existingList) continue;
         const matched = matchTeacherFromFolder(teachers, f.teacherName, f.teacherFolderId);
-        if (!matched.teacher) continue;
+
+        if (!matched.teacher) {
+          const key = getFolderKey(f);
+          const entry = unmatchedMap.get(key) || {
+            key,
+            folderName: (f.teacherName || 'مجلد مدرس غير معروف').trim(),
+            folderId: f.teacherFolderId,
+            filesCount: 0,
+            existingExamIds: [],
+          };
+          entry.filesCount += 1;
+          if (existingList) {
+            for (const existingExam of existingList) {
+              if (!entry.existingExamIds.includes(existingExam.id)) {
+                entry.existingExamIds.push(existingExam.id);
+              }
+              if (!existingExam.teacherName && f.teacherName) {
+                try {
+                  await updateDoc(doc(db, 'exams', makeSafeId(existingExam.id)), {
+                    teacherName: f.teacherName.trim().slice(0, 100),
+                    updatedAt: serverTimestamp(),
+                  });
+                  backfilledCount += 1;
+                } catch (updErr) {
+                  console.error('Failed to backfill teacherName on exam:', existingExam.id, updErr);
+                }
+              }
+            }
+          }
+          unmatchedMap.set(key, entry);
+          continue;
+        }
+
+        if (!existingList) continue;
         for (const existingExam of existingList) {
           if (
             existingExam.teacherUid !== matched.teacher.uid ||
@@ -688,6 +753,10 @@ export const AdminExamsTab: React.FC<Props> = ({
           }
         }
       }
+
+      const unmatchedList = Array.from(unmatchedMap.values());
+      setUnmatchedExamFolders(unmatchedList);
+
       if (backfilledCount > 0) {
         showToast(`تم تحديث نسب المدرس لـ ${backfilledCount} امتحان مستورد سابقًا.`, 'success');
         await onAudit('backfill_exam_teachers', 'exam', DRIVE_ROOT_FOLDER_ID, `تحديث نسب المدرس لـ ${backfilledCount} امتحان`);
@@ -699,10 +768,12 @@ export const AdminExamsTab: React.FC<Props> = ({
         showToast(
           discovered.length === 0
             ? 'لا توجد ملفات امتحانات (.docx أو .pdf) في مجلدات الامتحانات على Drive.'
-            : backfilledCount > 0
-              ? `لا توجد امتحانات جديدة — وتم تحديث نسب ${backfilledCount} امتحان سابق.`
-              : `كل الامتحانات على Drive (${discovered.length}) متزامنة بالفعل ولا توجد امتحانات جديدة.`,
-          'info',
+            : unmatchedList.length > 0
+              ? `تم فحص ${discovered.length} امتحان — توجد ${unmatchedList.length} مجلدات مدرسين بحاجة لربط بحساب المعلم.`
+              : backfilledCount > 0
+                ? `لا توجد امتحانات جديدة — وتم تحديث نسب ${backfilledCount} امتحان سابق.`
+                : `كل الامتحانات على Drive (${discovered.length}) متزامنة بالفعل ولا توجد امتحانات جديدة.`,
+          unmatchedList.length > 0 ? 'info' : 'info',
         );
         return;
       }
@@ -720,6 +791,71 @@ export const AdminExamsTab: React.FC<Props> = ({
     } finally {
       setDriveScanning(false);
       setDriveScanStatus('');
+    }
+  };
+
+  const handleLinkUnmatchedExamFolder = async (folder: {
+    key: string;
+    folderName: string;
+    folderId?: string;
+    filesCount: number;
+    existingExamIds: string[];
+  }) => {
+    const chosenUid = unmatchedFolderChoices[folder.key] || '';
+    const chosen = teachers.find((t) => t.uid === chosenUid);
+    if (!chosen) {
+      showToast('اختر حساب المعلم من القائمة أولًا.', 'error');
+      return;
+    }
+    setLinkingFolderKey(folder.key);
+    try {
+      const adminPatch: Record<string, unknown> = {
+        driveFolderName: folder.folderName.slice(0, 120),
+      };
+      if (folder.folderId && /^[a-zA-Z0-9_-]{1,128}$/.test(folder.folderId)) {
+        adminPatch.driveFolderId = folder.folderId;
+      }
+      await updateDoc(doc(db, 'admins', makeSafeId(chosen.uid)), adminPatch);
+
+      let updatedExams = 0;
+      for (const exId of folder.existingExamIds) {
+        try {
+          await updateDoc(doc(db, 'exams', makeSafeId(exId)), {
+            teacherUid: chosen.uid,
+            teacherName: chosen.displayName.trim().slice(0, 100),
+            updatedAt: serverTimestamp(),
+          });
+          updatedExams += 1;
+        } catch (err) {
+          console.error('Failed to assign exam to teacher:', exId, err);
+        }
+      }
+
+      const activeKey = activeDriveSyncFile
+        ? activeDriveSyncFile.teacherFolderId || normalizeArabicSearch(activeDriveSyncFile.teacherName || '')
+        : '';
+      if (activeKey && activeKey === folder.key) {
+        setSelectedTeacherUid(chosen.uid);
+        setSyncTeacherUnmatched(false);
+      }
+
+      setUnmatchedExamFolders((prev) => prev.filter((item) => item.key !== folder.key));
+      await onAudit(
+        'link_drive_teacher_folder',
+        'exam',
+        chosen.uid,
+        `ربط مجلد Drive "${folder.folderName}" بالمعلم "${chosen.displayName}" وتحديث ${updatedExams} امتحان`,
+      );
+      showToast(
+        `تم ربط مجلد «${folder.folderName}» بالمعلم أ/ ${chosen.displayName}${updatedExams > 0 ? ` ونسب ${updatedExams} امتحان إليه` : ''}.`,
+        'success',
+      );
+      await onRefresh();
+    } catch (err) {
+      console.error('Failed to link teacher folder:', err);
+      showToast('تعذر ربط المجلد بحساب المعلم حاليًا.', 'error');
+    } finally {
+      setLinkingFolderKey(null);
     }
   };
 
@@ -961,6 +1097,14 @@ export const AdminExamsTab: React.FC<Props> = ({
     try {
       // Upload pending Word exam file strictly on Save via server-side Drive proxy (zero teacher Drive login)
       if (pendingDocxFile && archiveToDrive && !skipDriveUpload) {
+        if (isFullAdmin && needsTeacherForDrive) {
+          showToast(
+            'يرجى اختيار المدرس أولًا لحفظ ملف Word داخل المسار: static data / المادة / اسم المدرس / الصف.',
+            'error',
+          );
+          setSaving(false);
+          return;
+        }
         setDriveArchiving(true);
         try {
           const idToken = user ? await user.getIdToken().catch(() => null) : null;
@@ -1600,7 +1744,17 @@ export const AdminExamsTab: React.FC<Props> = ({
                 </span>
               ) : (
                 <>
-                  مسار الحفظ عند رفع Word: <span className="font-mono text-slate-700 dark:text-slate-200">{targetDrivePathLabel}</span>
+                  مسار الحفظ عند رفع Word:{' '}
+                  <span
+                    className={`font-mono ${
+                      needsTeacherForDrive
+                        ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                        : 'text-slate-700 dark:text-slate-200'
+                    }`}
+                    dir="ltr"
+                  >
+                    {targetDrivePathLabel}
+                  </span>
                   {driveArchiving && (
                     <span className="inline-flex items-center gap-1 mr-2 text-[#0B57D0] dark:text-blue-400 font-semibold">
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -1618,6 +1772,25 @@ export const AdminExamsTab: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {isFullAdmin && teachers.length > 0 && (
+              <select
+                value={selectedTeacherUid}
+                onChange={(e) => setSelectedTeacherUid(e.target.value)}
+                aria-label="اختيار مجلد المدرس في Google Drive"
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-950 text-slate-900 dark:text-white ${
+                  needsTeacherForDrive
+                    ? 'border-amber-400 dark:border-amber-700'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                <option value="">اختر المدرس للمسار...</option>
+                {teachers.map((t) => (
+                  <option key={t.uid} value={t.uid}>
+                    أ/ {t.displayName}
+                  </option>
+                ))}
+              </select>
+            )}
             {(serverDriveConfigured || driveConnected) && (
               <>
                 <button
@@ -1669,6 +1842,54 @@ export const AdminExamsTab: React.FC<Props> = ({
                 </button>
               )
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Unmatched teacher folders discovered during Drive exam sync */}
+      {canSync && unmatchedExamFolders.length > 0 && (
+        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-4 space-y-3">
+          <div className="text-xs font-bold text-amber-900 dark:text-amber-200">
+            تم العثور على مجلدات مدرسين في Drive لم تُربط تلقائيًا بحساب معلم ({unmatchedExamFolders.length}):
+          </div>
+          <div className="space-y-2">
+            {unmatchedExamFolders.map((folder) => (
+              <div
+                key={folder.key}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-900/70 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="font-bold text-slate-900 dark:text-white">{folder.folderName}</span>
+                  <span className="text-slate-500 dark:text-slate-400 mr-2 tabular-nums">
+                    ({folder.filesCount} ملف{folder.existingExamIds.length > 0 ? ` · ${folder.existingExamIds.length} مستورد` : ''})
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={unmatchedFolderChoices[folder.key] || ''}
+                    onChange={(e) =>
+                      setUnmatchedFolderChoices((prev) => ({...prev, [folder.key]: e.target.value}))
+                    }
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="">اختر حساب المعلم...</option>
+                    {teachers.map((t) => (
+                      <option key={t.uid} value={t.uid}>
+                        أ/ {t.displayName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={linkingFolderKey === folder.key || !unmatchedFolderChoices[folder.key]}
+                    onClick={() => void handleLinkUnmatchedExamFolder(folder)}
+                    className="rounded-lg bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {linkingFolderKey === folder.key ? 'جاري الربط...' : 'ربط وتنسيب الامتحانات'}
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

@@ -408,11 +408,21 @@ export const AdminContentTab: React.FC<Props> = ({
     return {uid: '', name: '', driveFolderName: '', driveFolderId: ''};
   }, [isTeacher, adminUid, teacherName, selectedTeacherUid, teachers]);
 
+  const needsTeacherForDrive =
+    isFullAdmin && !isTeacher && !effectiveTeacher.driveFolderName && !effectiveTeacher.name;
+
   const targetDrivePath = useMemo(() => {
     const primaryGrade = editingId ? gradeId : targetGrades[0] ?? gradeId;
     const activeSub = subject.trim() || defaultSubject;
-    return getLibraryDrivePath(activeSub, primaryGrade, category, effectiveTeacher.name || undefined).join(' / ');
-  }, [editingId, gradeId, targetGrades, category, subject, defaultSubject, effectiveTeacher.name]);
+    const folderTeacher = effectiveTeacher.driveFolderName || effectiveTeacher.name;
+    if (folderTeacher) {
+      return getLibraryDrivePath(activeSub, primaryGrade, category, folderTeacher).join(' / ');
+    }
+    const base = getLibraryDrivePath(activeSub, primaryGrade, category);
+    return isFullAdmin && !isTeacher
+      ? [base[0], '[اختر المدرس]', ...base.slice(1)].join(' / ')
+      : base.join(' / ');
+  }, [editingId, gradeId, targetGrades, category, subject, defaultSubject, effectiveTeacher.driveFolderName, effectiveTeacher.name, isFullAdmin, isTeacher]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -824,6 +834,11 @@ export const AdminContentTab: React.FC<Props> = ({
         let nextSizeMb: number | undefined;
         let nextDriveFileId: string | undefined;
         if (uploadMode === 'upload' && selectedFiles.length > 0) {
+          if (needsTeacherForDrive) {
+            setUploadError('يرجى اختيار المدرس أولًا لحفظ الملف داخل المسار: static data / المادة / اسم المدرس / الصف.');
+            setSaving(false);
+            return;
+          }
           const replaceFile = selectedFiles[0];
           if (isTeacher && !isFullAdmin && replaceFile.size > TEACHER_APPROVAL_THRESHOLD_MB * 1024 * 1024) {
             setUploadError(`استبدال ملف مباشر بملف أكبر من ${TEACHER_APPROVAL_THRESHOLD_MB} MB يتطلب رفعه كملف جديد لموافقة الإدارة.`);
@@ -884,6 +899,10 @@ export const AdminContentTab: React.FC<Props> = ({
     if (uploadMode === 'upload') {
       if (selectedFiles.length === 0) {
         setUploadError('اختر ملفًا واحدًا على الأقل من جهازك أو بدّل إلى «رابط».');
+        return;
+      }
+      if (needsTeacherForDrive) {
+        setUploadError('يرجى اختيار المدرس أولًا لحفظ الملف داخل المسار: static data / المادة / اسم المدرس / الصف.');
         return;
       }
 
@@ -1773,7 +1792,7 @@ export const AdminContentTab: React.FC<Props> = ({
                 {editingId ? `تعديل الملف: ${title}` : isFullAdmin ? 'رفع ملف جديد مباشرة إلى Google Drive' : 'رفع ملف جديد'}
               </h3>
               {isFullAdmin && !isTeacher && (
-                <p className="text-[11px] text-slate-500 mt-0.5 font-mono" dir="ltr">
+                <p className={`text-[11px] mt-0.5 font-mono ${needsTeacherForDrive ? 'text-amber-700 dark:text-amber-400 font-semibold' : 'text-slate-500'}`} dir="ltr">
                   static data / {targetDrivePath}
                 </p>
               )}

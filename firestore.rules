@@ -1189,7 +1189,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(adminId) && (isOwner(adminId) || isViewerOrAdmin());
       allow list: if isViewerOrAdmin();
       allow create: if isFullAdmin() && isValidId(adminId) && isValidAdminMember(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
-      allow update: if isFullAdmin() && isValidId(adminId) && isValidAdminMember(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'role', 'email', 'specialty', 'allowedSubjects', 'allowedGrades', 'isActive', 'requireApproval', 'canBroadcast', 'canLive', 'canDeleteOwn']);
+      allow update: if isFullAdmin() && isValidId(adminId) && isValidAdminMember(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'role', 'email', 'specialty', 'allowedSubjects', 'allowedGrades', 'isActive', 'requireApproval', 'canBroadcast', 'canLive', 'canDeleteOwn', 'driveFolderName', 'driveFolderId']);
       allow delete: if isFullAdmin() && isValidId(adminId) && adminId != request.auth.uid;
     }
 

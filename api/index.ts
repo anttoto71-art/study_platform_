@@ -1493,6 +1493,48 @@ async function isCallerAdmin(decoded: DecodedIdToken, idToken: string): Promise<
   return Boolean(info && info.role === 'admin' && info.isActive);
 }
 
+const GRADE_NAME_MAP_SERVER: Record<number, string> = {
+  4: 'الصف الرابع الابتدائي',
+  5: 'الصف الخامس الابتدائي',
+  6: 'الصف السادس الابتدائي',
+  7: 'الصف الأول الإعدادي',
+  8: 'الصف الثاني الإعدادي',
+  9: 'الصف الثالث الإعدادي',
+};
+
+async function fetchCallerStudentProfile(
+  decoded: DecodedIdToken,
+  idToken: string,
+): Promise<{displayName?: string; gradeId?: number} | null> {
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID,
+    )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/students/${encodeURIComponent(
+      decoded.uid,
+    )}`;
+    const resp = await fetch(url, {
+      headers: {Authorization: `Bearer ${idToken}`},
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      fields?: {
+        displayName?: {stringValue?: string};
+        gradeId?: {integerValue?: string; doubleValue?: number};
+      };
+    };
+    const displayName = (json.fields?.displayName?.stringValue || '').trim().slice(0, 100);
+    const rawGrade =
+      json.fields?.gradeId?.integerValue !== undefined
+        ? Number(json.fields.gradeId.integerValue)
+        : Number(json.fields?.gradeId?.doubleValue);
+    const gradeId = Number.isInteger(rawGrade) && rawGrade >= 4 && rawGrade <= 9 ? rawGrade : undefined;
+    return {displayName: displayName || undefined, gradeId};
+  } catch {
+    return null;
+  }
+}
+
 interface AuthedRequest extends Request {
   decodedToken?: DecodedIdToken;
   rawIdToken?: string;
@@ -3358,7 +3400,11 @@ export function createApiApp(): express.Express {
 
     const normMsg = normalizeAr(message);
 
-    const adminKeywords = [
+    const staffRole = await getCallerStaffRole(decoded, rawToken);
+    const activeRole: 'admin' | 'viewer' | 'teacher' | 'librarian' | 'student' =
+      staffRole && staffRole.isActive ? staffRole.role : 'student';
+
+    const studentAdminKeywords = [
       'الاداره',
       'اداره',
       'الادمن',
@@ -3386,7 +3432,31 @@ export function createApiApp(): express.Express {
       'رد بشري',
       'انسان يرد',
     ];
-    if (adminKeywords.some((kw) => normMsg.includes(kw))) {
+    const teacherAdminKeywords = [
+      'تواصل مع الاداره',
+      'التحدث مع الاداره',
+      'مساعده من الاداره',
+      'اكلم الادمن',
+      'اتكلم مع الادمن',
+      'الدعم الفني',
+      'دعم فني',
+      'مشكله في حسابي',
+      'تعديل بيانات',
+      'شكوي',
+      'بلاغ',
+      'رد بشري',
+      'انسان يرد',
+      'اريد التحدث مع',
+      'عايز اتكلم مع',
+    ];
+    const activeEscalationKeywords =
+      activeRole === 'admin' || activeRole === 'viewer'
+        ? []
+        : activeRole === 'teacher'
+          ? teacherAdminKeywords
+          : studentAdminKeywords;
+
+    if (activeEscalationKeywords.some((kw) => normMsg.includes(kw))) {
       res.json({
         ok: true,
         mode: 'handoff',
@@ -3414,8 +3484,7 @@ export function createApiApp(): express.Express {
       platformSettings.aiPerStudentDailyLimit > 0 &&
       getTodayUserAiCount(decoded.uid) >= platformSettings.aiPerStudentDailyLimit
     ) {
-      const staffRole = await getCallerStaffRole(decoded, rawToken);
-      if (!staffRole || !staffRole.isActive) {
+      if (activeRole === 'student') {
         res.json({
           ok: true,
           mode: 'handoff',
@@ -3439,7 +3508,40 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const gradeName = String(body.gradeName || 'غير محدد').trim().slice(0, 80);
+    const studentProfile = activeRole === 'student' ? await fetchCallerStudentProfile(decoded, rawToken) : null;
+    const tokenName = typeof (decoded as DecodedIdToken & {name?: unknown}).name === 'string'
+      ? String((decoded as DecodedIdToken & {name?: unknown}).name).trim()
+      : '';
+    const verifiedName = (
+      (activeRole === 'student' ? studentProfile?.displayName : staffRole?.displayName) ||
+      tokenName ||
+      (activeRole === 'teacher' ? 'معلم' : activeRole === 'admin' ? 'مدير المنصة' : activeRole === 'viewer' ? 'مراقب' : activeRole === 'librarian' ? 'مسؤول المكتبة' : 'طالب')
+    )
+      .trim()
+      .slice(0, 100);
+
+    const fallbackGradeName = String(body.gradeName || '').trim().slice(0, 80);
+    const verifiedGradeName =
+      studentProfile?.gradeId && GRADE_NAME_MAP_SERVER[studentProfile.gradeId]
+        ? GRADE_NAME_MAP_SERVER[studentProfile.gradeId]
+        : fallbackGradeName || 'غير محدد';
+
+    const teacherSubjects = staffRole?.allowedSubjects?.length
+      ? staffRole.allowedSubjects.join('، ')
+      : 'جميع المواد';
+    const teacherGrades = staffRole?.allowedGrades?.length
+      ? staffRole.allowedGrades.map((g) => GRADE_NAME_MAP_SERVER[g] || `الصف ${g}`).join('، ')
+      : 'جميع الصفوف (من الرابع الابتدائي حتى الثالث الإعدادي)';
+
+    const roleLabelMap: Record<typeof activeRole, string> = {
+      admin: 'مدير المنصة',
+      viewer: 'مراقب / إدارة (عرض فقط)',
+      teacher: 'معلم',
+      librarian: 'مسؤول مكتبة طباعة',
+      student: 'طالب',
+    };
+    const historyUserLabel = roleLabelMap[activeRole];
+
     const subjectsList = Array.isArray(body.subjects)
       ? body.subjects
           .map((s) => String(s || '').trim().slice(0, 60))
@@ -3452,26 +3554,76 @@ export function createApiApp(): express.Express {
           .slice(-8)
           .map((h) => {
             const item = h as {sender?: unknown; text?: unknown};
-            const role = item.sender === 'student' ? 'الطالب' : item.sender === 'admin' ? 'الإدارة' : 'المساعد';
+            const role = item.sender === 'student' ? historyUserLabel : item.sender === 'admin' ? 'الإدارة' : 'المساعد';
             return `${role}: ${String(item.text || '').trim().slice(0, 350)}`;
           })
           .filter((line) => line.length > 6)
       : [];
 
+    let identityBlock = '';
+    let scopeGuide = '';
+    let greetingFallback = 'أهلًا بك في منصة المذاكرة! كيف أساعدك؟';
+
+    if (activeRole === 'admin') {
+      identityBlock = [
+        `أنت تتحدث الآن مع: ${verifiedName} (الدور: مدير المنصة بصلاحيات كاملة).`,
+        'خاطبه باحترام كمدير المنصة ولا تخاطبه كطالب ولا تفترض أنه في صف دراسي واحد.',
+      ].join('\n');
+      scopeGuide =
+        '- مساعدة مدير المنصة في إدارة الامتحانات، المكتبة، المواد، المعلمين، النتائج، مراقبة الامتحانات، التصحيح الذكي والمقالي، الإشعارات، مركز الطباعة، مزامنة Google Drive (التسلسل: static data / المادة / اسم المدرس / الصف)، وإعدادات المنصة.';
+      greetingFallback = `أهلًا بك يا ${verifiedName}! كيف أساعدك في إدارة منصة المذاكرة؟`;
+    } else if (activeRole === 'viewer') {
+      identityBlock = [
+        `أنت تتحدث الآن مع: ${verifiedName} (الدور: مراقب / حساب عرض فقط بالإدارة).`,
+        'خاطبه باحترام كعضو متابعة ولا تخاطبه كطالب. وضّح له أن التعديل أو الحذف متاح لمدير المنصة الكامل فقط.',
+      ].join('\n');
+      scopeGuide =
+        '- مساعدة المراقب في متابعة الامتحانات، النتائج، مراقبة اللجان، المكتبة، الإشعارات، ومراجعة التقارير والإحصاءات فقط دون صلاحيات تعديل أو حذف.';
+      greetingFallback = `أهلًا بك يا ${verifiedName}! كيف أساعدك في متابعة المنصة؟`;
+    } else if (activeRole === 'teacher') {
+      identityBlock = [
+        `أنت تتحدث الآن مع: أ/ ${verifiedName} (الدور: معلم).`,
+        `المواد المخصصة للمعلم: ${teacherSubjects}.`,
+        `الصفوف المخصصة للمعلم: ${teacherGrades}.`,
+        'خاطبه دائمًا باحترام كمعلم (مثل: يا أستاذ/ أستاذة أو أ/ ...) ولا تخاطبه أبدًا كطالب ولا تحصره في صف واحد خارج صفوفه.',
+      ].join('\n');
+      scopeGuide =
+        '- مساعدة المعلم في نطاقه: إنشاء وتعديل ونشر الامتحانات، معاينة الامتحان والإجابات النموذجية ونسب الطلاب والتحكم في إظهار الإجابات للمعلمين الآخرين، بنك الأسئلة، رفع ملفات المكتبة، الحصص المباشرة، متابعة طلابه المنضمين والمحادثات الخاصة، تصحيح الأسئلة المقالية، ومراجعة أداء طلابه. إذا سأل عن صلاحية تخص مدير المنصة فقط، وجّهه بلطف للتواصل مع الإدارة.';
+      greetingFallback = `أهلًا بك يا أ/ ${verifiedName}! كيف أساعدك اليوم في إدارة امتحاناتك ومحتواك وطلابك على المنصة؟`;
+    } else if (activeRole === 'librarian') {
+      identityBlock = [
+        `أنت تتحدث الآن مع: ${verifiedName} (الدور: مسؤول مكتبة طباعة).`,
+        'خاطبه باحترام كمسؤول مكتبة ولا تخاطبه كطالب.',
+      ].join('\n');
+      scopeGuide =
+        '- مساعدة مسؤول المكتبة في استقبال وتنفيذ طلبات الطباعة، إدارة منتجات المكتبة ومواعيد الاستلام، والتواصل المباشر مع الطلاب والمعلمين.';
+      greetingFallback = `أهلًا بك يا ${verifiedName}! كيف أساعدك في إدارة مكتبتك وطلبات الطباعة على المنصة؟`;
+    } else {
+      identityBlock = [
+        `أنت تتحدث الآن مع: ${verifiedName} (الدور: طالب).`,
+        `الصف الدراسي للطالب: ${verifiedGradeName}.`,
+        'خاطبه بلطف ووضوح بما يناسب عمره وصفّه الدراسي، وركّز إجاباتك دائمًا على نطاق صفّه الدراسي.',
+      ].join('\n');
+      scopeGuide =
+        '- مساعدة الطالب في استخدام المنصة (المكتبة بأقسامها الأربعة: الكتاب المدرسي، الكتب الخارجية، الملازم، الملخصات، الامتحانات، المؤقت، التصحيح التلقائي والمقالي، التدريب على الأخطاء، النتائج، لوحة الشرف، المعلمين والحصص المباشرة، الإشعارات، الملف الشخصي، الوضع الليلي، تثبيت التطبيق PWA) ومحتويات صفّه الدراسي فقط، مع استفسار دراسي قصير مرتبط بمحتوى منشور فعليًا في صفّه.';
+      greetingFallback = `أهلًا بك يا ${verifiedName}! كيف أساعدك في المذاكرة أو امتحانات ${verifiedGradeName}؟`;
+    }
+
     const systemInstruction = `أنت المساعد الرسمي داخل «منصة المذاكرة» (منصة تعليمية مصرية للصفوف من الرابع الابتدائي حتى الثالث الإعدادي).
 
+معلومات المستخدم الحالي (موثقة من الخادم):
+${identityBlock}
+
 قواعد صارمة جدًا:
-1. أجب بالذكاء الاصطناعي (mode: "ai") **فقط** إذا كان سؤال الطالب عن:
-   - المنصة نفسها وكيفية استخدامها (المكتبة، الأقسام الأربعة: الكتاب المدرسي، الكتب الخارجية، الملازم، الملخصات، الامتحانات، المؤقت، التصحيح التلقائي والمقالي، التدريب على الأخطاء، النتائج، لوحة الشرف، الإشعارات، الملف الشخصي، الوضع الليلي، تثبيت التطبيق PWA).
-   - محتويات المنصة المتوفرة للطالب (المواد، الكتب، الملازم، الملخصات، الامتحانات المنشورة المذكورة في بيانات المنصة بالأسفل).
-   - استفسار دراسي مباشر قصير مرتبط بمحتوى أو مادة منشورة فعليًا في المنصة.
-2. إذا كان السؤال **خارج نطاق المنصة ومحتوياتها** (مثل: أخبار، رياضة، أفلام، برمجة خارجية، وصفات، دردشة عامة، مواضيع شخصية، أسئلة ترفيهية، مواقع أخرى، طقس، ألغاز عامة، أو كتابة موضوعات خارجية لا علاقة لها بمحتوى المنصة) **أو** طلب الطالب التواصل مع الإدارة/المسؤول أو الإبلاغ عن مشكلة/شكوى/تعديل حساب:
+1. أجب بالذكاء الاصطناعي (mode: "ai") **فقط** إذا كان السؤال ضمن نطاق دور المستخدم داخل المنصة:
+${scopeGuide}
+   - التحية البسيطة جدًا (مثل: سلام، أهلا، صباح الخير، شكرًا) أجب عليها بلطف مع ذكر كيف يمكنك مساعدته في نطاق دوره (mode: "ai").
+2. إذا كان السؤال **خارج نطاق المنصة ودور المستخدم** (مثل: أخبار، رياضة، أفلام، برمجة خارجية، وصفات، دردشة عامة، مواضيع شخصية، أسئلة ترفيهية، مواقع أخرى، طقس، ألغاز عامة، أو طلبات لا علاقة لها بالمنصة) **أو** طلب المستخدم التواصل مع الإدارة/المسؤول أو الإبلاغ عن مشكلة/شكوى/تعديل حساب:
    - **لا تُجب على السؤال إطلاقًا!**
    - أعد فورًا mode: "handoff".
-   - في reply اكتب رسالة عربية مهذبة ومختصرة تبلّغ الطالب أن هذا الأمر خارج نطاق المساعد الذكي (أو تم تحويل طلبه) وأن إدارة المنصة سترد عليه في أسرع وقت ممكن، مع بقاء كل المحادثة السابقة محفوظة لديهم.
-3. التحية البسيطة جدًا (مثل: سلام، أهلا، صباح الخير، شكرًا) أجب عليها بلطف مع سؤال كيف يمكنك مساعدته في المنصة ومحتوياتها (mode: "ai").
-4. استخدم فقط المعلومات الحقيقية المذكورة أدناه ولا تخترع كتبًا أو امتحانات غير موجودة.
-5. أعد كائن JSON صالح فقط بدون أي نص خارجه بهذا الشكل بالضبط:
+   - في reply اكتب رسالة عربية مهذبة ومختصرة تبلّغه أن هذا الأمر خارج نطاق المساعد الذكي (أو تم تحويل طلبه) وأن إدارة المنصة سترد عليه في أسرع وقت ممكن، مع بقاء كل المحادثة السابقة محفوظة لديهم.
+3. استخدم فقط المعلومات الحقيقية المذكورة أدناه ولا تخترع كتبًا أو امتحانات غير موجودة، ولا تفصح عن بيانات خاصة لمستخدمين آخرين.
+4. أعد كائن JSON صالح فقط بدون أي نص خارجه بهذا الشكل بالضبط:
 {"mode":"ai","reason":"platform","reply":"..."}
 أو
 {"mode":"handoff","reason":"off_topic","reply":"..."}
@@ -3479,11 +3631,15 @@ export function createApiApp(): express.Express {
 {"mode":"handoff","reason":"admin_request","reply":"..."}`;
 
     const contextLines = [
-      `الصف الدراسي للطالب: ${gradeName}`,
+      `الدور الموثّق: ${historyUserLabel}`,
+      activeRole === 'student' ? `الصف الدراسي للطالب: ${verifiedGradeName}` : '',
+      activeRole === 'teacher' ? `نطاق المعلم — المواد: ${teacherSubjects} | الصفوف: ${teacherGrades}` : '',
       `المواد المتاحة في المنصة: ${subjectsList.length > 0 ? subjectsList.join('، ') : 'عربي، علوم، رياضيات'}`,
-      catalogSummary ? `ملخص محتويات المنصة الحالية المتاحة لهذا الصف:\n${catalogSummary}` : 'لا توجد محتويات مضافة في ملخص الكتالوج حاليًا.',
+      catalogSummary
+        ? `ملخص محتويات المنصة الحالية المتاحة في نطاق المستخدم:\n${catalogSummary}`
+        : 'لا توجد محتويات مضافة في ملخص الكتالوج حاليًا.',
       historyArr.length > 0 ? `المحادثة السابقة:\n${historyArr.join('\n')}` : '',
-      `رسالة الطالب الجديدة: ${message}`,
+      `رسالة ${historyUserLabel} الجديدة: ${message}`,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -3516,14 +3672,14 @@ export function createApiApp(): express.Express {
       const defaultHandoffReply =
         reason === 'admin_request'
           ? 'تم تحويل طلبك إلى إدارة المنصة. سيردون عليك في أسرع وقت ممكن، مع الاحتفاظ بكل محادثتك السابقة لديهم.'
-          : 'هذا السؤال خارج نطاق محتوى المنصة. تم إبلاغ إدارة المنصة برسالتك وسيردون عليك في أسرع وقت ممكن، مع الاحتفاظ بكل محادثتك السابقة لديهم.';
+          : 'هذا السؤال خارج نطاق المساعد الذكي. تم إبلاغ إدارة المنصة برسالتك وسيردون عليك في أسرع وقت ممكن، مع الاحتفاظ بكل محادثتك السابقة لديهم.';
 
       const reply =
         mode === 'ai'
-          ? String(parsed.reply || 'أهلًا بك في منصة المذاكرة! كيف أساعدك في المكتبة أو الامتحانات؟').trim().slice(0, 1200)
+          ? String(parsed.reply || greetingFallback).trim().slice(0, 1200)
           : String(parsed.reply || defaultHandoffReply).trim().slice(0, 600);
 
-      res.json({ok: true, mode, reason, reply});
+      res.json({ok: true, mode, reason, reply, userRole: activeRole});
     } catch (error) {
       console.error('Chat assistant error:', error instanceof Error ? error.message : 'unknown');
       res.json({
@@ -4636,13 +4792,20 @@ export function createApiApp(): express.Express {
   };
   const DRIVE_EXAM_TYPE_FOLDER_MAP_SERVER: Record<string, string> = {
     lesson: 'اختبارات_الدروس_01',
-    unit: 'اختبارات_الوحدة_02',
+    unit: 'اختبارات_الوحدات_02',
     comprehensive: 'اختبارات_شاملة_03',
     models: 'نماذج_امتحانات_04',
     timed: 'امتحانات_مؤقتة_05',
   };
+  const DRIVE_EXAM_TYPE_SCAN_ALIASES_SERVER: Record<string, string[]> = {
+    unit: ['اختبارات_الوحدات_02', 'اختبارات_الوحدة_02'],
+  };
   const DOCX_MIME_SERVER = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   const PDF_MIME_SERVER = 'application/pdf';
+
+  function normalizeGradeFolderKeyServer(raw: string): string {
+    return raw.normalize('NFC').replace(/[\s\-_]+/g, '_').trim().toLowerCase();
+  }
 
   function normalizeArabicCompareServer(raw: string): string {
     return raw
@@ -5085,6 +5248,13 @@ export function createApiApp(): express.Express {
       if (/^[a-zA-Z0-9_-]{10,128}$/.test(requestedId)) {
         teacherFolderIdOverride = requestedId;
       }
+      if (!teacherSegment) {
+        res.status(400).json({
+          ok: false,
+          error: 'يرجى اختيار المدرس أولًا لحفظ الملف داخل الهرمي: static data / المادة / اسم المدرس / الصف.',
+        });
+        return;
+      }
     }
 
     if (teacherSegment) segments.push(teacherSegment);
@@ -5113,19 +5283,48 @@ export function createApiApp(): express.Express {
       let startIdx = 0;
 
       if (teacherSegment && teacherFolderIdOverride) {
-        // Verify override folder exists & isn't trashed; otherwise fall back to name resolution
+        // Verify override folder exists, isn't trashed, and actually belongs under the requested subject folder
         try {
           const metaResp = await fetch(
             `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
               teacherFolderIdOverride,
-            )}?fields=id,trashed,mimeType&supportsAllDrives=true`,
+            )}?fields=id,trashed,mimeType,parents&supportsAllDrives=true`,
             {headers: {Authorization: `Bearer ${creds.token}`}, signal: AbortSignal.timeout(8_000)},
           );
           if (metaResp.ok) {
-            const meta = (await metaResp.json()) as {id?: string; trashed?: boolean; mimeType?: string};
+            const meta = (await metaResp.json()) as {
+              id?: string;
+              trashed?: boolean;
+              mimeType?: string;
+              parents?: string[];
+            };
             if (meta.id && !meta.trashed && meta.mimeType === 'application/vnd.google-apps.folder') {
-              currentParentId = meta.id;
-              startIdx = 2; // skip subject & teacher segments
+              const parentId = Array.isArray(meta.parents) ? meta.parents[0] : '';
+              if (parentId) {
+                const parentResp = await fetch(
+                  `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+                    parentId,
+                  )}?fields=id,name,parents,trashed&supportsAllDrives=true`,
+                  {headers: {Authorization: `Bearer ${creds.token}`}, signal: AbortSignal.timeout(8_000)},
+                );
+                if (parentResp.ok) {
+                  const parentMeta = (await parentResp.json()) as {
+                    name?: string;
+                    parents?: string[];
+                    trashed?: boolean;
+                  };
+                  const underRoot =
+                    Array.isArray(parentMeta.parents) && parentMeta.parents.includes(DRIVE_ROOT_FOLDER_ID);
+                  const matchesSubject =
+                    !parentMeta.trashed &&
+                    underRoot &&
+                    normalizeArabicCompareServer(parentMeta.name || '') === normalizeArabicCompareServer(subject);
+                  if (matchesSubject) {
+                    currentParentId = meta.id;
+                    startIdx = 2; // skip subject & teacher segments
+                  }
+                }
+              }
             }
           }
         } catch {
@@ -5302,7 +5501,7 @@ export function createApiApp(): express.Express {
 
     const gradeFolderToId = new Map<string, number>(
       Object.entries(DRIVE_GRADE_FOLDER_MAP_SERVER).map(([gId, name]) => [
-        normalizeArabicCompareServer(name),
+        normalizeGradeFolderKeyServer(name),
         Number(gId),
       ]),
     );
@@ -5312,7 +5511,7 @@ export function createApiApp(): express.Express {
       const rootChildren = await listChildFoldersServer(creds.token, DRIVE_ROOT_FOLDER_ID);
       const subjectFolders = rootChildren.filter((f) => {
         const norm = normalizeArabicCompareServer(f.name);
-        return !gradeFolderToId.has(norm) && norm !== libsNorm;
+        return !gradeFolderToId.has(normalizeGradeFolderKeyServer(f.name)) && norm !== libsNorm;
       });
 
       const discovered: Array<Record<string, unknown>> = [];
@@ -5356,8 +5555,14 @@ export function createApiApp(): express.Express {
         const examsRootId = await findChildFolderServer(creds.token, gradeFolderId, DRIVE_EXAMS_ROOT_FOLDER_SERVER);
         if (!examsRootId) return;
         for (const [examType, typeFolderName] of Object.entries(DRIVE_EXAM_TYPE_FOLDER_MAP_SERVER)) {
-          const typeFolderId = await findChildFolderServer(creds.token, examsRootId, typeFolderName);
-          if (!typeFolderId) continue;
+          const candidateNames = DRIVE_EXAM_TYPE_SCAN_ALIASES_SERVER[examType] || [typeFolderName];
+          const folderIds: string[] = [];
+          for (const candidate of candidateNames) {
+            const foundId = await findChildFolderServer(creds.token, examsRootId, candidate);
+            if (foundId && !folderIds.includes(foundId)) folderIds.push(foundId);
+          }
+          if (folderIds.length === 0) continue;
+          for (const typeFolderId of folderIds) {
           const files = await listFilesInFolderServer(creds.token, typeFolderId);
           for (const f of files) {
             const lower = f.name.toLowerCase();
@@ -5381,6 +5586,7 @@ export function createApiApp(): express.Express {
               examType,
             });
           }
+          }
         }
       };
 
@@ -5388,7 +5594,7 @@ export function createApiApp(): express.Express {
         const subjectName = subjectFolder.name.trim();
         const subjectChildren = await listChildFoldersServer(creds.token, subjectFolder.id);
         for (const child of subjectChildren) {
-          const directGradeId = gradeFolderToId.get(normalizeArabicCompareServer(child.name));
+          const directGradeId = gradeFolderToId.get(normalizeGradeFolderKeyServer(child.name));
           if (directGradeId !== undefined) {
             if (kind === 'exams') {
               await scanExamGrade(subjectName, child.id, directGradeId);
@@ -5400,7 +5606,7 @@ export function createApiApp(): express.Express {
             const teacherFolderId = child.id;
             const teacherChildren = await listChildFoldersServer(creds.token, child.id);
             for (const tChild of teacherChildren) {
-              const nestedGradeId = gradeFolderToId.get(normalizeArabicCompareServer(tChild.name));
+              const nestedGradeId = gradeFolderToId.get(normalizeGradeFolderKeyServer(tChild.name));
               if (nestedGradeId === undefined) continue;
               if (kind === 'exams') {
                 await scanExamGrade(subjectName, tChild.id, nestedGradeId, teacherName, teacherFolderId);

@@ -55,6 +55,10 @@ function normalizeFolderMatch(name: string): string {
   return name.normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
+function normalizeGradeFolderKey(name: string): string {
+  return normalizeFolderMatch(name).replace(/[\s\-_]+/g, '_').toLowerCase();
+}
+
 /**
  * Teacher-aware folder structure inside "static data":
  * static data / {subject} / {teacherName} / {B_4..A_3} / {الكتاب المدرسي | الكتب الخارجية | الملازم | الملخصات}
@@ -572,7 +576,7 @@ export async function scanLibraryFilesInDrive(params: {
 
   const discovered: DriveListedFile[] = [];
   const gradeFolderToId = new Map<string, number>(
-    Object.entries(DRIVE_GRADE_FOLDER_MAP).map(([gIdStr, name]) => [normalizeFolderMatch(name), Number(gIdStr)]),
+    Object.entries(DRIVE_GRADE_FOLDER_MAP).map(([gIdStr, name]) => [normalizeGradeFolderKey(name), Number(gIdStr)]),
   );
   const cats = Object.entries(DRIVE_LIBRARY_FOLDER_MAP) as Array<[LibraryCategory, string]>;
 
@@ -621,8 +625,7 @@ export async function scanLibraryFilesInDrive(params: {
     const subjectName = subjectFolder.name.trim();
     const subjectChildren = await listChildFolders(accessToken, subjectFolder.id);
     for (const child of subjectChildren) {
-      const childNorm = normalizeFolderMatch(child.name);
-      const directGradeId = gradeFolderToId.get(childNorm);
+      const directGradeId = gradeFolderToId.get(normalizeGradeFolderKey(child.name));
       if (directGradeId !== undefined) {
         await scanGradeFolder(subjectName, child.id, child.name.trim(), directGradeId);
       } else {
@@ -630,7 +633,7 @@ export async function scanLibraryFilesInDrive(params: {
         const teacherFolderId = child.id;
         const teacherChildren = await listChildFolders(accessToken, child.id);
         for (const tChild of teacherChildren) {
-          const nestedGradeId = gradeFolderToId.get(normalizeFolderMatch(tChild.name));
+          const nestedGradeId = gradeFolderToId.get(normalizeGradeFolderKey(tChild.name));
           if (nestedGradeId === undefined) continue;
           await scanGradeFolder(
             subjectName,
@@ -693,7 +696,7 @@ export async function scanExamFilesInDrive(params: {
 
   const discovered: DriveListedExamFile[] = [];
   const gradeFolderToId = new Map<string, number>(
-    Object.entries(DRIVE_GRADE_FOLDER_MAP).map(([gIdStr, name]) => [normalizeFolderMatch(name), Number(gIdStr)]),
+    Object.entries(DRIVE_GRADE_FOLDER_MAP).map(([gIdStr, name]) => [normalizeGradeFolderKey(name), Number(gIdStr)]),
   );
   const examTypes = Object.entries(DRIVE_EXAM_TYPE_FOLDER_MAP) as Array<[ExamType, string]>;
 
@@ -752,8 +755,7 @@ export async function scanExamFilesInDrive(params: {
     const subjectName = subjectFolder.name.trim();
     const subjectChildren = await listChildFolders(accessToken, subjectFolder.id);
     for (const child of subjectChildren) {
-      const childNorm = normalizeFolderMatch(child.name);
-      const directGradeId = gradeFolderToId.get(childNorm);
+      const directGradeId = gradeFolderToId.get(normalizeGradeFolderKey(child.name));
       if (directGradeId !== undefined) {
         await scanGradeExamsFolder(subjectName, child.id, child.name.trim(), directGradeId);
       } else {
@@ -761,7 +763,7 @@ export async function scanExamFilesInDrive(params: {
         const teacherFolderId = child.id;
         const teacherChildren = await listChildFolders(accessToken, child.id);
         for (const tChild of teacherChildren) {
-          const nestedGradeId = gradeFolderToId.get(normalizeFolderMatch(tChild.name));
+          const nestedGradeId = gradeFolderToId.get(normalizeGradeFolderKey(tChild.name));
           if (nestedGradeId === undefined) continue;
           await scanGradeExamsFolder(
             subjectName,
