@@ -35,6 +35,7 @@ import {
   where,
 } from 'firebase/firestore';
 import {authedFetch, db} from '../../lib/firebase';
+import {useApp} from '../../contexts/AppContext';
 import {
   DEFAULT_LIVE_PROVIDER_SETTINGS,
   getGradeName,
@@ -119,6 +120,12 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   showToast,
   recordAudit,
 }) => {
+  const {isViewAsSandbox} = useApp();
+  const blockSandboxWrite = () => {
+    if (!isViewAsSandbox) return false;
+    showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+    return true;
+  };
   const canCreate = isFullAdmin || isTeacher;
   const availableSubjects = useMemo(() => {
     if (isTeacher && Array.isArray(allowedSubjects) && allowedSubjects.length > 0) {
@@ -561,7 +568,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canCreate || creating) return;
+    if (!canCreate || creating || blockSandboxWrite()) return;
     const cleanTitle = title.trim().slice(0, 140);
     const cleanSubject = (subject.trim() || 'عام').slice(0, 80);
     const cleanTeacher = (teacherName.trim() || (isTeacher ? adminDisplayName || 'المعلم' : 'إدارة المنصة')).slice(0, 100);
@@ -792,12 +799,14 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   };
 
   const canEndOrDeleteOwn = useCallback(
-    (session: LiveSession) => isFullAdmin || (isTeacher && session.createdBy === userUid),
+    (session: LiveSession) =>
+      isFullAdmin ||
+      (isTeacher && (session.createdBy === userUid || (Boolean(session.hostUid) && session.hostUid === userUid))),
     [isFullAdmin, isTeacher, userUid],
   );
 
   const handleStatusChange = async (session: LiveSession, status: 'live' | 'ended') => {
-    if (!canEndOrDeleteOwn(session)) return;
+    if (!canEndOrDeleteOwn(session) || blockSandboxWrite()) return;
     if (status === 'live' && !isFullAdmin && session.approvalStatus !== 'approved') return;
     try {
       await updateDoc(doc(db, 'liveSessions', session.id), {
@@ -819,7 +828,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
   };
 
   const handleSendReminder = async (session: LiveSession) => {
-    if (!canEndOrDeleteOwn(session) || remindingId) return;
+    if (!canEndOrDeleteOwn(session) || remindingId || blockSandboxWrite()) return;
     setRemindingId(session.id);
     try {
       const notifTitle = `تذكير: "${session.title}" تبدأ قريبًا`.slice(0, 140);
@@ -878,7 +887,7 @@ export const AdminLiveTab: React.FC<AdminLiveTabProps> = ({
 
   const handleDelete = async (id: string) => {
     const target = sessions.find((s) => s.id === id);
-    if (!target || !canEndOrDeleteOwn(target)) return;
+    if (!target || !canEndOrDeleteOwn(target) || blockSandboxWrite()) return;
     try {
       await deleteDoc(doc(db, 'liveSessions', id));
       void deletePublicLiveScheduleItem(id);

@@ -257,6 +257,12 @@ export const AdminPage: React.FC = () => {
     loginWithGoogle,
     showToast,
     activeSubjectNames,
+    realUser,
+    realIsFullAdmin,
+    isViewAsSandbox,
+    isViewAsExisting,
+    setViewAsModalOpen,
+    notifyImpersonatedChange,
   } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab') as AdminTab | null;
@@ -457,7 +463,7 @@ export const AdminPage: React.FC = () => {
   // Live real-time listeners scoped strictly per role to prevent PII exposure & permission errors
   useEffect(() => {
     if (!authReady) return;
-    if (!userUid || !isStaff) {
+    if (!userUid || !isStaff || isViewAsSandbox) {
       setRawStudents([]);
       setAttempts([]);
       setExams([]);
@@ -684,15 +690,42 @@ export const AdminPage: React.FC = () => {
             u2();
           };
         })(),
-        onSnapshot(
-          query(collection(db, 'pendingLibraryUploads'), where('createdBy', '==', userUid), limit(100)),
-          (snap) => {
-            setPendingLibraryUploads(
-              snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<PendingLibraryUpload, 'id'>)})),
-            );
-          },
-          (err) => console.error('Teacher live pendingLibraryUploads error:', err),
-        ),
+        (() => {
+          const byCreated = new Map<string, PendingLibraryUpload>();
+          const byAttributed = new Map<string, PendingLibraryUpload>();
+          const emit = () => {
+            const merged = new Map<string, PendingLibraryUpload>();
+            for (const [id, item] of byAttributed.entries()) merged.set(id, item);
+            for (const [id, item] of byCreated.entries()) merged.set(id, item);
+            setPendingLibraryUploads(Array.from(merged.values()));
+          };
+          const u1 = onSnapshot(
+            query(collection(db, 'pendingLibraryUploads'), where('createdBy', '==', userUid), limit(100)),
+            (snap) => {
+              byCreated.clear();
+              for (const d of snap.docs) {
+                byCreated.set(d.id, {id: d.id, ...(d.data() as Omit<PendingLibraryUpload, 'id'>)});
+              }
+              emit();
+            },
+            (err) => console.error('Teacher live pendingLibraryUploads (createdBy) error:', err),
+          );
+          const u2 = onSnapshot(
+            query(collection(db, 'pendingLibraryUploads'), where('teacherUid', '==', userUid), limit(100)),
+            (snap) => {
+              byAttributed.clear();
+              for (const d of snap.docs) {
+                byAttributed.set(d.id, {id: d.id, ...(d.data() as Omit<PendingLibraryUpload, 'id'>)});
+              }
+              emit();
+            },
+            (err) => console.error('Teacher live pendingLibraryUploads (teacherUid) error:', err),
+          );
+          return () => {
+            u1();
+            u2();
+          };
+        })(),
         onSnapshot(
           query(collection(db, 'teacherEnrollments'), where('teacherUid', '==', userUid), limit(150)),
           (snap) => {
@@ -708,7 +741,7 @@ export const AdminPage: React.FC = () => {
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [authReady, userUid, isStaff, isAdmin, isTeacher, isLibrarian, reloadKey]);
+  }, [authReady, userUid, isStaff, isAdmin, isTeacher, isLibrarian, isViewAsSandbox, reloadKey]);
 
   // Tab-scoped listeners for heavy collections to reduce Firestore read quota
   useEffect(() => {
@@ -980,11 +1013,13 @@ export const AdminPage: React.FC = () => {
 
   const recordAudit = useCallback(
     async (action: string, targetType: string, targetId: string, details: string) => {
-      if (!user || !isStaff) return;
+      if (!user || !isStaff || isViewAsSandbox) return;
+      const auditUid = realUser?.uid || user.uid;
+      const auditEmail = realUser?.email || user.email || '';
       try {
         await setDoc(doc(collection(db, 'adminAudit')), {
-          adminUid: user.uid,
-          adminEmail: (user.email || '').slice(0, 160),
+          adminUid: auditUid,
+          adminEmail: auditEmail.slice(0, 160),
           action: action.slice(0, 80),
           targetType: targetType.slice(0, 60),
           targetId: targetId.slice(0, 128),
@@ -994,8 +1029,11 @@ export const AdminPage: React.FC = () => {
       } catch {
         // non-blocking
       }
+      if (isViewAsExisting) {
+        await notifyImpersonatedChange(details);
+      }
     },
-    [user, isStaff],
+    [user, realUser, isStaff, isViewAsSandbox, isViewAsExisting, notifyImpersonatedChange],
   );
 
   // KPI calculations (live real-time presence)
@@ -2138,12 +2176,24 @@ export const AdminPage: React.FC = () => {
       {!isLibrarian && (
         <aside className="hidden md:block md:w-52 lg:w-64 max-w-full min-w-0 shrink-0 space-y-4">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <div className="px-1 pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="text-sm font-bold text-slate-900 dark:text-white">{panelTitle}</div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                الدور: {adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'مستخدم'}
-                {adminMember?.specialty ? ` · ${adminMember.specialty}` : ''}
+            <div className="px-1 pb-3 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div>
+                <div className="text-sm font-bold text-slate-900 dark:text-white">{panelTitle}</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  الدور: {adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'مستخدم'}
+                  {adminMember?.specialty ? ` · ${adminMember.specialty}` : ''}
+                </div>
               </div>
+              {realIsFullAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setViewAsModalOpen(true)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/35 hover:bg-blue-100 dark:hover:bg-blue-950/60 px-3 py-2 text-xs font-bold text-[#0B57D0] dark:text-blue-300 cursor-pointer transition-colors"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>الدخول كـ (معاينة دور)</span>
+                </button>
+              )}
             </div>
 
             {isAdmin ? (
@@ -2217,13 +2267,31 @@ export const AdminPage: React.FC = () => {
                 {activeTabInfo?.label || 'الأقسام'}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen(true)}
-              className="text-[11px] font-bold text-[#0B57D0] dark:text-blue-400 shrink-0 cursor-pointer"
-            >
-              الأقسام
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {realIsFullAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setViewAsModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 px-2 py-1 text-[11px] font-bold text-[#0B57D0] dark:text-blue-300 cursor-pointer"
+                >
+                  <Eye className="w-3 h-3" />
+                  <span>الدخول كـ</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(true)}
+                className="text-[11px] font-bold text-[#0B57D0] dark:text-blue-400 shrink-0 cursor-pointer"
+              >
+                الأقسام
+              </button>
+            </div>
+          </div>
+        )}
+        {isViewAsSandbox && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-200 dark:border-sky-900/70 bg-sky-50 dark:bg-sky-950/30 px-4 py-2.5 text-xs font-semibold text-sky-900 dark:text-sky-200">
+            <Eye className="w-4 h-4 shrink-0" />
+            وضع محاكاة لدور جديد: جميع الشاشات مفتوحة للتجربة بدون أي حفظ على قاعدة البيانات — عند الخروج يُحذف كل شيء تلقائيًا.
           </div>
         )}
         {adminRole === 'viewer' && (
@@ -3295,7 +3363,10 @@ export const AdminPage: React.FC = () => {
               exams={exams}
               students={students}
               isFullAdmin={isFullAdmin}
+              isTeacher={isTeacher}
+              userUid={user.uid}
               onAudit={recordAudit}
+              onRefresh={loadAll}
               showToast={showToast}
             />
           </Suspense>
@@ -3304,7 +3375,7 @@ export const AdminPage: React.FC = () => {
         {tab === 'print' && (
           <Suspense fallback={<AdminTabFallback />}>
             <AdminPrintTab
-              canEdit={isFullAdmin || isLibrarian}
+              canEdit={isViewAsSandbox ? false : isFullAdmin || isLibrarian}
               actorUid={user.uid}
               actorName={adminDisplayName || user.displayName || 'المكتبة'}
               onAudit={recordAudit}

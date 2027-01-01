@@ -16,6 +16,8 @@ import {PendingStaffApprovalScreen} from './components/PendingStaffApprovalScree
 import {StaffPrintMobileRail} from './components/StaffPrintMobileRail';
 import {EssayAutoRetryWorker} from './components/EssayAutoRetryWorker';
 import {OfflineSubmitWorker} from './components/OfflineSubmitWorker';
+import {ViewAsBanner} from './components/ViewAsBanner';
+import {ViewAsModal} from './components/ViewAsModal';
 import {HomePage} from './pages/HomePage';
 import {NotFoundPage} from './pages/NotFoundPage';
 
@@ -115,6 +117,7 @@ const AppShell: React.FC = () => {
   return (
     <div className="min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <div className="sticky top-0 z-40 w-full no-print">
+        <ViewAsBanner />
         <Header />
         {!showPendingStaff && !isLibrarian && <TimedExamBanner />}
       </div>
@@ -160,6 +163,7 @@ const AppShell: React.FC = () => {
         {!showPendingStaff && !isLibrarian && <FloatingSupportChat />}
         {!showPendingStaff && isLibrarian && <FloatingLibraryChat />}
       </Suspense>
+      <ViewAsModal />
     </div>
   );
 };

@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Search,
   Timer,
+  Trash2,
   Users,
   X,
   XCircle,
@@ -59,7 +60,10 @@ interface Props {
   exams: Exam[];
   students: StudentProfile[];
   isFullAdmin: boolean;
+  isTeacher?: boolean;
+  userUid?: string;
   onAudit: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
+  onRefresh?: () => Promise<void> | void;
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -97,7 +101,10 @@ export const AdminMonitorTab: React.FC<Props> = ({
   exams,
   students,
   isFullAdmin,
+  isTeacher = false,
+  userUid = '',
   onAudit,
+  onRefresh,
   showToast,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -113,6 +120,8 @@ export const AdminMonitorTab: React.FC<Props> = ({
   const [searchText, setSearchText] = useState('');
   const [confirmResetUid, setConfirmResetUid] = useState<string | null>(null);
   const [resettingUid, setResettingUid] = useState<string | null>(null);
+  const [confirmDeleteExam, setConfirmDeleteExam] = useState(false);
+  const [deletingExam, setDeletingExam] = useState(false);
   const [reviewAttempt, setReviewAttempt] = useState<ExamAttempt | null>(null);
   const [reviewDraft, setReviewDraft] = useState<{
     studentName: string;
@@ -152,6 +161,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
     else sp.delete('exam');
     setSearchParams(sp, {replace: true});
     setConfirmResetUid(null);
+    setConfirmDeleteExam(false);
     setReviewAttempt(null);
     setReviewDraft(null);
   };
@@ -366,6 +376,56 @@ export const AdminMonitorTab: React.FC<Props> = ({
     }
   };
 
+  const canDeleteSelectedExam = Boolean(
+    selectedExam &&
+      (isFullAdmin ||
+        (isTeacher &&
+          userUid &&
+          (selectedExam.createdBy === userUid ||
+            (Boolean(selectedExam.teacherUid) && selectedExam.teacherUid === userUid)))),
+  );
+
+  const handleDeleteSelectedExam = async () => {
+    if (!selectedExam || !canDeleteSelectedExam || deletingExam) return;
+    setDeletingExam(true);
+    try {
+      const targetExamId = selectedExam.id;
+      const targetTitle = selectedExam.title;
+      await deleteDoc(doc(db, 'exams', makeSafeId(targetExamId)));
+      if (isFullAdmin) {
+        // Best-effort cleanup of open/draft session markers for this deleted exam
+        const cleanupTasks: Array<Promise<unknown>> = [];
+        for (const o of opens) {
+          cleanupTasks.push(deleteDoc(doc(db, 'examOpens', o.id)));
+        }
+        for (const d of drafts) {
+          cleanupTasks.push(deleteDoc(doc(db, 'examDrafts', d.id)));
+        }
+        if (cleanupTasks.length > 0) {
+          await Promise.allSettled(cleanupTasks);
+        }
+      }
+      await onAudit(
+        'delete_exam',
+        'exam',
+        targetExamId,
+        `حذف ${selectedExam.examType === 'timed' ? 'الامتحان المؤقت' : 'الامتحان'} "${targetTitle}" من شاشة المراقبة`,
+      );
+      setConfirmDeleteExam(false);
+      const sp = new URLSearchParams(searchParams);
+      sp.set('tab', 'monitor');
+      sp.delete('exam');
+      setSearchParams(sp, {replace: true});
+      showToast('تم حذف الامتحان نهائيًا', 'success');
+      await onRefresh?.();
+    } catch (err) {
+      console.error('Failed to delete timed exam from monitor:', err);
+      showToast('تعذر حذف الامتحان. تأكد من صلاحيات الحساب.', 'error');
+    } finally {
+      setDeletingExam(false);
+    }
+  };
+
   if (selectableExams.length === 0) {
     return (
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-3">
@@ -486,20 +546,57 @@ export const AdminMonitorTab: React.FC<Props> = ({
             </div>
           </div>
 
-          {isTimed && selectedExam.availableFromMs && selectedExam.availableUntilMs && examLiveState !== 'ended' && (
-            <div className="rounded-lg bg-white/80 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-center">
-              <div className="text-[10px] font-semibold text-slate-500">
-                {examLiveState === 'live' ? 'المتبقي على إغلاق الامتحان' : 'المتبقي على بداية الامتحان'}
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {isTimed && selectedExam.availableFromMs && selectedExam.availableUntilMs && examLiveState !== 'ended' && (
+              <div className="rounded-lg bg-white/80 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-center">
+                <div className="text-[10px] font-semibold text-slate-500">
+                  {examLiveState === 'live' ? 'المتبقي على إغلاق الامتحان' : 'المتبقي على بداية الامتحان'}
+                </div>
+                <div className="font-mono text-lg font-extrabold tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                  {formatCountdown(
+                    examLiveState === 'live'
+                      ? selectedExam.availableUntilMs - nowMs
+                      : selectedExam.availableFromMs - nowMs,
+                  )}
+                </div>
               </div>
-              <div className="font-mono text-lg font-extrabold tabular-nums text-slate-900 dark:text-white" dir="ltr">
-                {formatCountdown(
-                  examLiveState === 'live'
-                    ? selectedExam.availableUntilMs - nowMs
-                    : selectedExam.availableFromMs - nowMs,
-                )}
-              </div>
-            </div>
-          )}
+            )}
+
+            {canDeleteSelectedExam && (
+              confirmDeleteExam ? (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 px-2.5 py-1.5">
+                  <span className="text-[11px] font-bold text-red-800 dark:text-red-200">
+                    حذف {isTimed ? 'الامتحان المؤقت' : 'الامتحان'} نهائيًا؟
+                  </span>
+                  <button
+                    type="button"
+                    disabled={deletingExam}
+                    onClick={() => void handleDeleteSelectedExam()}
+                    className="rounded-md bg-red-600 hover:bg-red-700 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-60 cursor-pointer"
+                  >
+                    {deletingExam ? 'جاري الحذف...' : 'تأكيد الحذف'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingExam}
+                    onClick={() => setConfirmDeleteExam(false)}
+                    className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteExam(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-900 hover:bg-red-50 dark:hover:bg-red-950/40 px-3 py-2 text-xs font-bold text-red-600 dark:text-red-400 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isTimed ? 'حذف الامتحان المؤقت' : 'حذف الامتحان'}</span>
+                </button>
+              )
+            )}
+          </div>
         </div>
       )}
 

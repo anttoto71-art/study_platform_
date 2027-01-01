@@ -5776,8 +5776,9 @@ ${scopeGuide}
         return;
       }
       const ownerUid = docFields.createdBy?.stringValue || '';
-      if (ownerUid !== uid) {
-        res.status(403).json({ok: false, error: 'يمكنك حذف الملفات التي قمت برفعها فقط.'});
+      const attributedTeacherUid = docFields.teacherUid?.stringValue || '';
+      if (ownerUid !== uid && attributedTeacherUid !== uid) {
+        res.status(403).json({ok: false, error: 'يمكنك حذف الملفات الخاصة بك أو المنسوبة إليك فقط.'});
         return;
       }
       const storedDriveId = docFields.driveFileId?.stringValue || '';

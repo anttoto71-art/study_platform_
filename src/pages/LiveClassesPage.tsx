@@ -814,8 +814,12 @@ export const LiveClassesPage: React.FC = () => {
   const canDeleteSession = useCallback(
     (s: LiveSession) =>
       isFullAdmin ||
-      Boolean(isTeacher && userUid && s.createdBy === userUid && adminMember?.canDeleteOwn !== false),
-    [isFullAdmin, isTeacher, userUid, adminMember?.canDeleteOwn],
+      Boolean(
+        isTeacher &&
+          userUid &&
+          (s.createdBy === userUid || (Boolean(s.hostUid) && s.hostUid === userUid)),
+      ),
+    [isFullAdmin, isTeacher, userUid],
   );
 
   const handleToggleSessionStatus = useCallback(

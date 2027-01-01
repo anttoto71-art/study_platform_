@@ -128,7 +128,7 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
       requireApproval: true,
       canLive: true,
       canBroadcast: false,
-      canDeleteOwn: false,
+      canDeleteOwn: true,
       applyLibraryInfo: true,
     };
 

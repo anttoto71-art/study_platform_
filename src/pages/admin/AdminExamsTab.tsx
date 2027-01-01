@@ -198,7 +198,13 @@ export const AdminExamsTab: React.FC<Props> = ({
     isTeacher: isTeacherCtx,
     adminMember,
     adminDisplayName,
+    isViewAsSandbox,
   } = useApp();
+  const blockSandboxWrite = () => {
+    if (!isViewAsSandbox) return false;
+    showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+    return true;
+  };
   const isTeacher = isTeacherProp ?? isTeacherCtx;
   const canManage = isFullAdmin || isTeacher;
   const canSync = isFullAdmin && !isTeacher;
@@ -1042,7 +1048,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const executeSaveExam = async (skipDriveUpload = false) => {
-    if (!canManage) return;
+    if (!canManage || blockSandboxWrite()) return;
     const cleanQuestions = questions
       .filter((q) => q.prompt.trim().length > 0)
       .slice(0, 50)
@@ -1219,7 +1225,7 @@ export const AdminExamsTab: React.FC<Props> = ({
           payload.publishAtMs = Math.round(pubParsed);
         }
       }
-      if (effectiveTeacher.uid) {
+      if (effectiveTeacher.uid && (!editingExamId || !isTeacher)) {
         payload.teacherUid = effectiveTeacher.uid;
       }
       if (effectiveTeacher.name) {
@@ -1349,7 +1355,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleTogglePublish = async (ex: Exam) => {
-    if (!canManage || needsApproval) return;
+    if (!canManage || needsApproval || blockSandboxWrite()) return;
     setTogglingId(ex.id);
     const nextState = !ex.isPublished;
     try {
@@ -1373,7 +1379,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleToggleShareAnswers = async (ex: Exam) => {
-    if (!canManage) return;
+    if (!canManage || blockSandboxWrite()) return;
     const isOwner = isFullAdmin || ex.createdBy === adminUid || (Boolean(ex.teacherUid) && ex.teacherUid === adminUid);
     if (!isOwner) return;
     setTogglingId(`share_${ex.id}`);
@@ -1404,7 +1410,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleDelete = async (ex: Exam) => {
-    if (!canManage) return;
+    if (!canManage || blockSandboxWrite()) return;
     try {
       await deleteDoc(doc(db, 'exams', makeSafeId(ex.id)));
       setConfirmDeleteId(null);
@@ -1473,7 +1479,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleRegradeExamObjective = async (ex: Exam) => {
-    if (!canManage || regradingExamId) return;
+    if (!canManage || regradingExamId || blockSandboxWrite()) return;
     const exAttempts = attempts.filter((a) => a.examId === ex.id);
     if (exAttempts.length === 0) {
       showToast('لا توجد محاولات مسجلة لهذا الامتحان لإعادة احتسابها.', 'info');
@@ -2798,7 +2804,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                           >
                             <BarChart3 className="w-3.5 h-3.5" />
                           </button>
-                          {canManage && (!isTeacher || ex.createdBy === adminUid) && (
+                          {canManage && (!isTeacher || ex.createdBy === adminUid || (Boolean(ex.teacherUid) && ex.teacherUid === adminUid)) && (
                             <>
                               <button
                                 type="button"

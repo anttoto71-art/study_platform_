@@ -60,6 +60,7 @@ export const ProfilePage: React.FC = () => {
     loginWithGoogle,
     logout,
     showToast,
+    isViewAsSandbox,
   } = useApp();
   const [displayName, setDisplayName] = useState('');
   const [phone, setPhone] = useState('');
@@ -150,6 +151,10 @@ export const ProfilePage: React.FC = () => {
   if (isAdmin) {
     const handleSaveAdminName = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (isViewAsSandbox) {
+        showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+        return;
+      }
       if (savingAdminName) return;
       setSavingAdminName(true);
       try {
@@ -492,6 +497,10 @@ export const ProfilePage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+      return;
+    }
     const cleanPhone = normalizeDigits(phone.trim());
     const cleanSchool = school.trim();
     if (!displayName.trim() || displayName.trim().length < 2) {
@@ -558,6 +567,10 @@ export const ProfilePage: React.FC = () => {
 
   const handleSupportRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+      return;
+    }
     if (supportNote.trim().length < 3) {
       showToast('اكتب وصف الطلب أولًا.', 'info');
       return;

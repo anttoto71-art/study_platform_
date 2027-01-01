@@ -1539,7 +1539,7 @@ service cloud.firestore {
         !('visibility' in resource.data) ||
         resource.data.visibility != 'teacher_students' ||
         isViewerOrAdmin() ||
-        (isActiveTeacher() && resource.data.createdBy == request.auth.uid) ||
+        (isActiveTeacher() && (resource.data.createdBy == request.auth.uid || ('teacherUid' in resource.data && resource.data.teacherUid == request.auth.uid))) ||
         (isSignedIn() && (
           ('teacherUid' in resource.data && isApprovedStudentOf(resource.data.teacherUid)) ||
           isApprovedStudentOf(resource.data.createdBy)
@@ -1552,17 +1552,17 @@ service cloud.firestore {
       );
       allow update: if isValidId(itemId) && isValidLibraryItem(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'gradeId', 'folder', 'subject', 'description', 'fileUrl', 'driveFileId', 'fileSizeMb', 'pagesCount', 'orderIndex', 'isHealthy', 'visibility', 'teacherUid', 'teacherName', 'approvedBy', 'approvedAt', 'updatedAt']) && (
         isFullAdmin() ||
-        (isActiveTeacher() && existing().createdBy == request.auth.uid && !incoming().diff(existing()).affectedKeys().hasAny(['approvedBy', 'approvedAt']) && (!('fileSizeMb' in incoming()) || incoming().fileSizeMb <= 100 || incoming().fileSizeMb == existing().fileSizeMb))
+        (isActiveTeacher() && (existing().createdBy == request.auth.uid || ('teacherUid' in existing() && existing().teacherUid == request.auth.uid)) && !incoming().diff(existing()).affectedKeys().hasAny(['teacherUid', 'approvedBy', 'approvedAt']) && (!('fileSizeMb' in incoming()) || incoming().fileSizeMb <= 100 || incoming().fileSizeMb == existing().fileSizeMb))
       );
-      allow delete: if isValidId(itemId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid && staffCanDeleteOwn()));
+      allow delete: if isValidId(itemId) && (isFullAdmin() || (isActiveTeacher() && (existing().createdBy == request.auth.uid || ('teacherUid' in existing() && existing().teacherUid == request.auth.uid))));
     }
 
     match /pendingLibraryUploads/{uploadId} {
-      allow get: if isValidId(uploadId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid));
-      allow list: if isFullAdmin() || (isActiveTeacher() && resource.data.createdBy == request.auth.uid);
+      allow get: if isValidId(uploadId) && (isFullAdmin() || (isActiveTeacher() && (existing().createdBy == request.auth.uid || ('teacherUid' in existing() && existing().teacherUid == request.auth.uid))));
+      allow list: if isFullAdmin() || (isActiveTeacher() && (resource.data.createdBy == request.auth.uid || ('teacherUid' in resource.data && resource.data.teacherUid == request.auth.uid)));
       allow create: if isActiveTeacher() && isValidId(uploadId) && isValidPendingLibraryUpload(incoming()) && incoming().createdBy == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(uploadId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid && staffCanDeleteOwn()));
+      allow delete: if isValidId(uploadId) && (isFullAdmin() || (isActiveTeacher() && (existing().createdBy == request.auth.uid || ('teacherUid' in existing() && existing().teacherUid == request.auth.uid))));
     }
 
     match /exams/{examId} {
@@ -1579,16 +1579,15 @@ service cloud.firestore {
         ))
       );
       allow list: if resource.data.isPublished == true || isViewerOrAdmin() || (isActiveTeacher() && (resource.data.createdBy == request.auth.uid || ('teacherUid' in resource.data && resource.data.teacherUid == request.auth.uid)));
-      allow create: if isValidId(examId) && isValidExam(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
-        isFullAdmin() ||
-        (isActiveTeacher() && (!teacherRequiresApproval() || incoming().isPublished == false))
+      allow create: if isValidId(examId) && isValidExam(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+        (isFullAdmin() && isValidId(incoming().createdBy)) ||
+        (isActiveTeacher() && incoming().createdBy == request.auth.uid && (!teacherRequiresApproval() || incoming().isPublished == false))
       );
       allow update: if isValidId(examId) && isValidExam(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'gradeId', 'subject', 'durationMinutes', 'totalMarks', 'questionsCount', 'questions', 'sourceFileName', 'sourceFileUrl', 'availableFromMs', 'availableUntilMs', 'publishAtMs', 'shuffleQuestions', 'shuffleOptions', 'singleAttempt', 'shareAnswersWithTeachers', 'isPublished', 'visibility', 'teacherUid', 'teacherName', 'updatedAt']) && (
         isFullAdmin() ||
-        (isActiveTeacher() && existing().createdBy == request.auth.uid && (!teacherRequiresApproval() || incoming().isPublished == false)) ||
-        (isActiveTeacher() && 'teacherUid' in existing() && existing().teacherUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['shareAnswersWithTeachers', 'updatedAt']))
+        (isActiveTeacher() && (existing().createdBy == request.auth.uid || ('teacherUid' in existing() && existing().teacherUid == request.auth.uid)) && !incoming().diff(existing()).affectedKeys().hasAny(['teacherUid']) && (!teacherRequiresApproval() || incoming().isPublished == false))
       );
-      allow delete: if isValidId(examId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid && staffCanDeleteOwn()));
+      allow delete: if isValidId(examId) && (isFullAdmin() || (isActiveTeacher() && (existing().createdBy == request.auth.uid || ('teacherUid' in existing() && existing().teacherUid == request.auth.uid))));
     }
 
     match /questionBank/{questionId} {
@@ -2054,7 +2053,7 @@ service cloud.firestore {
           (isVerifiedUser() && 'hostUid' in existing() && existing().hostUid == request.auth.uid && (!('approvalStatus' in existing()) || existing().approvalStatus == 'approved') && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeProvider', 'allowStudentMic', 'allowStudentCamera', 'allowStudentScreenShare', 'isLocked', 'updatedAt']))
         ))
       );
-      allow delete: if isValidId(sessionId) && (isFullAdmin() || (isActiveTeacher() && existing().createdBy == request.auth.uid && staffCanDeleteOwn()));
+      allow delete: if isValidId(sessionId) && (isFullAdmin() || (isActiveTeacher() && (existing().createdBy == request.auth.uid || ('hostUid' in existing() && existing().hostUid == request.auth.uid))));
 
       match /attendance/{uid} {
         allow get: if isSignedIn() && isValidId(sessionId) && isValidId(uid) && (isViewerOrAdmin() || uid == request.auth.uid || isLiveSessionHost(sessionId));

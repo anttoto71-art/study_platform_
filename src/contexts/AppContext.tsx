@@ -78,6 +78,14 @@ import {
   subscribeToUserNotifications,
 } from '../utils/notificationQueries';
 import {propagateAdminDisplayName} from '../utils/adminNameSync';
+import {
+  buildSimulatedFirebaseUser,
+  isViewAsExisting as checkViewAsExisting,
+  isViewAsSandbox as checkViewAsSandbox,
+  readStoredViewAs,
+  writeStoredViewAs,
+  type ViewAsTarget,
+} from '../types/viewAs';
 
 export interface ToastMessage {
   id: string;
@@ -174,6 +182,17 @@ interface AppContextValue {
   refreshSettings: () => Promise<void>;
   refreshUnreadCount: () => Promise<void>;
   showToast: (text: string, tone?: ToastMessage['tone']) => void;
+  // Admin View-As simulation controls
+  realUser: User | null;
+  realIsFullAdmin: boolean;
+  viewAs: ViewAsTarget | null;
+  isViewAsSandbox: boolean;
+  isViewAsExisting: boolean;
+  viewAsModalOpen: boolean;
+  setViewAsModalOpen: (open: boolean) => void;
+  startViewAs: (target: ViewAsTarget) => void;
+  exitViewAs: () => void;
+  notifyImpersonatedChange: (summary: string, link?: string) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -200,6 +219,8 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const [selectedSubject, setSelectedSubjectState] = useState<string>(() => getStoredSubject());
   const [driveConnected, setDriveConnected] = useState(() => Boolean(getDriveAccessToken()));
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [viewAs, setViewAsState] = useState<ViewAsTarget | null>(() => readStoredViewAs());
+  const [viewAsModalOpen, setViewAsModalOpen] = useState(false);
 
   const updateHint = useCallback((hint: UiUserHint | null) => {
     setCachedUiHint(hint);
@@ -653,6 +674,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           updateHint(null);
           clearDriveAccessToken();
           setDriveConnected(false);
+          setViewAsState(null);
+          writeStoredViewAs(null);
+          setViewAsModalOpen(false);
         }
         setAuthReady(true);
       });
@@ -676,6 +700,18 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const isActiveStaffAccount = isAdminAccount || isTeacherFlag || isLibrarianFlag;
   const studentGradeForBadge = profile?.gradeId ?? null;
   const hasProfile = Boolean(profile);
+
+  // Only a real full admin may hold an active View-As session
+  const activeViewAs: ViewAsTarget | null = isFullAdminFlag ? viewAs : null;
+  const activeViewAsSandbox = checkViewAsSandbox(activeViewAs);
+  const activeViewAsExisting = checkViewAsExisting(activeViewAs);
+
+  useEffect(() => {
+    if (authReady && profileReady && !isFullAdminFlag && viewAs !== null) {
+      setViewAsState(null);
+      writeStoredViewAs(null);
+    }
+  }, [authReady, profileReady, isFullAdminFlag, viewAs]);
 
   // Live listener for non-staff user's pending/approved/rejected teacher or library join request
   useEffect(() => {
@@ -767,8 +803,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const studentDisplayName = profile?.displayName ?? '';
   const studentPhotoForSync = (profile?.photoURL || user?.photoURL || '').trim().slice(0, 500);
 
-  // Sync non-PII classmate directory entry for same-grade @mentions (guarded against no-op writes)
+  // Sync non-PII classmate directory entry for same-grade @mentions (guarded against no-op writes & paused during View-As)
   useEffect(() => {
+    if (activeViewAs) return;
     if (!authReady || !profileReady || !userUid || !userEmailVerified || isAnyStaffAccount || !hasProfile) return;
     const cleanName = studentDisplayName.trim().slice(0, 100);
     if (!cleanName || studentGradeForBadge === null || !isSupportedGrade(studentGradeForBadge)) return;
@@ -797,7 +834,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       .catch((err) => {
         console.warn('Classmate directory sync failed:', err);
       });
-  }, [authReady, profileReady, userUid, userEmailVerified, isAnyStaffAccount, hasProfile, studentDisplayName, studentGradeForBadge, studentPhotoForSync]);
+  }, [activeViewAs, authReady, profileReady, userUid, userEmailVerified, isAnyStaffAccount, hasProfile, studentDisplayName, studentGradeForBadge, studentPhotoForSync]);
 
   // Live real-time listener for student unread notification count (staff accounts always see 0)
   useEffect(() => {
@@ -918,6 +955,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     .slice(0, 500);
 
   useEffect(() => {
+    if (activeViewAs) return;
     if (!authReady || !profileReady || !userUid || !userEmailVerified) return;
     if (!isActiveStaffAccount && !hasProfile) return;
     if (isStaffSuspendedFlag) return;
@@ -1054,6 +1092,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       window.removeEventListener('pagehide', handlePageHide);
     };
   }, [
+    activeViewAs,
     authReady,
     profileReady,
     userUid,
@@ -1070,8 +1109,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     presencePhotoURL,
   ]);
 
-  // Silently ensure Web Push subscription stays synced once user already granted permission
+  // Silently ensure Web Push subscription stays synced once user already granted permission (paused during View-As)
   useEffect(() => {
+    if (activeViewAs) return;
     if (!authReady || !profileReady || !userUid || !userEmailVerified) return;
     if (!isActiveStaffAccount && !hasProfile) return;
     if (isStaffSuspendedFlag) return;
@@ -1105,6 +1145,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }
     return undefined;
   }, [
+    activeViewAs,
     authReady,
     profileReady,
     userUid,
@@ -1119,8 +1160,9 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     studentGradeForBadge,
   ]);
 
-  // Real-time admin alert listener for student reactions & comments on notifications
+  // Real-time admin alert listener for student reactions & comments on notifications (paused during View-As)
   useEffect(() => {
+    if (activeViewAs) return;
     if (!authReady || !profileReady || !userUid || !isAdminAccount) return;
     let initialized = false;
     const seenIds = new Set<string>();
@@ -1169,7 +1211,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
 
     return unsub;
-  }, [authReady, profileReady, userUid, isAdminAccount, showToast]);
+  }, [activeViewAs, authReady, profileReady, userUid, isAdminAccount, showToast]);
 
   const refreshProfile = useCallback(async () => {
     if (!user) return;
@@ -1189,7 +1231,64 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }
   }, [showToast]);
 
+  const startViewAs = useCallback(
+    (target: ViewAsTarget) => {
+      if (!isFullAdminFlag) return;
+      setViewAsState(target);
+      writeStoredViewAs(target);
+      if (target.kind === 'existing_student' || target.kind === 'new_student') {
+        if (isSupportedGrade(target.student.gradeId)) {
+          setSelectedGradeId(target.student.gradeId);
+        }
+      }
+      // Deliberately NO Firestore write, presence update, or notification on enter
+    },
+    [isFullAdminFlag],
+  );
+
+  const exitViewAs = useCallback(() => {
+    setViewAsState(null);
+    writeStoredViewAs(null);
+    // Deliberately NO Firestore write or notification on exit
+  }, []);
+
+  const notifyImpersonatedChange = useCallback(
+    async (summary: string, link?: string) => {
+      if (!isFullAdminFlag || !user || !activeViewAs || !checkViewAsExisting(activeViewAs)) return;
+      const cleanSummary = summary.trim().slice(0, 320);
+      if (!cleanSummary) return;
+      if (!('uid' in activeViewAs) || !activeViewAs.uid) return;
+      const targetUid = activeViewAs.uid;
+      const defaultLink =
+        activeViewAs.kind === 'existing_teacher'
+          ? '/admin?tab=teacher_home'
+          : activeViewAs.kind === 'existing_librarian'
+            ? '/admin?tab=print'
+            : '/notifications';
+      try {
+        await setDoc(doc(collection(db, 'notifications')), {
+          target: `user_${targetUid}`,
+          targetUid,
+          title: 'تعديل من إدارة المنصة على حسابك',
+          body: `قامت إدارة المنصة بإجراء تعديل: ${cleanSummary}`.slice(0, 500),
+          type: 'announcement',
+          link: (link || defaultLink).slice(0, 240),
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // non-blocking
+      }
+    },
+    [isFullAdminFlag, user, activeViewAs],
+  );
+
   const logout = useCallback(async () => {
+    if (activeViewAs) {
+      exitViewAs();
+      showToast('تم الخروج من وضع المعاينة والعودة لحساب الإدارة', 'info');
+      return;
+    }
     try {
       if (user?.uid && user.emailVerified) {
         const role: UserRoleTag = isFullAdminFlag
@@ -1244,6 +1343,8 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       showToast('حدث خطأ أثناء تسجيل الخروج', 'error');
     }
   }, [
+    activeViewAs,
+    exitViewAs,
     user,
     isFullAdminFlag,
     isAdminAccount,
@@ -1428,7 +1529,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       (staffRequest.status === 'pending' || staffRequest.status === 'rejected'),
   );
 
-  const needsProfileCompletion = Boolean(
+  const realNeedsProfileCompletion = Boolean(
     authReady &&
       profileReady &&
       user &&
@@ -1442,33 +1543,87 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         !isSupportedGrade(profile.gradeId)),
   );
 
+  // Derive effective identity exposed to the entire app when View-As is active
+  const simulatedUser = React.useMemo(
+    () => (activeViewAs && user ? buildSimulatedFirebaseUser(activeViewAs, user) : null),
+    [activeViewAs, user],
+  );
+
+  const effUser: User | null = activeViewAs ? simulatedUser : user;
+  const effProfile: StudentProfile | null = activeViewAs
+    ? activeViewAs.kind === 'existing_student' || activeViewAs.kind === 'new_student'
+      ? activeViewAs.student
+      : null
+    : profile;
+  const effAdminRole: AdminRole | null = activeViewAs
+    ? activeViewAs.kind === 'existing_teacher' || activeViewAs.kind === 'new_teacher'
+      ? 'teacher'
+      : activeViewAs.kind === 'existing_librarian' || activeViewAs.kind === 'new_librarian'
+        ? 'librarian'
+        : null
+    : adminRole;
+  const effAdminMember: AdminMember | null = activeViewAs
+    ? activeViewAs.kind === 'existing_teacher' ||
+      activeViewAs.kind === 'new_teacher' ||
+      activeViewAs.kind === 'existing_librarian' ||
+      activeViewAs.kind === 'new_librarian'
+      ? activeViewAs.member
+      : null
+    : adminMember;
+  const effAdminDisplayName = activeViewAs ? effAdminMember?.displayName || '' : adminDisplayName;
+  const effAdminPhotoURL = activeViewAs ? effAdminMember?.photoURL || '' : adminPhotoURL;
+  const effIsAdmin = activeViewAs ? false : isAdmin;
+  const effIsFullAdmin = activeViewAs ? false : isFullAdmin;
+  const effIsTeacher = activeViewAs
+    ? activeViewAs.kind === 'existing_teacher' || activeViewAs.kind === 'new_teacher'
+    : isTeacher;
+  const effIsLibrarian = activeViewAs
+    ? activeViewAs.kind === 'existing_librarian' || activeViewAs.kind === 'new_librarian'
+    : isLibrarian;
+  const effIsStaff = effIsAdmin || effIsTeacher || effIsLibrarian;
+  const effIsStaffSuspended = activeViewAs ? false : isStaffSuspended;
+  const effStaffRequest = activeViewAs ? null : staffRequest;
+  const effUnreadCount = activeViewAs ? 0 : unreadCount;
+  const effNeedsProfileCompletion = activeViewAs ? false : realNeedsProfileCompletion;
+  const effCachedUiHint: UiUserHint | null = activeViewAs
+    ? activeViewAs.kind === 'guest'
+      ? null
+      : {
+          uid: activeViewAs.uid,
+          displayName: effAdminDisplayName || effProfile?.displayName || '',
+          photoURL: effAdminPhotoURL || effProfile?.photoURL || '',
+          isAdmin: false,
+          role: effAdminRole,
+        }
+    : cachedUiHint;
+
   return (
     <AppContext.Provider
       value={{
-        user,
+        user: effUser,
         authReady,
         profileReady,
-        cachedUiHint,
-        profile,
-        needsProfileCompletion,
-        adminRole,
-        adminMember,
-        adminDisplayName,
-        adminPhotoURL,
+        cachedUiHint: effCachedUiHint,
+        profile: effProfile,
+        needsProfileCompletion: effNeedsProfileCompletion,
+        adminRole: effAdminRole,
+        adminMember: effAdminMember,
+        adminDisplayName: effAdminDisplayName,
+        adminPhotoURL: effAdminPhotoURL,
         updateAdminDisplayName,
-        isAdmin,
-        isFullAdmin,
-        isTeacher,
-        isLibrarian,
-        isStaff,
-        isStaffSuspended,
-        staffRequest,
+        isAdmin: effIsAdmin,
+        isFullAdmin: effIsFullAdmin,
+        isTeacher: effIsTeacher,
+        isLibrarian: effIsLibrarian,
+        isStaff: effIsStaff,
+        isStaffSuspended: effIsStaffSuspended,
+        staffRequest: effStaffRequest,
         libraryInfo,
         libraryLogoUrl,
         publicStaff,
         settings,
         theme,
-        unreadCount,
+        unreadCount: effUnreadCount,
         selectedGradeId,
         setSelectedGradeId,
         subjects,
@@ -1487,11 +1642,21 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         refreshSettings,
         refreshUnreadCount,
         showToast,
+        realUser: user,
+        realIsFullAdmin: isFullAdminFlag,
+        viewAs: activeViewAs,
+        isViewAsSandbox: activeViewAsSandbox,
+        isViewAsExisting: activeViewAsExisting,
+        viewAsModalOpen,
+        setViewAsModalOpen,
+        startViewAs,
+        exitViewAs,
+        notifyImpersonatedChange,
       }}
     >
       {children}
 
-      {needsProfileCompletion && user && (
+      {effNeedsProfileCompletion && user && (
         <CompleteProfileModal
           uid={user.uid}
           email={user.email || ''}

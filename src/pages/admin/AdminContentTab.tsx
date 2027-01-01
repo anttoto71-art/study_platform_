@@ -184,7 +184,13 @@ export const AdminContentTab: React.FC<Props> = ({
     disconnectGoogleDrive,
     activeSubjectNames,
     addSubjectQuick,
+    isViewAsSandbox,
   } = useApp();
+  const blockSandboxWrite = () => {
+    if (!isViewAsSandbox) return false;
+    showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+    return true;
+  };
   const canManage = isFullAdmin || isTeacher;
   const canSync = isFullAdmin && !isTeacher;
   const [serverDriveConfigured, setServerDriveConfigured] = useState<boolean | null>(null);
@@ -764,6 +770,7 @@ export const AdminContentTab: React.FC<Props> = ({
   }, [items, searchQuery, subjectFilter, categoryFilter, gradeFilter, healthFilter]);
 
   const handleQuickAddSubject = async () => {
+    if (blockSandboxWrite()) return;
     const added = await addSubjectQuick(newSubjectName);
     if (added) {
       setSubject(added);
@@ -774,7 +781,7 @@ export const AdminContentTab: React.FC<Props> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManage) return;
+    if (!canManage || blockSandboxWrite()) return;
     setUploadError('');
 
     const cleanFolder = (folder.trim() || 'ملفات عامة').slice(0, 120);
@@ -872,7 +879,7 @@ export const AdminContentTab: React.FC<Props> = ({
           updatedAt: serverTimestamp(),
         };
         if (nextDriveFileId) payload.driveFileId = nextDriveFileId;
-        if (effectiveTeacher.uid) payload.teacherUid = effectiveTeacher.uid;
+        if (!isTeacher && effectiveTeacher.uid) payload.teacherUid = effectiveTeacher.uid;
         if (effectiveTeacher.name) payload.teacherName = effectiveTeacher.name.slice(0, 120);
         if (nextSizeMb !== undefined) payload.fileSizeMb = nextSizeMb;
         await updateDoc(doc(db, 'libraryItems', editingId), payload);
@@ -1112,7 +1119,7 @@ export const AdminContentTab: React.FC<Props> = ({
   };
 
   const handleCopyToGrade = async () => {
-    if (!canManage || !copyingItem) return;
+    if (!canManage || !copyingItem || blockSandboxWrite()) return;
     try {
       const ref = doc(collection(db, 'libraryItems'));
       const driveId = resolveItemDriveId(copyingItem);
@@ -1151,7 +1158,7 @@ export const AdminContentTab: React.FC<Props> = ({
   };
 
   const handleApprovePending = async (pending: PendingLibraryUpload) => {
-    if (!isFullAdmin || isTeacher) return;
+    if (!isFullAdmin || isTeacher || blockSandboxWrite()) return;
     setApprovingId(pending.id);
     try {
       const driveId = resolveItemDriveId(pending);
@@ -1206,7 +1213,7 @@ export const AdminContentTab: React.FC<Props> = ({
   };
 
   const handleConfirmDelete = async () => {
-    if (!canManage || !deleteTarget) return;
+    if (!canManage || !deleteTarget || blockSandboxWrite()) return;
     const {item, collection: colName} = deleteTarget;
     const driveId = resolveItemDriveId(item);
 
@@ -2286,7 +2293,7 @@ export const AdminContentTab: React.FC<Props> = ({
                             منسوب من الإدارة
                           </span>
                         )}
-                        {canManage && (!isTeacher || it.createdBy === adminUid) && (
+                        {canManage && (!isTeacher || it.createdBy === adminUid || (Boolean(it.teacherUid) && it.teacherUid === adminUid)) && (
                           <>
                             <button
                               type="button"
