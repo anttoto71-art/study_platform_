@@ -109,16 +109,98 @@ const ANSWER_PREFIX_RE =
   /^(?:(?:الإجابة الصحيحة هي|الاجابة الصحيحة هي|الاجابه الصحيحه هي|الاجابه الصحيحه هى|الإجابة هي|الاجابة هي|الاجابه هى|الإجابة الصحيحة|الاجابة الصحيحة|الاجابه الصحيحه|الإجابة النموذجية|الاجابة النموذجية|نموذج الإجابة|نموذج الاجابة|الإجابة|الاجابة|الإجابه|الاجابه|إجابة|اجابة|الجواب|جواب|الحل|الرد|الصواب|الصح|answer|ans)\s*[:\-–—.]?\s*|^(?:جـ|ج|إ)\s*[:\-–—]\s*|^(?:✓|✔|⇒|=>|←|→)\s*)(.+)$/i;
 
 const ANSWER_KEY_HEADING_RE =
-  /^(?:نموذج\s+(?:ال)?[إا]جاب[ةه]|مفتاح\s+(?:ال)?[إا]جاب[ةه]|(?:ال)?[إا]جابات(?:\s+النموذجية|\s+الصحيحة|\s+الامتحان)?|answer\s+key|answers)(?:\s*\([^)]{1,30}\))?\s*[:\-–—]?$/i;
+  /^(?:نموذج\s+(?:ال)?[إا]جاب[ةه]|مفتاح\s+(?:ال)?[إا]جاب[ةه]|(?:ال)?[إا]جابات(?:\s+النموذجية|\s+النموذجيه|\s+الصحيحة|\s+الصحيحه|\s+الامتحان)?|answer\s+key|answers)(?:\s+(?:الامتحان|الاختبار|النموذج|رقم|للمعلم|النها[ئيي][ةه]?|الكامل|المفصل|المختصر|[0-9]+|\([^)]{1,40}\)))*(?:\s*[:\-–—])?$/i;
+
+const END_OF_QUESTIONS_RE =
+  /^(?:انتهت\s+(?:ال)?[إا]س[ئءي]ل[ةه]|انته[يى]\s+(?:الامتحان|الاختبار)|نهاي[ةه]\s+(?:ال)?[إا]س[ئءي]ل[ةه]|مع\s+(?:تمنياتنا|تمنياتي|اطيب\s+التمنيات|أطيب\s+التمنيات)|بالتوفيق(?:\s+والنجاح)?|والله\s+ولي\s+التوفيق)(?:\s|$|[.!،,:;\-–—])/i;
+
+const MAIN_QUESTION_ORDINAL_MAP: Array<[RegExp, number, string]> = [
+  [/الأول|الاول|اول/, 1, 'السؤال الأول'],
+  [/الثاني|الثانى|تاني|ثاني/, 2, 'السؤال الثاني'],
+  [/الثالث|تالت|ثالث/, 3, 'السؤال الثالث'],
+  [/الرابع|رابع/, 4, 'السؤال الرابع'],
+  [/الخامس|خامس/, 5, 'السؤال الخامس'],
+  [/السادس|سادس/, 6, 'السؤال السادس'],
+  [/السابع|سابع/, 7, 'السؤال السابع'],
+  [/الثامن|تامن|ثامن/, 8, 'السؤال الثامن'],
+  [/التاسع|تاسع/, 9, 'السؤال التاسع'],
+  [/العاشر|عاشر/, 10, 'السؤال العاشر'],
+];
 
 const OPTION_LINE_RE = /^[\[(]?\s*([أاإآبجدهوA-Ea-e]|جـ|هـ)\s*[\]).:\-–—/]\s*(.+)$/;
 const QUESTION_START_RE = /^(?:(?:السؤال|سؤال|س)\s*)?(\d+)\s*[).:\-–—/]\s*(.+)$/;
 const SUB_PART_HEADING_RE =
-  /^[\[(]\s*[أاإآبجدهوA-Ea-e]\s*[\])]\s*(?:(?:أجب|اجب|اختر|اختار|تخير|تخيّر|ضع\s+علام|ضع\s+صح|اكمل|أكمل|صوب|صوّب|صل\s+من)\b|[^:]{2,50}:\s*\([^)]*درج)/;
+  /^[\[(]\s*([أاإآبجدهوA-Ea-e])\s*[\])]\s*(?:(?:أجب|اجب|اختر|اختار|تخير|تخيّر|ضع\s+علام|ضع\s+صح|اكمل|أكمل|صوب|صوّب|صل\s+من|اكتب|علل|بم\s+تفسر|قارن|اذكر|حدد|ماذا\s+يحدث|ما\s+(?:المقصود|العامل|الفرق|اسم)|رتب|صنف)(?:\s|$|[:\-–—])|[^:]{2,50}:\s*\([^)]*درج)/;
+const BARE_SUB_PART_RE = /^[\[(]\s*([أاإآبجدهوA-Ea-e])\s*[\])]\s*(?:[:\-–—]?\s*(?:\([^)]*درج[^)]*\))?)?$/;
 const PLACEHOLDER_LINE_RE = /^[.\u2026_\-–—\s\t()[\]]+$/;
 const METADATA_BRACKET_RE = /\s*\[[^\]]{2,80}\]\s*$/;
 const INLINE_ANSWER_RE =
   /(?:\s*[\[(]\s*(?:(?:الإجابة|الاجابة|الاجابه|إجابة|اجابة|جواب|الحل|answer|ans)\s*[:\-–—]?\s*)?([^\]()]+?)\s*[\])]\s*$|\s+(?:[—–-]\s*|←\s*|→\s*|=>\s*|⇒\s*)(?:الإجابة|الاجابة|الاجابه|إجابة|اجابة|جواب|الحل|ج)\s*[:\-–—]\s*(.+)$|\s+(?:الإجابة|الاجابة|الاجابه|إجابة|اجابة|جواب|الحل|ج)\s*[:\-–—]\s*(.+)$)/i;
+
+function normalizePartLetter(raw: string): string {
+  const ch = raw.trim().toLowerCase();
+  if (ch === 'ا' || ch === 'إ' || ch === 'آ' || ch === 'أ' || ch === 'a') return 'أ';
+  if (ch === 'ب' || ch === 'b') return 'ب';
+  if (ch === 'ج' || ch === 'جـ' || ch === 'c') return 'ج';
+  if (ch === 'د' || ch === 'd') return 'د';
+  if (ch === 'ه' || ch === 'هـ' || ch === 'e') return 'ه';
+  return ch;
+}
+
+function detectMainQuestionHeading(plainLine: string): {num: number; label: string; marks: number | null} | null {
+  const clean = normalizeDigits(stripFormatMarkers(plainLine)).trim();
+  if (clean.length > 100) return null;
+  if (/^السؤال\s+/.test(clean)) {
+    const marks = extractHeadingMarks(clean);
+    const numMatch = clean.match(/^السؤال\s*(?:رقم\s*)?(\d+)\b/);
+    if (numMatch) {
+      const n = Number(numMatch[1]);
+      return {num: n, label: `السؤال ${n}`, marks};
+    }
+    const norm = normalizeArabicSearch(clean);
+    for (const [re, num, label] of MAIN_QUESTION_ORDINAL_MAP) {
+      if (re.test(norm.replace(/^السؤال\s*/, '').split(/[:\-–—(]/)[0])) {
+        return {num, label, marks};
+      }
+    }
+  }
+  return null;
+}
+
+function extractHeadingMarks(raw: string): number | null {
+  const norm = normalizeDigits(stripFormatMarkers(raw));
+  const numMatch = norm.match(/[\[(]\s*(\d+(?:\.\d+)?)\s*(?:درج(?:ة|ه|ات|ان|ين)|نقط(?:ة|ه|تان|تين)|نقاط)\s*[\])]/);
+  if (numMatch) {
+    const v = Number(numMatch[1]);
+    if (Number.isFinite(v) && v >= 0.5 && v <= 200) return v;
+  }
+  if (/[\[(]\s*درجتان\s*[\])]|[\[(]\s*درجتين\s*[\])]/.test(norm)) return 2;
+  if (/[\[(]\s*درج[ةه]\s*واحد[ةه]\s*[\])]|[\[(]\s*درج[ةه]\s*[\])]/.test(norm)) return 1;
+  return null;
+}
+
+function detectSubPartHeading(plainLine: string, allowBare = false): {key: string; marks: number | null} | null {
+  const clean = normalizeDigits(stripFormatMarkers(plainLine))
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670]/g, '')
+    .trim();
+  if (clean.length > 100) return null;
+  if (SUB_PART_HEADING_RE.test(clean)) {
+    const m = clean.match(/^[\[(]\s*([أاإآبجدهوA-Ea-e])\s*[\])]/);
+    if (m) return {key: normalizePartLetter(m[1]), marks: extractHeadingMarks(clean)};
+  }
+  if (allowBare && BARE_SUB_PART_RE.test(clean)) {
+    const m = clean.match(/^[\[(]\s*([أاإآبجدهوA-Ea-e])\s*[\])]/);
+    if (m) return {key: normalizePartLetter(m[1]), marks: extractHeadingMarks(clean)};
+  }
+  return null;
+}
+
+function detectSubjectFromExamTitle(raw: string): string {
+  const clean = normalizeDigits(stripFormatMarkers(raw)).trim();
+  const m = clean.match(/(?:امتحان|اختبار|مراجعة|مراجعه|نموذج\s+امتحان|نموذج\s+اختبار)\s+(?:مادة\s+)?(ال)?(علوم|رياضيات|لغة\s+عربية|عربي|لغة\s+إنجليزية|إنجليزي|انجليزي|دراسات\s+اجتماعية|دراسات|تاريخ|جغرافيا|تربية\s+دينية|دين|حاسب\s+آلي|تكنولوجيا|مهارات\s+مهنية|فيزياء|كيمياء|أحياء|احياء)/i);
+  if (!m) return '';
+  return `${m[1] || ''}${m[2]}`.trim().slice(0, 60);
+}
 
 interface RichLine {
   text: string;
@@ -127,7 +209,11 @@ interface RichLine {
 }
 
 function stripTatweel(text: string): string {
-  return text.replace(/\u0640+/g, '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  return text
+    .replace(/\u0640+/g, '')
+    .replace(/[\u00a0\u2000-\u200b\u202f\u205f\u3000\ufeff]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function stripFormatMarkers(text: string): string {
@@ -207,8 +293,9 @@ function parseUniformMarksRule(text: string): number | null {
 function isSectionHeadingLine(plainLine: string): boolean {
   if (plainLine.length >= 100) return false;
   if (QUESTION_START_RE.test(plainLine)) return false;
+  if (detectMainQuestionHeading(plainLine)) return true;
   if (SUB_PART_HEADING_RE.test(plainLine)) return true;
-  if (/^(القسم|أول[اًا]|ثاني[اًا]|ثالث[اًا]|رابع[اًا]|خامس[اًا]|السؤال\s*(الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن))/.test(plainLine)) {
+  if (/^(القسم|أول[اًا]|ثاني[اًا]|ثالث[اًا]|رابع[اًا]|خامس[اًا]|السؤال\s*(الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\d+))/.test(plainLine)) {
     return true;
   }
   return false;
@@ -352,13 +439,20 @@ async function extractRichLines(arrayBuffer: ArrayBuffer): Promise<RichLine[]> {
         }
       };
 
+      let sectionOlCounter = 0;
+      const updateSectionCounterForText = (plain: string) => {
+        const clean = normalizeDigits(stripFormatMarkers(plain)).trim();
+        if (detectMainQuestionHeading(clean) || detectSubPartHeading(clean, true)) {
+          sectionOlCounter = 0;
+        }
+      };
+
       const walk = (node: Node) => {
         if (node.nodeType !== Node.ELEMENT_NODE) return;
         const el = node as HTMLElement;
         const tag = el.tagName.toLowerCase();
 
         if (tag === 'ol') {
-          let idx = 1;
           for (const child of Array.from(el.children)) {
             if (child.tagName.toLowerCase() === 'li') {
               const {text, bolds} = serializeWithEmphasis(child);
@@ -366,14 +460,20 @@ async function extractRichLines(arrayBuffer: ArrayBuffer): Promise<RichLine[]> {
               if (parts.length > 0) {
                 const firstClean = normalizeDigits(stripFormatMarkers(parts[0]));
                 const alreadyNumbered = QUESTION_START_RE.test(firstClean) || OPTION_LINE_RE.test(firstClean);
-                lines.push({
-                  text: alreadyNumbered ? parts[0] : `${idx}- ${parts[0]}`,
-                  markedBoldSegments: bolds,
-                });
+                if (!alreadyNumbered) {
+                  sectionOlCounter++;
+                  lines.push({
+                    text: `${sectionOlCounter}- ${parts[0]}`,
+                    markedBoldSegments: bolds,
+                  });
+                } else {
+                  const numMatch = firstClean.match(QUESTION_START_RE);
+                  if (numMatch) sectionOlCounter = Math.max(sectionOlCounter, Number(numMatch[1]) || sectionOlCounter);
+                  lines.push({text: parts[0], markedBoldSegments: bolds});
+                }
                 for (let k = 1; k < parts.length; k++) {
                   lines.push({text: parts[k], markedBoldSegments: bolds});
                 }
-                idx++;
               }
             }
           }
@@ -392,7 +492,13 @@ async function extractRichLines(arrayBuffer: ArrayBuffer): Promise<RichLine[]> {
 
         if (tag === 'p' || /^h[1-6]$/.test(tag)) {
           const {text, bolds} = serializeWithEmphasis(el);
-          pushSplit(text, bolds);
+          for (const part of text.split(/\r?\n/)) {
+            const clean = stripTatweel(part);
+            if (clean) {
+              updateSectionCounterForText(clean);
+              lines.push({text: clean, markedBoldSegments: bolds});
+            }
+          }
           return;
         }
 
@@ -535,26 +641,63 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
   let currentSection = 'عام';
   const questions: ExamQuestion[] = [];
   const answerKeyMap = new Map<number, string>();
+  const answerKeyHierarchical = new Map<string, string>();
   const explicitMarksSet = new Set<number>();
+  const questionMeta: Array<{mainNum: number; partKey: string; qNum: number}> = [];
+  const mainMarksMap = new Map<number, number>();
+  const partMarksMap = new Map<string, number>();
 
-  // Detect "نموذج الإجابة" / "نموذج الإجابة (للمعلم)" block at the bottom and split it out cleanly
+  // Detect "نموذج الإجابة" / "نموذج إجابة الامتحان رقم (10)" block at the bottom and split it out cleanly
   let bodyEndIdx = richLines.length;
   for (let k = 0; k < richLines.length; k++) {
     const clean = stripFormatMarkers(richLines[k].text).trim();
-    if (ANSWER_KEY_HEADING_RE.test(normalizeArabicSearch(clean)) && k >= Math.floor(richLines.length * 0.2)) {
+    const normClean = normalizeArabicSearch(normalizeDigits(clean));
+    if (
+      clean.length <= 80 &&
+      ANSWER_KEY_HEADING_RE.test(normClean) &&
+      k >= Math.floor(richLines.length * 0.2)
+    ) {
       bodyEndIdx = k;
+      let akMainNum = 0;
+      let akPartKey = '';
       for (let m = k + 1; m < richLines.length; m++) {
         const rawEntry = richLines[m];
         if (rawEntry.tableCells && rawEntry.tableCells.length >= 2) {
           const numCell = normalizeDigits(rawEntry.tableCells[0]).match(/^(\d+)$/);
           if (numCell) {
             const val = stripAnswerMetadataTag(rawEntry.tableCells.slice(1).join(' ').trim());
-            if (val) answerKeyMap.set(Number(numCell[1]), val);
+            const num = Number(numCell[1]);
+            if (val) {
+              if (akMainNum > 0 || akPartKey) {
+                answerKeyHierarchical.set(`${akMainNum}:${akPartKey}:${num}`, val);
+              }
+              if (!answerKeyMap.has(num)) answerKeyMap.set(num, val);
+            }
           }
           continue;
         }
         const aLine = normalizeDigits(stripFormatMarkers(rawEntry.text));
         if (isPlaceholderLine(aLine)) continue;
+
+        // Track main question headings ("السؤال الأول: (6 درجات)") & sub-parts ("(أ)", "(ب)") inside answer key
+        const akMain = detectMainQuestionHeading(aLine);
+        if (akMain) {
+          akMainNum = akMain.num;
+          akPartKey = '';
+          if (akMain.marks !== null && !mainMarksMap.has(akMain.num)) {
+            mainMarksMap.set(akMain.num, akMain.marks);
+          }
+          continue;
+        }
+        const akPart = detectSubPartHeading(aLine, true);
+        if (akPart) {
+          akPartKey = akPart.key;
+          if (akPart.marks !== null && akMainNum > 0) {
+            const pk = `${akMainNum}:${akPart.key}`;
+            if (!partMarksMap.has(pk)) partMarksMap.set(pk, akPart.marks);
+          }
+          continue;
+        }
 
         // Check intro rule inside answer key (e.g., "الدرجة الكلية 24 (... درجة لكل مفردة)")
         if (uniformMarkPerQuestion === null) {
@@ -566,11 +709,29 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
           if (tm) headerTotalMarks = Number(tm[1]);
         }
 
-        const km = aLine.match(/^(?:(?:س|السؤال)\s*)?(\d+)\s*[).:\-–—/]\s*(.+)$/);
-        if (km) {
-          const cleanedAnswer = stripAnswerMetadataTag(km[2].trim());
-          if (cleanedAnswer) {
-            answerKeyMap.set(Number(km[1]), cleanedAnswer);
+        // Support compact single-line sub-part + answers, e.g. "(أ) 1. (ج) دالتون   2. درجة الانصهار"
+        let workingLine = aLine;
+        const inlineSubPart = workingLine.match(/^[\[(]\s*([أاإآبجدهوA-Ea-e])\s*[\])]\s*(?=(?:(?:س|السؤال)\s*)?\d+\s*[).:\-–—/]\s+)/);
+        if (inlineSubPart) {
+          akPartKey = normalizePartLetter(inlineSubPart[1]);
+          workingLine = workingLine.slice(inlineSubPart[0].length).trim();
+        }
+
+        const segments = workingLine
+          .split(/\s+(?=(?:(?:س|السؤال)\s*)?\d+\s*[).:\-–—/]\s+)/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const seg of segments) {
+          const km = seg.match(/^(?:(?:س|السؤال)\s*)?(\d+)\s*[).:\-–—/]\s*(.+)$/);
+          if (km) {
+            const num = Number(km[1]);
+            const cleanedAnswer = stripAnswerMetadataTag(km[2].trim());
+            if (cleanedAnswer) {
+              if (akMainNum > 0 || akPartKey) {
+                answerKeyHierarchical.set(`${akMainNum}:${akPartKey}:${num}`, cleanedAnswer);
+              }
+              if (!answerKeyMap.has(num)) answerKeyMap.set(num, cleanedAnswer);
+            }
           }
         }
       }
@@ -621,10 +782,15 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
       const subjLabelMatch = h.match(/(?:^|\|\s*)(?:المادة|مادة)\s*[:\-–—]\s*([^|]+)/);
       if (subjLabelMatch) {
         subject = subjLabelMatch[1].trim().slice(0, 60);
-      } else if (/\s*[–\-|]\s*الصف\s+/.test(h)) {
-        const candidate = h.split(/\s*[–\-|]\s*/)[0].trim();
-        if (candidate && !/^(ادارة|إدارة|مديرية|محافظة|وزارة|مدرسة|اعداد|إعداد|امتحان|اختبار|نموذج)/.test(candidate)) {
-          subject = candidate.slice(0, 60);
+      } else {
+        const fromTitle = detectSubjectFromExamTitle(h);
+        if (fromTitle) {
+          subject = fromTitle;
+        } else if (/\s*[–\-|]\s*الصف\s+/.test(h)) {
+          const candidate = h.split(/\s*[–\-|]\s*/)[0].trim();
+          if (candidate && !/^(ادارة|إدارة|مديرية|محافظة|وزارة|مدرسة|اعداد|إعداد|امتحان|اختبار|نموذج)/.test(candidate)) {
+            subject = candidate.slice(0, 60);
+          }
         }
       }
     }
@@ -642,7 +808,11 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
       examType = detectExamTypeFromHeader(h);
     }
 
-    if (allowTitle && !detectedTitleFromHeader && /(?:نموذج\s+امتحان|امتحان\s+|اختبار\s+)/.test(h)) {
+    if (
+      allowTitle &&
+      !detectedTitleFromHeader &&
+      /(?:نموذج\s+امتحان|نموذج\s+رقم|امتحان\s+|اختبار\s+|^(?:ال)?شامل(?:\s|$|[:\-–—(])|مراجع[ةه]\s+نها)/i.test(h)
+    ) {
       detectedTitleFromHeader = h.split(/\s*[–\-|]\s*وفق\s+مواصفات/)[0].trim().slice(0, 120);
     }
 
@@ -680,7 +850,7 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
     !subject &&
     head[0] &&
     head[0].length < 40 &&
-    !/^(الاسم|الزمن|المدة|الفصل الدراسي|الصف|إدارة|ادارة|مديرية|محافظة|وزارة|مدرسة|إعداد|اعداد|الأستاذ|الاستاذ|العام الدراسي)/.test(
+    !/^(الاسم|الزمن|المدة|الفصل الدراسي|الصف|إدارة|ادارة|مديرية|محافظة|وزارة|مدرسة|إعداد|اعداد|الأستاذ|الاستاذ|العام الدراسي|الشامل|شامل|امتحان|اختبار|نموذج|مراجعة|مراجعه|أجب|اجب|تقييم|ورقة|السؤال|رقم|أسئلة|اسئلة)/.test(
       head[0],
     )
   ) {
@@ -689,6 +859,9 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
 
   let i = firstQuestionIdx;
   let qIndex = 1;
+  let bodyMainNum = 0;
+  let bodyPartKey = '';
+  const hasHierarchicalAnswerKey = answerKeyHierarchical.size > 0;
 
   while (i < bodyLines.length && questions.length < 50) {
     const rich = bodyLines[i];
@@ -753,8 +926,29 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
       continue;
     }
 
-    // Section & sub-part headings ("السؤال الأول: (٦ درجات)", "(أ) أجب عما يأتي: (درجتان)")
-    if (isPlaceholderLine(plainLine)) {
+    // Section & sub-part headings ("السؤال الأول: (6 درجات)", "(أ) أجب عما يلي: (درجتان)")
+    if (isPlaceholderLine(plainLine) || END_OF_QUESTIONS_RE.test(normalizeArabicSearch(plainLine))) {
+      if (END_OF_QUESTIONS_RE.test(normalizeArabicSearch(plainLine))) break;
+      i++;
+      continue;
+    }
+    const mainHeading = detectMainQuestionHeading(plainLine);
+    if (mainHeading) {
+      bodyMainNum = mainHeading.num;
+      bodyPartKey = '';
+      currentSection = mainHeading.label;
+      if (mainHeading.marks !== null) {
+        mainMarksMap.set(mainHeading.num, mainHeading.marks);
+      }
+      i++;
+      continue;
+    }
+    const subPartHeading = detectSubPartHeading(plainLine, false);
+    if (subPartHeading) {
+      bodyPartKey = subPartHeading.key;
+      if (subPartHeading.marks !== null && bodyMainNum > 0) {
+        partMarksMap.set(`${bodyMainNum}:${subPartHeading.key}`, subPartHeading.marks);
+      }
       i++;
       continue;
     }
@@ -773,7 +967,7 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
       let marks = 1;
       let hasExplicitMark = false;
 
-      const marksMatch = prompt.match(/[\[(]\s*(\d+(?:\.\d+)?)\s*(?:درج[ةهات]|نقط[ةه])\s*[\])]/);
+      const marksMatch = prompt.match(/[\[(]\s*(\d+(?:\.\d+)?)\s*(?:درج(?:ة|ه|ات|ان|ين)|نقط(?:ة|ه|تان|تين)|نقاط)\s*[\])]/);
       if (marksMatch) {
         marks = Math.max(0.5, Math.min(50, Number(marksMatch[1])));
         hasExplicitMark = true;
@@ -793,6 +987,23 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
       const options: string[] = [];
       let answerLines: string[] = inlineSplit.answer ? [inlineSplit.answer] : [];
       let boldOptionHint = '';
+
+      // Support MCQ options written on the SAME line as the prompt:
+      // e.g. "1. اختر ... هو (أ) شادويك (ب) مندليف (ج) دالتون (د) موزلي"
+      const rawAfterQNum = rawLine.replace(QUESTION_START_RE, '$2').trim();
+      const firstInlineOptMatch = rawAfterQNum.match(/\s+[\[(]([أاإآA])[)\]]\s+/);
+      if (firstInlineOptMatch && firstInlineOptMatch.index !== undefined && firstInlineOptMatch.index >= 4) {
+        const tailOptionsRaw = rawAfterQNum.slice(firstInlineOptMatch.index).trim();
+        const splitOpts = trySplitInlineOptions(tailOptionsRaw);
+        if (splitOpts && splitOpts.options.length >= 2) {
+          options.push(...splitOpts.options);
+          if (splitOpts.boldAnswer) boldOptionHint = splitOpts.boldAnswer;
+          prompt = stripTrailingBlankBoxes(
+            stripFormatMarkers(rawAfterQNum.slice(0, firstInlineOptMatch.index)).trim(),
+          );
+        }
+      }
+
       let readingAnswer = Boolean(inlineSplit.answer);
       let detectedType: QuestionType | null = inlineSplit.forceTF
         ? 'true_false'
@@ -813,6 +1024,7 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
           continue;
         }
 
+        if (END_OF_QUESTIONS_RE.test(normalizeArabicSearch(nextPlain))) break;
         if (QUESTION_START_RE.test(nextPlain)) break;
         if (isSectionHeadingLine(nextPlain)) break;
 
@@ -893,11 +1105,25 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
         break;
       }
 
-      // Fill missing answer from bold MCQ hint or bottom Answer Key section
+      // Fill missing answer from bold MCQ hint, hierarchical Answer Key, or flat Answer Key section
       let correctAnswer = stripAnswerMetadataTag(answerLines.join(' ').trim());
       if (!correctAnswer && boldOptionHint) correctAnswer = boldOptionHint;
-      if (!correctAnswer && answerKeyMap.has(qNum)) correctAnswer = answerKeyMap.get(qNum) || '';
-      if (!correctAnswer && answerKeyMap.has(qIndex)) correctAnswer = answerKeyMap.get(qIndex) || '';
+      if (!correctAnswer && hasHierarchicalAnswerKey) {
+        const hierKey = `${bodyMainNum}:${bodyPartKey}:${qNum}`;
+        if (answerKeyHierarchical.has(hierKey)) {
+          correctAnswer = answerKeyHierarchical.get(hierKey) || '';
+        } else if (bodyMainNum > 0 && answerKeyHierarchical.has(`${bodyMainNum}::${qNum}`)) {
+          correctAnswer = answerKeyHierarchical.get(`${bodyMainNum}::${qNum}`) || '';
+        } else if (bodyPartKey && answerKeyHierarchical.has(`0:${bodyPartKey}:${qNum}`)) {
+          correctAnswer = answerKeyHierarchical.get(`0:${bodyPartKey}:${qNum}`) || '';
+        }
+      }
+      if (!correctAnswer && !hasHierarchicalAnswerKey && answerKeyMap.has(qNum)) {
+        correctAnswer = answerKeyMap.get(qNum) || '';
+      }
+      if (!correctAnswer && !hasHierarchicalAnswerKey && answerKeyMap.has(qIndex)) {
+        correctAnswer = answerKeyMap.get(qIndex) || '';
+      }
 
       if (!detectedType) {
         const ctx = `${currentSection} ${prompt}`;
@@ -910,7 +1136,10 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
           startsWithTrueFalseAnswer(correctAnswer)
         ) {
           detectedType = 'true_false';
-        } else if (ctx.includes('رتب') || ctx.includes('ترتيب') || correctAnswer.includes('|')) {
+        } else if (
+          correctAnswer.includes('|') ||
+          (options.length >= 2 && (prompt.includes('رتب') || prompt.includes('ترتيب')))
+        ) {
           detectedType = 'order';
         } else {
           detectedType = 'essay';
@@ -933,6 +1162,7 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
       }
 
       if (hasExplicitMark) explicitMarksSet.add(questions.length);
+      questionMeta.push({mainNum: bodyMainNum, partKey: bodyPartKey, qNum});
 
       questions.push({
         id: `q_${qIndex}`,
@@ -956,6 +1186,65 @@ export async function parseDocxExam(file: File, options: ParseDocxOptions = {}):
     }
 
     i++;
+  }
+
+  // Distribute explicit sub-part marks (e.g. "(أ) أجب عما يلي: (درجتان)" -> 1 mark each for 2 items)
+  // and fall back to main-question marks when no sub-part mark was given.
+  if (uniformMarkPerQuestion === null && questions.length > 0 && (partMarksMap.size > 0 || mainMarksMap.size > 0)) {
+    const partGroups = new Map<string, number[]>();
+    const mainGroups = new Map<number, number[]>();
+    questionMeta.forEach((meta, idx) => {
+      if (meta.mainNum > 0) {
+        const ml = mainGroups.get(meta.mainNum) || [];
+        ml.push(idx);
+        mainGroups.set(meta.mainNum, ml);
+        if (meta.partKey) {
+          const pk = `${meta.mainNum}:${meta.partKey}`;
+          const pl = partGroups.get(pk) || [];
+          pl.push(idx);
+          partGroups.set(pk, pl);
+        }
+      }
+    });
+
+    const assignedByPart = new Set<number>();
+    for (const [pk, totalPartMarks] of partMarksMap.entries()) {
+      const idxs = partGroups.get(pk);
+      if (!idxs || idxs.length === 0) continue;
+      const unmarked = idxs.filter((idx) => !explicitMarksSet.has(idx));
+      const usedMarks = idxs
+        .filter((idx) => explicitMarksSet.has(idx))
+        .reduce((s, idx) => s + questions[idx].marks, 0);
+      const remaining = totalPartMarks - usedMarks;
+      if (unmarked.length > 0 && remaining > 0) {
+        const perQ = Math.round((remaining / unmarked.length) * 100) / 100;
+        if (perQ >= 0.25 && perQ <= 50) {
+          unmarked.forEach((idx) => {
+            questions[idx].marks = perQ;
+            assignedByPart.add(idx);
+          });
+        }
+      }
+    }
+
+    for (const [mn, totalMainMarks] of mainMarksMap.entries()) {
+      const idxs = mainGroups.get(mn);
+      if (!idxs || idxs.length === 0) continue;
+      const unmarked = idxs.filter((idx) => !explicitMarksSet.has(idx) && !assignedByPart.has(idx));
+      if (unmarked.length === 0) continue;
+      const usedMarks = idxs
+        .filter((idx) => explicitMarksSet.has(idx) || assignedByPart.has(idx))
+        .reduce((s, idx) => s + questions[idx].marks, 0);
+      const remaining = totalMainMarks - usedMarks;
+      if (remaining > 0) {
+        const perQ = Math.round((remaining / unmarked.length) * 100) / 100;
+        if (perQ >= 0.25 && perQ <= 50) {
+          unmarked.forEach((idx) => {
+            questions[idx].marks = perQ;
+          });
+        }
+      }
+    }
   }
 
   // If header specifies totalMarks matching the exact question count (e.g. 24 marks for 24 questions),
