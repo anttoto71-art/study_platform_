@@ -48,6 +48,7 @@ import {matchesSubjectName, matchKnownSubject} from '../../components/SubjectBar
 import {triggerPushToStudents} from '../../utils/browserNotifications';
 import {
   checkContentDriveServerStatus,
+  deleteDriveContentFileViaServer,
   downloadDriveFileAsFile,
   downloadDriveFileViaServer,
   DRIVE_ROOT_FOLDER_ID,
@@ -1415,11 +1416,45 @@ export const AdminExamsTab: React.FC<Props> = ({
 
   const handleDelete = async (ex: Exam) => {
     if (!canManage || blockSandboxWrite()) return;
+    if (isTeacher && ex.createdBy !== adminUid && (!ex.teacherUid || ex.teacherUid !== adminUid)) {
+      showToast('يمكنك حذف الامتحانات الخاصة بك أو المنسوبة إليك فقط.', 'error');
+      return;
+    }
+    const safeDocId = makeSafeId(ex.id);
+    const driveId = ex.sourceFileUrl ? extractGoogleDriveFileId(ex.sourceFileUrl) : null;
+    const sharedByOtherExam = Boolean(
+      driveId &&
+        exams.some((other) => other.id !== ex.id && other.sourceFileUrl && extractGoogleDriveFileId(other.sourceFileUrl) === driveId),
+    );
+    let driveDeleted = false;
+    let driveDeleteNote = '';
     try {
-      await deleteDoc(doc(db, 'exams', makeSafeId(ex.id)));
+      if (driveId && !sharedByOtherExam && user) {
+        try {
+          const idToken = await user.getIdToken();
+          const driveRes = await deleteDriveContentFileViaServer({
+            idToken,
+            fileId: driveId,
+            docCollection: 'exams',
+            docId: safeDocId,
+          });
+          if (driveRes.deleted) {
+            driveDeleted = true;
+            driveDeleteNote = ' (وحُذف ملف Drive)';
+          } else if (driveRes.mode === 'still_referenced') {
+            driveDeleteNote = ' (أُبقي ملف Drive لأنه مستخدم في سجل آخر)';
+          }
+        } catch {
+          driveDeleteNote = ' (تعذر حذف ملف Drive)';
+        }
+      } else if (driveId && sharedByOtherExam) {
+        driveDeleteNote = ' (أُبقي ملف Drive لأنه مرتبط بامتحان آخر)';
+      }
+
+      await deleteDoc(doc(db, 'exams', safeDocId));
       setConfirmDeleteId(null);
-      await onAudit('delete_exam', 'exam', ex.id, `حذف امتحان "${ex.title}"`);
-      showToast('تم حذف الامتحان', 'info');
+      await onAudit('delete_exam', 'exam', ex.id, `حذف امتحان "${ex.title}"${driveDeleteNote}`);
+      showToast(driveDeleted ? 'تم حذف الامتحان وملفه من Drive' : 'تم حذف الامتحان', 'info');
       await onRefresh();
     } catch {
       showToast('تعذر حذف الامتحان.', 'error');

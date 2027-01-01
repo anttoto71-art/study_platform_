@@ -1300,7 +1300,7 @@ export async function finalizeDriveContentFileViaServer(params: {
 export async function deleteDriveContentFileViaServer(params: {
   idToken: string;
   fileId: string;
-  docCollection?: 'libraryItems' | 'pendingLibraryUploads';
+  docCollection?: 'libraryItems' | 'pendingLibraryUploads' | 'exams';
   docId?: string;
 }): Promise<{deleted: boolean; skipped?: boolean; mode?: string}> {
   const resp = await fetch('/api/content/drive/delete', {

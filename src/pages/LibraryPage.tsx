@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
-import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Printer, QrCode, RefreshCw, Search, SlidersHorizontal, WifiOff, X} from 'lucide-react';
-import {collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
+import {Bookmark, BookmarkCheck, Check, Download, FileText, FolderOpen, Printer, QrCode, RefreshCw, Search, SlidersHorizontal, Trash2, WifiOff, X} from 'lucide-react';
+import {collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, setDoc, where} from 'firebase/firestore';
 import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {
@@ -33,6 +33,7 @@ import {ProtectedPdfModal} from '../components/ProtectedPdfModal';
 import {QrShareModal} from '../components/QrShareModal';
 import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
 import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
+import {deleteDriveContentFileViaServer, extractGoogleDriveFileId} from '../utils/googleDrive';
 
 export const LibraryPage: React.FC = () => {
   const {category} = useParams<{category?: string}>();
@@ -43,7 +44,10 @@ export const LibraryPage: React.FC = () => {
     authReady,
     profile,
     isAdmin,
+    isFullAdmin,
+    isTeacher,
     isStaff,
+    isViewAsSandbox,
     selectedGradeId,
     setSelectedGradeId,
     activeSubjectNames,
@@ -103,6 +107,66 @@ export const LibraryPage: React.FC = () => {
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [newCollectionName, setNewCollectionName] = useState('');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const canDeleteItem = useCallback(
+    (item: LibraryItem): boolean => {
+      if (isFullAdmin) return true;
+      if (!isTeacher || !user?.uid) return false;
+      return item.createdBy === user.uid || (Boolean(item.teacherUid) && item.teacherUid === user.uid);
+    },
+    [isFullAdmin, isTeacher, user?.uid],
+  );
+
+  const handleDeleteItem = async (item: LibraryItem) => {
+    if (!canDeleteItem(item)) return;
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): الحذف معطّل لحماية البيانات.', 'info');
+      return;
+    }
+    setDeletingId(item.id);
+    const driveId = item.driveFileId || extractGoogleDriveFileId(item.fileUrl);
+    const sharedByOther = Boolean(
+      driveId &&
+        items.some(
+          (other) =>
+            other.id !== item.id && (other.driveFileId || extractGoogleDriveFileId(other.fileUrl)) === driveId,
+        ),
+    );
+    let driveDeleted = false;
+    try {
+      if (driveId && !sharedByOther && user) {
+        try {
+          const idToken = await user.getIdToken();
+          const driveRes = await deleteDriveContentFileViaServer({
+            idToken,
+            fileId: driveId,
+            docCollection: 'libraryItems',
+            docId: item.id,
+          });
+          driveDeleted = Boolean(driveRes.deleted);
+        } catch {
+          // Best-effort Drive cleanup: still allow removing the Firestore record
+        }
+      }
+      await deleteDoc(doc(db, 'libraryItems', item.id));
+      void removeOfflineFile(item.id).catch(() => {});
+      setOfflineIds((prev) => {
+        if (!prev.has(item.id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      setItems((prev) => prev.filter((x) => x.id !== item.id));
+      setConfirmDeleteId(null);
+      showToast(driveDeleted ? 'تم حذف الملف ونسخته من Google Drive' : 'تم حذف الملف', 'info');
+    } catch {
+      showToast('تعذر حذف الملف.', 'error');
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const availableTeachers = useMemo(() => {
     const map = new Map<string, string>();
@@ -792,6 +856,38 @@ export const LibraryPage: React.FC = () => {
                                 </option>
                               ))}
                             </select>
+                          )}
+                          {canDeleteItem(item) && (
+                            confirmDeleteId === item.id ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={deletingId === item.id}
+                                  onClick={() => void handleDeleteItem(item)}
+                                  className="min-h-[32px] rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                                >
+                                  {deletingId === item.id ? '...' : 'تأكيد'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingId === item.id}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="min-h-[32px] rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                                >
+                                  إلغاء
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(item.id)}
+                                title="حذف الملف"
+                                aria-label={`حذف ${item.title}`}
+                                className="inline-flex h-[36px] w-[36px] items-center justify-center rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )
                           )}
                         </div>
                       </div>

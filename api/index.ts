@@ -5762,7 +5762,9 @@ ${scopeGuide}
         ? 'pendingLibraryUploads'
         : body.docCollection === 'libraryItems'
           ? 'libraryItems'
-          : '';
+          : body.docCollection === 'exams'
+            ? 'exams'
+            : '';
     const docId = String(body.docId || '').trim();
 
     if (!isAdmin) {
@@ -5785,7 +5787,11 @@ ${scopeGuide}
         return;
       }
       const storedDriveId = docFields.driveFileId?.stringValue || '';
-      const urlDriveId = extractDriveFileIdFromUrlServer(docFields.fileUrl?.stringValue || '');
+      const urlDriveId = extractDriveFileIdFromUrlServer(
+        docCollection === 'exams'
+          ? docFields.sourceFileUrl?.stringValue || ''
+          : docFields.fileUrl?.stringValue || '',
+      );
       if (storedDriveId !== fileId && urlDriveId !== fileId) {
         res.status(403).json({ok: false, error: 'معرّف الملف لا يطابق السجل المحدد.'});
         return;
@@ -5793,7 +5799,7 @@ ${scopeGuide}
     }
 
     // If this Drive file is still referenced by another Firestore doc (e.g., copied to multiple grades), keep it on Drive
-    if (docCollection && docId) {
+    if (docCollection && docId && docCollection !== 'exams') {
       const targetName = `projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/${docCollection}/${docId}`;
       const [libRefs, pendRefs] = await Promise.all([
         runFirestoreQueryRest('libraryItems', 'driveFileId', fileId, idToken, 10),

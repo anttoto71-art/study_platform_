@@ -1,6 +1,8 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
-import {ArrowLeft, ClipboardCheck, Clock, Eye, Lock, QrCode, Search, SlidersHorizontal, Timer, X} from 'lucide-react';
+import {ArrowLeft, ClipboardCheck, Clock, Eye, Lock, QrCode, Search, SlidersHorizontal, Timer, Trash2, X} from 'lucide-react';
+import {deleteDoc, doc} from 'firebase/firestore';
+import {db, makeSafeId} from '../lib/firebase';
 import {useApp} from '../contexts/AppContext';
 import {useSectionUpdates} from '../contexts/SectionUpdatesContext';
 import {
@@ -9,6 +11,7 @@ import {
   getGradeName,
   GRADES,
   isSupportedGrade,
+  type Exam,
   type ExamType,
 } from '../types';
 import {normalizeArabicSearch} from '../utils/arabic';
@@ -17,6 +20,7 @@ import {matchesSubjectName, SubjectBar} from '../components/SubjectBar';
 import {canStudentViewItem, useStudentEnrollments} from '../hooks/useStudentEnrollments';
 import {useVisibleInterval} from '../hooks/useVisibleInterval';
 import {QrShareModal} from '../components/QrShareModal';
+import {deleteDriveContentFileViaServer, extractGoogleDriveFileId} from '../utils/googleDrive';
 
 export const ExamsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -25,13 +29,16 @@ export const ExamsPage: React.FC = () => {
     user,
     authReady,
     isAdmin,
+    isFullAdmin,
     isTeacher,
     isStaff,
+    isViewAsSandbox,
     loginWithGoogle,
     activeSubjectNames,
     selectedSubject,
     setSelectedSubject,
     publicStaff,
+    showToast,
   } = useApp();
   const {approvedTeacherUids} = useStudentEnrollments();
   const {sharedExams, sharedExamsLoaded, sharedExamOpenIds, sharedAttemptByExam} = useSectionUpdates();
@@ -42,10 +49,18 @@ export const ExamsPage: React.FC = () => {
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [qrExam, setQrExam] = useState<{id: string; title: string; subtitle: string} | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const isTeacherOrAdmin = isTeacher || isAdmin;
   const studentGradeId = !isStaff && user && profile && isSupportedGrade(profile.gradeId) ? profile.gradeId : null;
   const userUid = user?.uid ?? null;
+
+  const canDeleteExam = (ex: Exam): boolean => {
+    if (isFullAdmin) return true;
+    if (!isTeacher || !userUid) return false;
+    return ex.createdBy === userUid || (Boolean(ex.teacherUid) && ex.teacherUid === userUid);
+  };
 
   // Derived from shared SectionUpdatesContext — zero duplicate Firestore listeners
   const exams = useMemo(
@@ -148,6 +163,45 @@ export const ExamsPage: React.FC = () => {
     if (t === 'all') next.delete('type');
     else next.set('type', t);
     setSearchParams(next);
+  };
+
+  const handleDeleteExam = async (ex: Exam) => {
+    if (!canDeleteExam(ex)) return;
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): الحذف معطّل لحماية البيانات.', 'info');
+      return;
+    }
+    const safeDocId = makeSafeId(ex.id);
+    const driveId = ex.sourceFileUrl ? extractGoogleDriveFileId(ex.sourceFileUrl) : null;
+    const sharedByOther = Boolean(
+      driveId &&
+        exams.some((other) => other.id !== ex.id && other.sourceFileUrl && extractGoogleDriveFileId(other.sourceFileUrl) === driveId),
+    );
+    setDeletingId(ex.id);
+    let driveDeleted = false;
+    try {
+      if (driveId && !sharedByOther && user) {
+        try {
+          const idToken = await user.getIdToken();
+          const driveRes = await deleteDriveContentFileViaServer({
+            idToken,
+            fileId: driveId,
+            docCollection: 'exams',
+            docId: safeDocId,
+          });
+          driveDeleted = Boolean(driveRes.deleted);
+        } catch {
+          // Best-effort Drive cleanup: still allow removing the Firestore exam
+        }
+      }
+      await deleteDoc(doc(db, 'exams', safeDocId));
+      setConfirmDeleteId(null);
+      showToast(driveDeleted ? 'تم حذف الامتحان وملفه من Google Drive' : 'تم حذف الامتحان', 'info');
+    } catch {
+      showToast('تعذر حذف الامتحان.', 'error');
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
@@ -530,6 +584,38 @@ export const ExamsPage: React.FC = () => {
                   >
                     <QrCode className="w-4 h-4" />
                   </button>
+                  {canDeleteExam(ex) && (
+                    confirmDeleteId === ex.id ? (
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={deletingId === ex.id}
+                          onClick={() => void handleDeleteExam(ex)}
+                          className="min-h-[44px] rounded-xl sm:rounded-lg bg-red-600 px-2.5 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                        >
+                          {deletingId === ex.id ? '...' : 'تأكيد'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === ex.id}
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="min-h-[44px] rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 px-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                        >
+                          إلغاء
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(ex.id)}
+                        title="حذف الامتحان"
+                        aria-label={`حذف ${ex.title}`}
+                        className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl sm:rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )
+                  )}
                 </div>
               </div>
             );
