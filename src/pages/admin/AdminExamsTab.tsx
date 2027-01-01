@@ -2820,7 +2820,172 @@ export const AdminExamsTab: React.FC<Props> = ({
             </tbody>
           </table>
         ) : (
-          <table className="w-full text-sm text-right">
+          <>
+            {/* Mobile / Tablet card list so edit & delete actions are always visible without horizontal scrolling */}
+            <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredExams.length === 0 ? (
+                <div className="py-8 px-4 text-center text-sm text-slate-500">
+                  لا توجد امتحانات مطابقة. ارفع ملف Word أو أنشئ امتحانًا جديدًا.
+                </div>
+              ) : (
+                filteredExams.map((ex) => {
+                  const cnt = attempts.filter((a) => a.examId === ex.id).length;
+                  const confirming = confirmDeleteId === ex.id;
+                  const canEditDelete =
+                    isFullAdmin ||
+                    (isTeacher && (ex.createdBy === adminUid || (Boolean(ex.teacherUid) && ex.teacherUid === adminUid)));
+                  return (
+                    <div key={ex.id} className="p-4 space-y-3">
+                      <div className="space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <Link
+                            to={`/exams/${ex.id}`}
+                            className="font-bold text-slate-900 dark:text-white hover:text-[#0B57D0] dark:hover:text-blue-400 leading-snug"
+                          >
+                            {ex.title}
+                          </Link>
+                          {canEditDelete ? (
+                            <button
+                              type="button"
+                              disabled={togglingId === ex.id}
+                              onClick={() => void handleTogglePublish(ex)}
+                              className={`shrink-0 inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold cursor-pointer ${
+                                ex.isPublished
+                                  ? 'border-emerald-200 text-emerald-700 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-400'
+                                  : 'border-slate-300 text-slate-600 bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {ex.isPublished ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                              {ex.isPublished ? 'منشور' : 'مسودة'}
+                            </button>
+                          ) : (
+                            <span
+                              className={`shrink-0 text-[11px] font-semibold ${
+                                ex.isPublished ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'
+                              }`}
+                            >
+                              {ex.isPublished ? 'منشور' : 'مسودة'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {getGradeName(ex.gradeId)} · {ex.subject} · {getExamTypeLabel(ex.examType)}
+                          {ex.teacherName ? ` · أ/ ${ex.teacherName}` : ''}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                          <span>{ex.questionsCount} سؤال</span>
+                          <span>{ex.durationMinutes} د</span>
+                          <span>{cnt} محاولة</span>
+                        </div>
+                        {isFullAdmin && (
+                          <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {ex.sourceFileUrl && /^https?:\/\//i.test(ex.sourceFileUrl.trim()) ? (
+                              <a
+                                href={ex.sourceFileUrl.trim()}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30 px-1.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                              >
+                                <HardDrive className="w-3 h-3" />
+                                مؤرشف على Drive
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50/80 dark:border-amber-800 dark:bg-amber-950/30 px-1.5 py-0.5 font-semibold text-amber-800 dark:text-amber-300">
+                                <Database className="w-3 h-3" />
+                                قاعدة البيانات فقط
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        {ex.examType === 'timed' && (
+                          <Link
+                            to={`/admin?tab=monitor&exam=${ex.id}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300"
+                          >
+                            <Radio className="w-3.5 h-3.5" />
+                            مراقبة
+                          </Link>
+                        )}
+                        <Link
+                          to={`/exams/${ex.id}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-[#0B57D0] dark:text-blue-400"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          عرض
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => setAnalyticsExam(ex)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-[#0B57D0] dark:text-blue-400 cursor-pointer"
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          تحليل
+                        </button>
+                        {canEditDelete && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditExam(ex)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              تعديل
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openDuplicateExam(ex)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              نسخ
+                            </button>
+                            {confirming ? (
+                              <span className="inline-flex items-center gap-1 mr-auto">
+                                <button
+                                  type="button"
+                                  disabled={deletingId === ex.id}
+                                  onClick={() => void handleDelete(ex)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  {deletingId === ex.id ? 'جاري...' : 'تأكيد الحذف'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingId === ex.id}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs cursor-pointer disabled:opacity-50"
+                                >
+                                  إلغاء
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(ex.id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30 px-2.5 py-1.5 text-xs font-semibold text-red-700 dark:text-red-400 cursor-pointer mr-auto"
+                                title="حذف الامتحان"
+                                aria-label={`حذف ${ex.title}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                حذف
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop table with sticky actions column so delete button is always visible */}
+            <table className="hidden lg:table w-full text-sm text-right">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
                 <th className="py-3 px-4">الامتحان</th>
@@ -2829,7 +2994,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                 <th className="py-3 px-4">المدة</th>
                 <th className="py-3 px-4">المحاولات</th>
                 <th className="py-3 px-4">الحالة</th>
-                <th className="py-3 px-4">إجراءات</th>
+                <th className="py-3 px-4 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800">إجراءات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -2955,7 +3120,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                      <td className="py-3 px-4 text-left whitespace-nowrap sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800">
                         <div className="inline-flex items-center gap-1.5">
                           {ex.examType === 'timed' && (
                             <Link
@@ -3035,11 +3200,12 @@ export const AdminExamsTab: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(ex.id)}
-                                  className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                                  className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30 px-2 py-1 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/50 cursor-pointer"
                                   title="حذف الامتحان"
-                                  aria-label="حذف الامتحان"
+                                  aria-label={`حذف ${ex.title}`}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
+                                  حذف
                                 </button>
                               )}
                             </>
@@ -3052,6 +3218,7 @@ export const AdminExamsTab: React.FC<Props> = ({
               )}
             </tbody>
           </table>
+          </>
         )}
       </div>
 
