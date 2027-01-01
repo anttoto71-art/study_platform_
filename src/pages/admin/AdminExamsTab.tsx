@@ -330,6 +330,7 @@ export const AdminExamsTab: React.FC<Props> = ({
 
   // Inline delete confirm & busy row
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
   const effectiveTeacher = useMemo(() => {
@@ -1415,7 +1416,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   };
 
   const handleDelete = async (ex: Exam) => {
-    if (!canManage || blockSandboxWrite()) return;
+    if (!canManage || deletingId || blockSandboxWrite()) return;
     if (isTeacher && ex.createdBy !== adminUid && (!ex.teacherUid || ex.teacherUid !== adminUid)) {
       showToast('يمكنك حذف الامتحانات الخاصة بك أو المنسوبة إليك فقط.', 'error');
       return;
@@ -1428,6 +1429,8 @@ export const AdminExamsTab: React.FC<Props> = ({
     );
     let driveDeleted = false;
     let driveDeleteNote = '';
+    let driveToastSuffix = '';
+    setDeletingId(ex.id);
     try {
       if (driveId && !sharedByOtherExam && user) {
         try {
@@ -1443,21 +1446,29 @@ export const AdminExamsTab: React.FC<Props> = ({
             driveDeleteNote = ' (وحُذف ملف Drive)';
           } else if (driveRes.mode === 'still_referenced') {
             driveDeleteNote = ' (أُبقي ملف Drive لأنه مستخدم في سجل آخر)';
+            driveToastSuffix = ' (أُبقي ملف Drive لأنه مرتبط بسجل آخر)';
           }
         } catch {
           driveDeleteNote = ' (تعذر حذف ملف Drive)';
+          driveToastSuffix = ' (تعذر حذف ملف Drive)';
         }
       } else if (driveId && sharedByOtherExam) {
         driveDeleteNote = ' (أُبقي ملف Drive لأنه مرتبط بامتحان آخر)';
+        driveToastSuffix = ' (أُبقي ملف Drive لأنه مرتبط بامتحان آخر)';
       }
 
       await deleteDoc(doc(db, 'exams', safeDocId));
       setConfirmDeleteId(null);
       await onAudit('delete_exam', 'exam', ex.id, `حذف امتحان "${ex.title}"${driveDeleteNote}`);
-      showToast(driveDeleted ? 'تم حذف الامتحان وملفه من Drive' : 'تم حذف الامتحان', 'info');
+      showToast(
+        driveDeleted ? 'تم حذف الامتحان وملفه من Drive' : `تم حذف الامتحان${driveToastSuffix}`,
+        'info',
+      );
       await onRefresh();
     } catch {
       showToast('تعذر حذف الامتحان.', 'error');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -3005,15 +3016,17 @@ export const AdminExamsTab: React.FC<Props> = ({
                                 <span className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
+                                    disabled={deletingId === ex.id}
                                     onClick={() => void handleDelete(ex)}
-                                    className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                                    className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
                                   >
-                                    تأكيد
+                                    {deletingId === ex.id ? 'جاري...' : 'تأكيد'}
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={deletingId === ex.id}
                                     onClick={() => setConfirmDeleteId(null)}
-                                    className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer"
+                                    className="rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 text-[11px] cursor-pointer disabled:opacity-50"
                                   >
                                     إلغاء
                                   </button>

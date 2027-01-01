@@ -5767,6 +5767,7 @@ ${scopeGuide}
             : '';
     const docId = String(body.docId || '').trim();
 
+    let examSourceFileUrl = '';
     if (!isAdmin) {
       if (!docCollection || !/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) {
         res.status(400).json({ok: false, error: 'بيانات التحقق من ملكية الملف مطلوبة.'});
@@ -5786,11 +5787,10 @@ ${scopeGuide}
         res.status(403).json({ok: false, error: 'يمكنك حذف الملفات الخاصة بك أو المنسوبة إليك فقط.'});
         return;
       }
+      examSourceFileUrl = docCollection === 'exams' ? docFields.sourceFileUrl?.stringValue || '' : '';
       const storedDriveId = docFields.driveFileId?.stringValue || '';
       const urlDriveId = extractDriveFileIdFromUrlServer(
-        docCollection === 'exams'
-          ? docFields.sourceFileUrl?.stringValue || ''
-          : docFields.fileUrl?.stringValue || '',
+        docCollection === 'exams' ? examSourceFileUrl : docFields.fileUrl?.stringValue || '',
       );
       if (storedDriveId !== fileId && urlDriveId !== fileId) {
         res.status(403).json({ok: false, error: 'معرّف الملف لا يطابق السجل المحدد.'});
@@ -5798,17 +5798,81 @@ ${scopeGuide}
       }
     }
 
-    // If this Drive file is still referenced by another Firestore doc (e.g., copied to multiple grades), keep it on Drive
-    if (docCollection && docId && docCollection !== 'exams') {
+    // If this Drive file is still referenced by another Firestore doc (e.g., copied to multiple grades or shared exams), keep it on Drive
+    if (docCollection && docId) {
       const targetName = `projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/${docCollection}/${docId}`;
-      const [libRefs, pendRefs] = await Promise.all([
-        runFirestoreQueryRest('libraryItems', 'driveFileId', fileId, idToken, 10),
-        runFirestoreQueryRest('pendingLibraryUploads', 'driveFileId', fileId, idToken, 10),
-      ]);
-      const otherRef = [...libRefs, ...pendRefs].find((d) => d.name && d.name !== targetName);
-      if (otherRef) {
-        res.json({ok: true, deleted: false, mode: 'still_referenced'});
-        return;
+      if (docCollection === 'exams') {
+        try {
+          if (isAdmin && !examSourceFileUrl && /^[a-zA-Z0-9_-]{1,128}$/.test(docId)) {
+            const adminExamFields = await readFirestoreDocRest(
+              `exams/${encodeURIComponent(docId)}`,
+              idToken,
+            );
+            examSourceFileUrl = adminExamFields?.sourceFileUrl?.stringValue || '';
+          }
+          if (examSourceFileUrl) {
+            const examRefs = await (isAdmin
+              ? runFirestoreQueryRest('exams', 'sourceFileUrl', examSourceFileUrl, idToken, 10)
+              : fetch(
+                  `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+                    FIREBASE_PROJECT_ID,
+                  )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents:runQuery`,
+                  {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${idToken}`,
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                      structuredQuery: {
+                        from: [{collectionId: 'exams'}],
+                        where: {
+                          compositeFilter: {
+                            op: 'AND',
+                            filters: [
+                              {
+                                fieldFilter: {
+                                  field: {fieldPath: 'sourceFileUrl'},
+                                  op: 'EQUAL',
+                                  value: {stringValue: examSourceFileUrl},
+                                },
+                              },
+                              {
+                                fieldFilter: {
+                                  field: {fieldPath: 'isPublished'},
+                                  op: 'EQUAL',
+                                  value: {booleanValue: true},
+                                },
+                              },
+                            ],
+                          },
+                        },
+                        limit: 10,
+                      },
+                    }),
+                  },
+                )
+                  .then((r) => (r.ok ? (r.json() as Promise<Array<{document?: {name?: string}}>>) : []))
+                  .then((rows) => rows.map((row) => row.document).filter((d): d is {name?: string} => Boolean(d))));
+            const otherExamRef = examRefs.find((d) => d.name && d.name !== targetName);
+            if (otherExamRef) {
+              res.json({ok: true, deleted: false, mode: 'still_referenced'});
+              return;
+            }
+          }
+        } catch {
+          // Best-effort shared exam check
+        }
+      } else {
+        const [libRefs, pendRefs] = await Promise.all([
+          runFirestoreQueryRest('libraryItems', 'driveFileId', fileId, idToken, 10),
+          runFirestoreQueryRest('pendingLibraryUploads', 'driveFileId', fileId, idToken, 10),
+        ]);
+        const otherRef = [...libRefs, ...pendRefs].find((d) => d.name && d.name !== targetName);
+        if (otherRef) {
+          res.json({ok: true, deleted: false, mode: 'still_referenced'});
+          return;
+        }
       }
     }
 
