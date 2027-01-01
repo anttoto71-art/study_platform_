@@ -1,7 +1,7 @@
 import express, {type NextFunction, type Request, type Response} from 'express';
 import crypto from 'crypto';
 import {sendNotification, setVapidDetails} from 'web-push';
-import {runServerEssayRetrySweep, type ServerEssayQuestionInput} from './essayRetrySweep';
+import {runServerEssayRetrySweep, type ServerEssayQuestionInput} from './essayRetrySweep.ts';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'anttoto71@gmail.com';
 const PUBLIC_FIREBASE_PROJECT_ID = 'gen-lang-client-0491724109';
@@ -1901,10 +1901,15 @@ export function createApiApp(): express.Express {
 
   // Admin AI Command Center: full safe status snapshot per key
   app.get('/api/admin/ai/status', requireVerifiedUser, requireFullAdmin, async (req: AuthedRequest, res) => {
-    const rawToken = req.rawIdToken!;
-    await hydrateAiTelemetryFromFirestore(rawToken, true);
-    const platformSettings = await fetchPlatformSettings(rawToken);
-    res.json(buildAiAdminStatusSnapshot(platformSettings));
+    try {
+      const rawToken = req.rawIdToken!;
+      await hydrateAiTelemetryFromFirestore(rawToken, true);
+      const platformSettings = await fetchPlatformSettings(rawToken);
+      res.json(buildAiAdminStatusSnapshot(platformSettings));
+    } catch (err) {
+      console.error('Failed to build AI admin status snapshot:', err instanceof Error ? err.message : 'unknown');
+      res.status(500).json({ok: false, error: 'تعذر قراءة حالة الذكاء الاصطناعي من الخادم.'});
+    }
   });
 
   // Admin AI Command Center: probe one or all keys to fetch real live tokens & rate-limit headers

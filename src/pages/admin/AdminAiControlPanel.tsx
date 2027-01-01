@@ -223,15 +223,26 @@ export const AdminAiControlPanel: React.FC<Props> = ({
       if (!silent) setLoading(true);
       try {
         const resp = await authedFetch('/api/admin/ai/status');
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('application/json')) {
+          if (!silent) {
+            setErrorMsg(
+              `استجاب الخادم ببيانات غير صالحة (HTTP ${resp.status}). تأكد من أن خادم /api يعمل وأن آخر نشر على Vercel اكتمل بدون أخطاء.`,
+            );
+          }
+          return;
+        }
         const data = (await resp.json()) as AiAdminStatusResponse & {error?: string};
         if (!resp.ok || !data.ok) {
-          if (!silent) setErrorMsg(data.error || 'تعذر قراءة حالة الذكاء الاصطناعي.');
+          if (!silent) setErrorMsg(data.error || `تعذر قراءة حالة الذكاء الاصطناعي (HTTP ${resp.status}).`);
           return;
         }
         setErrorMsg(null);
         setStatus(data);
       } catch {
-        if (!silent) setErrorMsg('تعذر الاتصال بخادم المراقبة.');
+        if (!silent) {
+          setErrorMsg('تعذر الاتصال بخادم المراقبة (/api/admin/ai/status). تحقق من تشغيل الخادم أو الاتصال بالإنترنت.');
+        }
       } finally {
         if (!silent) setLoading(false);
       }
