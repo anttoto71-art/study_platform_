@@ -884,7 +884,7 @@ export async function uploadPrintFileViaServerResumable(params: {
     throw new Error(initJson.error || 'تعذر بدء رفع الملف إلى الخادم السحابي.');
   }
 
-  const mimeType = file.type || 'application/octet-stream';
+  const mimeType = sanitizeClientDriveMimeType(file.type);
   const uploaded = await new Promise<{id: string; name?: string; mimeType?: string; size?: string}>(
     (resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -899,7 +899,7 @@ export async function uploadPrintFileViaServerResumable(params: {
 
       xhr.onload = () => {
         if (xhr.status < 200 || xhr.status >= 300) {
-          reject(new Error(`تعذر رفع الملف إلى Google Drive (${xhr.status}).`));
+          reject(new Error(formatDrivePutError(xhr.status, xhr.responseText, false)));
           return;
         }
         try {
@@ -1001,6 +1001,53 @@ export async function checkContentDriveServerStatus(): Promise<boolean> {
  * Returns null if the server returns 503 (service account not configured).
  * NEVER exposes folder paths to non-admin callers.
  */
+function sanitizeClientDriveMimeType(raw: string): string {
+  const cleaned = String(raw || '').split(';')[0].trim().slice(0, 120);
+  return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(cleaned)
+    ? cleaned
+    : 'application/octet-stream';
+}
+
+function formatDrivePutError(status: number, responseText: string, showAdminDetails: boolean): string {
+  let reason = '';
+  let message = '';
+  try {
+    const parsed = JSON.parse(responseText || '{}') as {
+      error?: {errors?: Array<{reason?: string}>; status?: string; message?: string};
+    };
+    reason = parsed.error?.errors?.[0]?.reason || parsed.error?.status || '';
+    message = parsed.error?.message || '';
+  } catch {
+    // responseText may be empty (e.g. CORS-opaque body) or non-JSON
+  }
+  const lower = `${reason} ${message} ${responseText}`.toLowerCase();
+  if (reason === 'storageQuotaExceeded' || lower.includes('storage quota')) {
+    return showAdminDetails
+      ? 'Google Drive رفض الرفع (403 / storageQuotaExceeded): حساب الخدمة لا يملك مساحة تخزين داخل My Drive الشخصي (أو انتهت صلاحية OAuth Refresh Token). استخدم «رفع عبر Google Drive الخاص بي» الآن، أو حدّث متغيرات GOOGLE_DRIVE_OAUTH_* على الخادم.'
+      : 'مساحة التخزين السحابي غير مفعّلة حاليًا لحساب الرفع. يرجى التواصل مع الإدارة.';
+  }
+  if (reason === 'insufficientFilePermissions' || reason === 'forbidden' || lower.includes('permission')) {
+    return showAdminDetails
+      ? `لا توجد صلاحية كتابة داخل مجلد المدرس في Google Drive (${status}${reason ? ` / ${reason}` : ''}). تأكد من منح حساب الرفع صلاحية «محرر» على مجلد static data ومجلد المدرس.`
+      : 'ليست لدى خدمة الرفع صلاحية حفظ الملف داخل المجلد حاليًا. يرجى التواصل مع الإدارة.';
+  }
+  if (reason === 'accessNotConfigured') {
+    return showAdminDetails
+      ? `Google Drive API غير مفعّل في مشروع Google Cloud (${status}).`
+      : 'خدمة رفع الملفات غير مفعّلة حاليًا. يرجى التواصل مع الإدارة.';
+  }
+  if (reason === 'rateLimitExceeded' || reason === 'userRateLimitExceeded' || status === 429) {
+    return 'تم الوصول لحد مؤقت في Google Drive، انتظر لحظة ثم أعد المحاولة.';
+  }
+  if (showAdminDetails && (reason || message)) {
+    return `تعذر رفع الملف (${status}${reason ? ` / ${reason}` : ''}${message ? `: ${message.slice(0, 140)}` : ''}).`;
+  }
+  if (showAdminDetails && status === 403) {
+    return 'تعذر رفع الملف (403 من Google Drive): غالبًا بسبب عدم وجود صلاحية محرر على المجلد أو انتهاء مساحة/صلاحية حساب الخدمة (أو OAuth Refresh Token). يمكنك استخدام «رفع عبر Google Drive الخاص بي».';
+  }
+  return `تعذر رفع الملف (${status}).`;
+}
+
 export async function uploadContentFileToDriveViaServer(params: {
   file: File;
   kind: 'library' | 'exam';
@@ -1012,6 +1059,7 @@ export async function uploadContentFileToDriveViaServer(params: {
   teacherFolderId?: string;
   batchTotalBytes?: number;
   idToken: string;
+  isAdmin?: boolean;
   onProgress?: (percent: number) => void;
 }): Promise<ServerContentUploadResult | null> {
   const {
@@ -1025,6 +1073,7 @@ export async function uploadContentFileToDriveViaServer(params: {
     teacherFolderId,
     batchTotalBytes,
     idToken,
+    isAdmin = false,
     onProgress,
   } = params;
 
@@ -1064,7 +1113,7 @@ export async function uploadContentFileToDriveViaServer(params: {
     throw new Error(initJson.error || 'تعذر بدء رفع الملف إلى الخادم السحابي.');
   }
 
-  const mimeType = file.type || 'application/octet-stream';
+  const mimeType = sanitizeClientDriveMimeType(file.type);
   const uploaded = await new Promise<{id: string; name?: string; mimeType?: string; size?: string}>(
     (resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -1079,7 +1128,7 @@ export async function uploadContentFileToDriveViaServer(params: {
 
       xhr.onload = () => {
         if (xhr.status < 200 || xhr.status >= 300) {
-          reject(new Error(`تعذر رفع الملف (${xhr.status}).`));
+          reject(new Error(formatDrivePutError(xhr.status, xhr.responseText, isAdmin)));
           return;
         }
         try {

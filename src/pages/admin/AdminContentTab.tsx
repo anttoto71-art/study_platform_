@@ -807,6 +807,7 @@ export const AdminContentTab: React.FC<Props> = ({
             ? {teacherFolderId: effectiveTeacher.driveFolderId}
             : {}),
           idToken,
+          isAdmin: isFullAdmin,
           onProgress: (p) => setUploadProgress(p),
         });
         if (srvRes) return srvRes;

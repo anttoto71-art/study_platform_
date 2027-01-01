@@ -7,11 +7,13 @@ import {
   BookMarked,
   CheckCircle2,
   Copy,
+  Database,
   ExternalLink,
   Eye,
   EyeOff,
   FileUp,
   FolderOpen,
+  HardDrive,
   Loader2,
   Pencil,
   Plus,
@@ -282,6 +284,7 @@ export const AdminExamsTab: React.FC<Props> = ({
   const [gradeFilter, setGradeFilter] = useState<number | 'all'>('all');
   const [typeFilter, setTypeFilter] = useState<ExamType | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
+  const [storageFilter, setStorageFilter] = useState<'all' | 'db_only' | 'with_drive'>('all');
   const [showAnalytics, setShowAnalytics] = useState(false);
 
   // Creator / Editor State
@@ -1047,7 +1050,7 @@ export const AdminExamsTab: React.FC<Props> = ({
     });
   };
 
-  const executeSaveExam = async (skipDriveUpload = false) => {
+  const executeSaveExam = async (skipDriveUpload = false, usePersonalDrive = false) => {
     if (!canManage || blockSandboxWrite()) return;
     const cleanQuestions = questions
       .filter((q) => q.prompt.trim().length > 0)
@@ -1121,7 +1124,7 @@ export const AdminExamsTab: React.FC<Props> = ({
             shareWarning?: string;
           } | null = null;
 
-          if (idToken) {
+          if (idToken && !usePersonalDrive) {
             uploaded = await uploadContentFileToDriveViaServer({
               file: pendingDocxFile,
               kind: 'exam',
@@ -1135,6 +1138,7 @@ export const AdminExamsTab: React.FC<Props> = ({
                 ? {teacherFolderId: effectiveTeacher.driveFolderId}
                 : {}),
               idToken,
+              isAdmin: isFullAdmin,
             });
           }
 
@@ -1311,7 +1315,7 @@ export const AdminExamsTab: React.FC<Props> = ({
           'create_exam',
           'exam',
           ref.id,
-          `${!needsApproval && isPublished ? 'نشر' : 'حفظ مسودة'} امتحان "${String(payload.title)}" لصف ${getGradeName(gradeId)} (${finalSubject})`,
+          `${!needsApproval && isPublished ? 'نشر' : 'حفظ مسودة'} امتحان "${String(payload.title)}" لصف ${getGradeName(gradeId)} (${finalSubject})${finalSourceUrl ? ' · مؤرشف على Drive' : ' · قاعدة البيانات فقط بدون ملف Drive'}`,
         );
         showToast(
           !needsApproval && isPublished
@@ -1610,6 +1614,19 @@ export const AdminExamsTab: React.FC<Props> = ({
     return map;
   }, [exams]);
 
+  const archiveStats = useMemo(() => {
+    let withDrive = 0;
+    let dbOnly = 0;
+    for (const ex of exams) {
+      if (ex.sourceFileUrl && /^https?:\/\//i.test(ex.sourceFileUrl.trim())) {
+        withDrive += 1;
+      } else {
+        dbOnly += 1;
+      }
+    }
+    return {total: exams.length, withDrive, dbOnly};
+  }, [exams]);
+
   const filteredExams = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return exams.filter((ex) => {
@@ -1617,10 +1634,15 @@ export const AdminExamsTab: React.FC<Props> = ({
       if (typeFilter !== 'all' && ex.examType !== typeFilter) return false;
       if (statusFilter === 'published' && !ex.isPublished) return false;
       if (statusFilter === 'draft' && ex.isPublished) return false;
+      if (isFullAdmin && storageFilter !== 'all') {
+        const hasDrive = Boolean(ex.sourceFileUrl && /^https?:\/\//i.test(ex.sourceFileUrl.trim()));
+        if (storageFilter === 'with_drive' && !hasDrive) return false;
+        if (storageFilter === 'db_only' && hasDrive) return false;
+      }
       if (q && !`${ex.title} ${ex.subject} ${ex.teacherName || ''} ${ex.sourceFileName || ''}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [exams, searchQuery, gradeFilter, typeFilter, statusFilter]);
+  }, [exams, searchQuery, gradeFilter, typeFilter, statusFilter, storageFilter, isFullAdmin]);
 
   const analytics = useMemo(() => {
     return filteredExams.map((ex) => {
@@ -2095,25 +2117,38 @@ export const AdminExamsTab: React.FC<Props> = ({
 
           {driveUploadFailedConfirm && pendingDocxFile && (
             <div className="rounded-lg border border-red-200 bg-red-50 dark:bg-red-950/40 dark:border-red-800 px-3.5 py-3 text-xs text-red-800 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
-              <span>تعذر رفع ملف Word المرفق: {driveUploadFailedConfirm}</span>
-              <div className="flex items-center gap-2 shrink-0">
+              <span className="leading-relaxed">تعذر رفع ملف Word المرفق: {driveUploadFailedConfirm}</span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => {
                     setDriveUploadFailedConfirm(null);
-                    void executeSaveExam(false);
+                    void executeSaveExam(false, false);
                   }}
                   className="rounded-md bg-[#0B57D0] px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer"
                 >
                   إعادة المحاولة
                 </button>
+                {isFullAdmin && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setDriveUploadFailedConfirm(null);
+                      void executeSaveExam(false, true);
+                    }}
+                    className="rounded-md bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                  >
+                    رفع عبر Google Drive الخاص بي
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => {
                     setDriveUploadFailedConfirm(null);
-                    void executeSaveExam(true);
+                    void executeSaveExam(true, false);
                   }}
                   className="rounded-md border border-red-300 dark:border-red-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold cursor-pointer"
                 >
@@ -2591,6 +2626,62 @@ export const AdminExamsTab: React.FC<Props> = ({
         </form>
       )}
 
+      {/* Admin Archive Monitoring Strip */}
+      {isFullAdmin && archiveStats.total > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setStorageFilter('all')}
+            className={`text-right rounded-lg border px-3.5 py-2.5 transition-colors cursor-pointer ${
+              storageFilter === 'all'
+                ? 'border-[#0B57D0] bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+            }`}
+          >
+            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">إجمالي الامتحانات</div>
+            <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {archiveStats.total}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setStorageFilter(storageFilter === 'with_drive' ? 'all' : 'with_drive')}
+            className={`text-right rounded-lg border px-3.5 py-2.5 transition-colors cursor-pointer ${
+              storageFilter === 'with_drive'
+                ? 'border-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/30 dark:border-emerald-500'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+              <HardDrive className="w-3.5 h-3.5" />
+              مؤرشف بملف Drive
+            </div>
+            <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-emerald-800 dark:text-emerald-300">
+              {archiveStats.withDrive}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setStorageFilter(storageFilter === 'db_only' ? 'all' : 'db_only')}
+            className={`text-right rounded-lg border px-3.5 py-2.5 transition-colors cursor-pointer ${
+              storageFilter === 'db_only'
+                ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/35 dark:border-amber-400'
+                : archiveStats.dbOnly > 0
+                  ? 'border-amber-200 dark:border-amber-800/70 bg-amber-50/40 dark:bg-amber-950/15 hover:bg-amber-50/80 dark:hover:bg-amber-950/30'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+              <Database className="w-3.5 h-3.5" />
+              قاعدة البيانات فقط (بدون Drive)
+            </div>
+            <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-amber-800 dark:text-amber-300">
+              {archiveStats.dbOnly}
+            </div>
+          </button>
+        </div>
+      )}
+
       {/* Search & Filter Toolbar */}
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] min-w-0">
@@ -2632,6 +2723,17 @@ export const AdminExamsTab: React.FC<Props> = ({
           <option value="published">منشور للطلاب</option>
           <option value="draft">مسودة مخفية</option>
         </select>
+        {isFullAdmin && (
+          <select
+            value={storageFilter}
+            onChange={(e) => setStorageFilter(e.target.value as 'all' | 'db_only' | 'with_drive')}
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+          >
+            <option value="all">كل أماكن التخزين</option>
+            <option value="db_only">قاعدة البيانات فقط (بدون ملف)</option>
+            <option value="with_drive">مؤرشف بملف Drive</option>
+          </select>
+        )}
       </div>
 
       {/* Analytics Table or Exam Listing */}
@@ -2705,6 +2807,36 @@ export const AdminExamsTab: React.FC<Props> = ({
                           {ex.subject} · {getExamTypeLabel(ex.examType)}
                           {ex.teacherName ? ` · أ/ ${ex.teacherName}` : ''}
                         </div>
+                        {isFullAdmin && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {ex.sourceFileUrl && /^https?:\/\//i.test(ex.sourceFileUrl.trim()) ? (
+                              <a
+                                href={ex.sourceFileUrl.trim()}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30 px-1.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                                title={ex.sourceFileName || 'فتح ملف الامتحان على Google Drive'}
+                              >
+                                <HardDrive className="w-3 h-3" />
+                                مؤرشف على Drive
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50/80 dark:border-amber-800 dark:bg-amber-950/30 px-1.5 py-0.5 font-semibold text-amber-800 dark:text-amber-300"
+                                title="الامتحان كامل داخل قاعدة البيانات (الأسئلة والإجابات والدرجات) بدون نسخة ملف مؤرشفة على Google Drive."
+                              >
+                                <Database className="w-3 h-3" />
+                                قاعدة البيانات فقط (بدون ملف Drive)
+                              </span>
+                            )}
+                            {!ex.sourceFileUrl?.trim() && ex.sourceFileName && (
+                              <span className="text-[10px] text-slate-400 truncate max-w-[180px]" title={ex.sourceFileName}>
+                                {ex.sourceFileName}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {ex.examType === 'timed' && ex.availableFromMs && ex.availableUntilMs && (
                           <div className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
                             {Date.now() < ex.availableFromMs
