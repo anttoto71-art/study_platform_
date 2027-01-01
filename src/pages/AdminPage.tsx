@@ -404,7 +404,6 @@ export const AdminPage: React.FC = () => {
   const [newAdminRequireApproval, setNewAdminRequireApproval] = useState(false);
   const [newAdminCanBroadcast, setNewAdminCanBroadcast] = useState(true);
   const [newAdminCanLive, setNewAdminCanLive] = useState(true);
-  const [newAdminCanDeleteOwn, setNewAdminCanDeleteOwn] = useState(true);
   const [newAdminDriveFolderName, setNewAdminDriveFolderName] = useState('');
   const [newAdminDriveFolderId, setNewAdminDriveFolderId] = useState('');
   const [editingStaff, setEditingStaff] = useState<AdminMember | null>(null);
@@ -417,7 +416,6 @@ export const AdminPage: React.FC = () => {
   const [editStaffRequireApproval, setEditStaffRequireApproval] = useState(false);
   const [editStaffCanBroadcast, setEditStaffCanBroadcast] = useState(true);
   const [editStaffCanLive, setEditStaffCanLive] = useState(true);
-  const [editStaffCanDeleteOwn, setEditStaffCanDeleteOwn] = useState(true);
   const [editStaffDriveFolderName, setEditStaffDriveFolderName] = useState('');
   const [editStaffDriveFolderId, setEditStaffDriveFolderId] = useState('');
   const [savingStaff, setSavingStaff] = useState(false);
@@ -1518,7 +1516,7 @@ export const AdminPage: React.FC = () => {
         requireApproval: newAdminRole === 'teacher' ? newAdminRequireApproval : false,
         canBroadcast: newAdminCanBroadcast,
         canLive: newAdminCanLive,
-        canDeleteOwn: newAdminCanDeleteOwn,
+        canDeleteOwn: true,
         createdBy: user.uid,
         createdAt: serverTimestamp(),
       };
@@ -1560,7 +1558,6 @@ export const AdminPage: React.FC = () => {
       setNewAdminRequireApproval(false);
       setNewAdminCanBroadcast(true);
       setNewAdminCanLive(true);
-      setNewAdminCanDeleteOwn(true);
       setNewAdminDriveFolderName('');
       setNewAdminDriveFolderId('');
       showToast(`تمت إضافة حساب ${ADMIN_ROLE_LABELS[newAdminRole]} بنجاح`, 'success');
@@ -1581,7 +1578,6 @@ export const AdminPage: React.FC = () => {
     setEditStaffRequireApproval(Boolean(m.requireApproval));
     setEditStaffCanBroadcast(m.canBroadcast !== false);
     setEditStaffCanLive(m.canLive !== false);
-    setEditStaffCanDeleteOwn(m.canDeleteOwn !== false);
     setEditStaffDriveFolderName(m.driveFolderName || '');
     setEditStaffDriveFolderId(m.driveFolderId || '');
   };
@@ -1610,7 +1606,7 @@ export const AdminPage: React.FC = () => {
         requireApproval: editStaffRole === 'teacher' ? editStaffRequireApproval : false,
         canBroadcast: editStaffCanBroadcast,
         canLive: editStaffCanLive,
-        canDeleteOwn: editStaffCanDeleteOwn,
+        canDeleteOwn: true,
         driveFolderName: editStaffRole === 'teacher' ? editStaffDriveFolderName.trim().slice(0, 120) : '',
         driveFolderId:
           editStaffRole === 'teacher' && /^[a-zA-Z0-9_-]{1,128}$/.test(editStaffDriveFolderId.trim())
@@ -4684,15 +4680,6 @@ export const AdminPage: React.FC = () => {
                           </label>
                         </>
                       )}
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={newAdminCanDeleteOwn}
-                          onChange={(e) => setNewAdminCanDeleteOwn(e.target.checked)}
-                          className="accent-[#0B57D0]"
-                        />
-                        السماح بحذف محتواه فقط
-                      </label>
                     </div>
                   </div>
                 )}
@@ -5195,12 +5182,6 @@ export const AdminPage: React.FC = () => {
                       السماح بإرسال إشعارات
                     </label>
                   </>
-                )}
-                {(editStaffRole === 'teacher' || editStaffRole === 'librarian') && (
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={editStaffCanDeleteOwn} onChange={(e) => setEditStaffCanDeleteOwn(e.target.checked)} className="accent-[#0B57D0]" />
-                    السماح بحذف محتواه فقط
-                  </label>
                 )}
               </div>
             </div>

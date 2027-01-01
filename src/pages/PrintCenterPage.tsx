@@ -242,6 +242,7 @@ export const PrintCenterPage: React.FC = () => {
     connectGoogleDrive,
     loginWithGoogle,
     showToast,
+    isViewAsSandbox,
   } = useApp();
 
   // Per-library directory data
@@ -646,6 +647,10 @@ export const PrintCenterPage: React.FC = () => {
       await loginWithGoogle();
       return;
     }
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم إرسال أو حفظ طلبات الطباعة عند الخروج.', 'info');
+      return;
+    }
     if (!selectedLibrary.printEnabled) {
       showToast('استقبال طلبات الطباعة متوقف مؤقتًا من هذه المكتبة.', 'error');
       return;
@@ -944,6 +949,10 @@ export const PrintCenterPage: React.FC = () => {
 
   const handleCancelOrder = async (order: PrintOrder) => {
     if (order.status !== 'pending') return;
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم تعديل أو إلغاء طلبات الطباعة عند الخروج.', 'info');
+      return;
+    }
     setCancellingId(order.id);
     try {
       await updateDoc(doc(db, 'printOrders', order.id), {

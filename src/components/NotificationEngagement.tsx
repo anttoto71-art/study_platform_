@@ -29,6 +29,7 @@ import {
 } from 'firebase/firestore';
 import type {User} from 'firebase/auth';
 import {db} from '../lib/firebase';
+import {useApp} from '../contexts/AppContext';
 import {
   getGradeShort,
   isSupportedGrade,
@@ -123,6 +124,7 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
   onStudentInteract,
   showToast,
 }) => {
+  const {isViewAsSandbox} = useApp();
   const [reactions, setReactions] = useState<NotificationReaction[]>([]);
   const [showPicker, setShowPicker] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -193,6 +195,11 @@ const CommentReactions: React.FC<CommentReactionsProps> = ({
 
   const handleToggle = async (emoji: string) => {
     if (!canWrite || saving) return;
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ التفاعلات عند الخروج.', 'info');
+      setShowPicker(false);
+      return;
+    }
     if (!user.emailVerified) {
       showToast('يجب توثيق البريد الإلكتروني للتفاعل مع التعليقات.', 'error');
       return;
@@ -335,6 +342,12 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   defaultOpenComments = false,
   initialHighlightCommentId = null,
 }) => {
+  const {isViewAsSandbox} = useApp();
+  const blockSandbox = () => {
+    if (!isViewAsSandbox) return false;
+    showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ التعليقات أو التفاعلات عند الخروج.', 'info');
+    return true;
+  };
   const [reactions, setReactions] = useState<NotificationReaction[]>([]);
   const [comments, setComments] = useState<NotificationComment[]>([]);
   const [showPicker, setShowPicker] = useState(false);
@@ -566,7 +579,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   };
 
   const handleToggleReaction = async (emoji: string) => {
-    if (!canWrite || savingReaction) return;
+    if (!canWrite || savingReaction || blockSandbox()) return;
     if (!user.emailVerified) {
       showToast('يجب توثيق البريد الإلكتروني للتفاعل مع الإشعارات.', 'error');
       return;
@@ -662,7 +675,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = commentText.trim().slice(0, 600);
-    if (!text || !canWrite || sendingComment) return;
+    if (!text || !canWrite || sendingComment || blockSandbox()) return;
     if (!user.emailVerified) {
       showToast('يجب توثيق البريد الإلكتروني لإضافة تعليق.', 'error');
       return;
@@ -757,7 +770,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
 
   const handleSaveEditComment = async (commentId: string) => {
     const clean = editingText.trim().slice(0, 600);
-    if (!clean || savingEdit) return;
+    if (!clean || savingEdit || blockSandbox()) return;
     setSavingEdit(true);
     try {
       await updateDoc(doc(db, 'notifications', notifId, 'comments', commentId), {
@@ -776,7 +789,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   };
 
   const handleTogglePinComment = async (comment: NotificationComment) => {
-    if (!isFullAdmin || pinningCommentId) return;
+    if (!isFullAdmin || pinningCommentId || blockSandbox()) return;
     setPinningCommentId(comment.id);
     try {
       const nextPinned = !Boolean(comment.isPinned);
@@ -793,6 +806,7 @@ export const NotificationEngagement: React.FC<NotificationEngagementProps> = ({
   };
 
   const handleDeleteComment = async (commentId: string) => {
+    if (blockSandbox()) return;
     try {
       await deleteDoc(doc(db, 'notifications', notifId, 'comments', commentId));
       if (replyTarget?.id === commentId) setReplyTarget(null);

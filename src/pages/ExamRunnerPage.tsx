@@ -59,7 +59,7 @@ interface SpeechRecognitionInstance {
 export const ExamRunnerPage: React.FC = () => {
   const {examId} = useParams<{examId: string}>();
   const navigate = useNavigate();
-  const {user, authReady, profile, needsProfileCompletion, isAdmin, isFullAdmin, isTeacher, settings, loginWithGoogle, showToast} = useApp();
+  const {user, authReady, profile, needsProfileCompletion, isAdmin, isFullAdmin, isTeacher, settings, loginWithGoogle, showToast, isViewAsSandbox} = useApp();
   const isTeacherOrAdmin = isTeacher || isAdmin;
 
   const [exam, setExam] = useState<Exam | null>(null);
@@ -99,6 +99,12 @@ export const ExamRunnerPage: React.FC = () => {
   const handleSubmitQuestionReport = useCallback(
     async (q: ExamQuestion) => {
       if (!user || !exam || isAdmin || sendingReport) return;
+      if (isViewAsSandbox) {
+        showToast('وضع المحاكاة (حساب جديد): لا يتم إرسال أو حفظ أي بلاغات عند الخروج.', 'info');
+        setReportingQid(null);
+        setReportNote('');
+        return;
+      }
       if (!user.emailVerified) {
         showToast('يجب توثيق بريدك الإلكتروني أولًا لإرسال بلاغ.', 'error');
         return;
@@ -293,14 +299,16 @@ export const ExamRunnerPage: React.FC = () => {
               if (active) setOpenedAtMs(ms);
             } else {
               const nowMs = Date.now();
-              await setDoc(openRef, {
-                uid: user.uid,
-                examId,
-                durationMinutes: Math.round(Math.max(5, Math.min(300, Number(ex.durationMinutes) || 30))),
-                openedAtMs: nowMs,
-                createdAt: serverTimestamp(),
-              });
-              recordFirestoreUsage('writes', 1, 'examOpens');
+              if (!isViewAsSandbox) {
+                await setDoc(openRef, {
+                  uid: user.uid,
+                  examId,
+                  durationMinutes: Math.round(Math.max(5, Math.min(300, Number(ex.durationMinutes) || 30))),
+                  openedAtMs: nowMs,
+                  createdAt: serverTimestamp(),
+                });
+                recordFirestoreUsage('writes', 1, 'examOpens');
+              }
               if (active) setOpenedAtMs(nowMs);
             }
           } catch (timerErr) {
@@ -376,7 +384,8 @@ export const ExamRunnerPage: React.FC = () => {
       submittedRef.current ||
       !draftDirtyRef.current ||
       draftSyncInFlightRef.current ||
-      isQuotaExhaustedNow()
+      isQuotaExhaustedNow() ||
+      isViewAsSandbox
     ) {
       return;
     }
@@ -406,7 +415,7 @@ export const ExamRunnerPage: React.FC = () => {
     } finally {
       draftSyncInFlightRef.current = false;
     }
-  }, [examId, user, isAdmin, examIsOpen]);
+  }, [examId, user, isAdmin, examIsOpen, isViewAsSandbox]);
 
   // Sync dirty draft to Firestore every 60 seconds, and flush once when tab hides/closes/unmounts
   useEffect(() => {
@@ -506,6 +515,31 @@ export const ExamRunnerPage: React.FC = () => {
       if (!exam || !examId || submittedRef.current || submitting) return;
       if (!user?.emailVerified) {
         showToast('يجب تسجيل الدخول بحساب Google لتسليم الامتحان وحفظ نتيجتك.', 'error');
+        return;
+      }
+
+      if (isViewAsSandbox) {
+        let previewObj = 0;
+        let previewMax = 0;
+        let previewEssay = 0;
+        for (const q of exam.questions) {
+          previewMax += Number(q.marks) || 0;
+          if (q.type === 'essay') {
+            previewEssay += 1;
+          } else {
+            const ans = (answers[q.id] || '').trim();
+            if (ans && ans.toLowerCase() === (q.correctAnswer || '').trim().toLowerCase()) {
+              previewObj += Number(q.marks) || 0;
+            }
+          }
+        }
+        setShowSubmitConfirm(false);
+        setAdminPreviewResult({
+          objectiveScore: Math.round(previewObj * 100) / 100,
+          maxScore: Math.round(previewMax * 100) / 100,
+          essayCount: previewEssay,
+        });
+        showToast('وضع المحاكاة (حساب جديد): تم عرض النتيجة التجريبية دون حفظ أي بيانات.', 'info');
         return;
       }
 
@@ -872,6 +906,13 @@ export const ExamRunnerPage: React.FC = () => {
     }
     if (typeof exam.availableUntilMs === 'number' && nowCheck >= exam.availableUntilMs) {
       setTimedGate({kind: 'expired'});
+      return;
+    }
+
+    if (isViewAsSandbox) {
+      setOpenedAtMs(nowCheck);
+      setTimedGate(null);
+      showToast('وضع المحاكاة (حساب جديد): بدأ الامتحان للمعاينة فقط دون تسجيل دخول.', 'info');
       return;
     }
 

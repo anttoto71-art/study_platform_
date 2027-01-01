@@ -92,13 +92,6 @@ service cloud.firestore {
       );
     }
 
-    function staffCanDeleteOwn() {
-      return (isActiveTeacher() || isActiveLibrarian()) && (
-        !('canDeleteOwn' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.canDeleteOwn == true
-      );
-    }
-
     function isValidRoleTag(role) {
       return role in ['student', 'admin', 'viewer', 'teacher', 'librarian'];
     }

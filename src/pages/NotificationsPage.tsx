@@ -44,9 +44,9 @@ export const NotificationsPage: React.FC = () => {
     adminDisplayName,
     adminPhotoURL,
     unreadCount,
-    refreshUnreadCount,
     loginWithGoogle,
     showToast,
+    isViewAsSandbox,
   } = useApp();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
@@ -250,17 +250,17 @@ export const NotificationsPage: React.FC = () => {
   const markRead = useCallback(async (notifId: string) => {
     if (isAdmin || !user?.emailVerified || readIds.has(notifId)) return;
     setReadIds((p) => new Set(p).add(notifId));
+    if (isViewAsSandbox) return;
     try {
       await setDoc(doc(db, 'notificationReads', makeSafeId(`${user.uid}_${notifId}`)), {
         uid: user.uid,
         notifId,
         readAt: serverTimestamp(),
       });
-      void refreshUnreadCount();
     } catch {
       // ignore
     }
-  }, [isAdmin, user, readIds, refreshUnreadCount]);
+  }, [isAdmin, user, readIds, isViewAsSandbox]);
 
   useEffect(() => {
     if (!targetNotifId || loading || visibleItems.length === 0) return;
@@ -298,6 +298,12 @@ export const NotificationsPage: React.FC = () => {
   // Student hides/deletes ONLY from their own view; Admin deletes for everyone
   const handleDeleteNotification = async (notifId: string) => {
     if (!user || deletingNotifId) return;
+    if (isViewAsSandbox) {
+      setHiddenIds((prev) => new Set(prev).add(notifId));
+      setConfirmDeleteNotifId(null);
+      showToast('وضع المحاكاة (حساب جديد): تم إخفاء الإشعار للمعاينة فقط دون حفظ.', 'info');
+      return;
+    }
     if (!isAdmin && !user.emailVerified) {
       showToast('يجب توثيق البريد الإلكتروني أولًا.', 'error');
       return;
@@ -319,8 +325,6 @@ export const NotificationsPage: React.FC = () => {
         setHiddenIds((prev) => new Set(prev).add(notifId));
         if (!readIds.has(notifId)) {
           void markRead(notifId);
-        } else {
-          void refreshUnreadCount();
         }
         showToast('تم حذف الإشعار من عندك فقط', 'info');
       }
@@ -339,7 +343,7 @@ export const NotificationsPage: React.FC = () => {
       gradeId?: number;
       currentlyBlocked: boolean;
     }) => {
-      if (!user || !isFullAdmin) return;
+      if (!user || !isFullAdmin || isViewAsSandbox) return;
       try {
         if (params.currentlyBlocked) {
           await deleteDoc(doc(db, 'notificationBlocks', params.uid));

@@ -898,7 +898,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
 
     const unsubReads = onSnapshot(
-      query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(120)),
+      query(collection(db, 'notificationReads'), where('uid', '==', userUid), limit(300)),
       (snap) => {
         recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'notificationReads');
         latestReadIds = new Set(snap.docs.map((d) => String(d.data().notifId)));
@@ -914,7 +914,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     );
 
     const unsubHidden = onSnapshot(
-      query(collection(db, 'notificationHidden'), where('uid', '==', userUid), limit(120)),
+      query(collection(db, 'notificationHidden'), where('uid', '==', userUid), limit(300)),
       (snap) => {
         recordFirestoreUsage('realtime', snap.docChanges().length || 1, 'notificationHidden');
         latestHiddenIds = new Set(snap.docs.map((d) => String(d.data().notifId)));

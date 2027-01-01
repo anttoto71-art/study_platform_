@@ -160,7 +160,7 @@ interface TeacherAggregate {
 
 export const TeachersPage: React.FC = () => {
   const {teacherUid: routeTeacherUid} = useParams<{teacherUid?: string}>();
-  const {user, profile, isStaff, isAdmin, isTeacher, publicStaff, loginWithGoogle, showToast} = useApp();
+  const {user, profile, isStaff, isAdmin, isTeacher, publicStaff, loginWithGoogle, showToast, isViewAsSandbox} = useApp();
   const {startCall} = useVoiceCall();
   const {approvedTeacherUids, enrollmentByTeacher} = useStudentEnrollments();
 
@@ -369,6 +369,10 @@ export const TeachersPage: React.FC = () => {
       await loginWithGoogle();
       return;
     }
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم إرسال أو حفظ طلبات الانضمام عند الخروج.', 'info');
+      return;
+    }
     if (isStaff) {
       showToast('الانضمام للمعلمين متاح لحسابات الطلاب فقط.', 'info');
       return;
@@ -405,6 +409,10 @@ export const TeachersPage: React.FC = () => {
 
   const handleCancelOrLeave = async (teacher: PublicStaffMember, actionLabel: string) => {
     if (!user) return;
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم تعديل الانضمامات عند الخروج.', 'info');
+      return;
+    }
     const enrollmentId = `${teacher.uid}_${user.uid}`;
     setEnrollmentBusyUid(teacher.uid);
     try {

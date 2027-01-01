@@ -610,15 +610,6 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                             />
                             إرسال إشعارات لطلابه
                           </label>
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={opts.canDeleteOwn}
-                              onChange={(e) => patchOpts(req.uid, {canDeleteOwn: e.target.checked})}
-                              className="w-4 h-4 accent-[#0B57D0]"
-                            />
-                            حذف ما أنشأه فقط
-                          </label>
                         </>
                       ) : (
                         <>
@@ -630,15 +621,6 @@ export const AdminStaffRequestsPanel: React.FC<Props> = ({
                               className="w-4 h-4 accent-[#0B57D0]"
                             />
                             تحديث بيانات وصورة المكتبة العامة لتظهر للجميع
-                          </label>
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={opts.canDeleteOwn}
-                              onChange={(e) => patchOpts(req.uid, {canDeleteOwn: e.target.checked})}
-                              className="w-4 h-4 accent-[#0B57D0]"
-                            />
-                            حذف ما أنشأه فقط
                           </label>
                         </>
                       )}

@@ -110,7 +110,12 @@ function tsToMs(ts?: TimestampLike | null): number {
 }
 
 export const LiveClassesPage: React.FC = () => {
-  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, isTeacher, isLibrarian, isStaff, adminDisplayName, adminMember, loginWithGoogle, showToast} = useApp();
+  const {user, authReady, profileReady, profile, isAdmin, isFullAdmin, isTeacher, isLibrarian, isStaff, adminDisplayName, adminMember, loginWithGoogle, showToast, isViewAsSandbox} = useApp();
+  const blockSandbox = useCallback(() => {
+    if (!isViewAsSandbox) return false;
+    showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+    return true;
+  }, [isViewAsSandbox, showToast]);
   const canManageLiveNav = isAdmin || (isTeacher && adminMember?.canLive !== false);
 
   const [sessions, setSessions] = useState<LiveSession[]>([]);
@@ -676,7 +681,7 @@ export const LiveClassesPage: React.FC = () => {
 
   const recordAttendance = useCallback(
     async (session: LiveSession) => {
-      if (!user || isAdmin || !user.emailVerified) return true;
+      if (!user || isAdmin || !user.emailVerified || isViewAsSandbox) return true;
       // Check if kicked before allowing entry
       const kickSnap = await getDoc(doc(db, 'liveSessions', session.id, 'kicked', user.uid)).catch(() => null);
       if (kickSnap && kickSnap.exists()) {
@@ -824,7 +829,7 @@ export const LiveClassesPage: React.FC = () => {
 
   const handleToggleSessionStatus = useCallback(
     async (session: LiveSession, status: 'live' | 'ended') => {
-      if (!isHostForSession(session) || updatingStatusId) return;
+      if (!isHostForSession(session) || updatingStatusId || blockSandbox()) return;
       setUpdatingStatusId(session.id);
       try {
         await updateDoc(doc(db, 'liveSessions', session.id), {
@@ -854,7 +859,7 @@ export const LiveClassesPage: React.FC = () => {
 
   const handleDeleteSession = useCallback(
     async (session: LiveSession) => {
-      if (!canDeleteSession(session) || deletingId) return;
+      if (!canDeleteSession(session) || deletingId || blockSandbox()) return;
       setDeletingId(session.id);
       try {
         await deleteDoc(doc(db, 'liveSessions', session.id));
@@ -974,6 +979,12 @@ export const LiveClassesPage: React.FC = () => {
       return;
     }
 
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ رفع اليد عند الخروج.', 'info');
+      setTogglingHand(false);
+      return;
+    }
+
     const ref = doc(db, 'liveSessions', activeSession.id, 'raisedHands', user.uid);
     try {
       if (myHandRaised) {
@@ -1006,6 +1017,7 @@ export const LiveClassesPage: React.FC = () => {
         packetSenderRef.current({type: 'hand', action: 'lower', uid: targetUid});
         return;
       }
+      if (isViewAsSandbox) return;
       try {
         await deleteDoc(doc(db, 'liveSessions', activeSession.id, 'raisedHands', targetUid));
         recordFirestoreUsage('writes', 1, 'live_raisedHands');
@@ -1055,6 +1067,12 @@ export const LiveClassesPage: React.FC = () => {
         return;
       }
 
+      if (isViewAsSandbox) {
+        setLiveDataMessages((prev) => [...prev, instantMsg]);
+        setSendingChat(false);
+        return;
+      }
+
       try {
         await addDoc(collection(db, 'liveSessions', activeSession.id, 'messages'), {
           senderUid: user.uid,
@@ -1086,6 +1104,7 @@ export const LiveClassesPage: React.FC = () => {
         packetSenderRef.current?.({type: 'chat_delete', msgId: msg.id});
         return;
       }
+      if (isViewAsSandbox) return;
       try {
         await deleteDoc(doc(db, 'liveSessions', activeSession.id, 'messages', msg.id));
         recordFirestoreUsage('writes', 1, 'live_messages');

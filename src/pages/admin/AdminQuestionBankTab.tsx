@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import {Download, Import, Pencil, Plus, Search, Trash2, X} from 'lucide-react';
 import {db} from '../../lib/firebase';
+import {useApp} from '../../contexts/AppContext';
 import {
   getGradeName,
   GRADES,
@@ -78,6 +79,12 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
   onAudit,
   showToast,
 }) => {
+  const {isViewAsSandbox} = useApp();
+  const blockSandbox = () => {
+    if (!isViewAsSandbox) return false;
+    showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+    return true;
+  };
   const [items, setItems] = useState<QuestionBankItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchText, setSearchText] = useState('');
@@ -187,6 +194,7 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (blockSandbox()) return;
     if (!form.prompt.trim() || !form.subject.trim()) {
       showToast('اكتب نص السؤال والمادة.', 'error');
       return;
@@ -246,6 +254,7 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
   };
 
   const handleDelete = async (item: QuestionBankItem) => {
+    if (blockSandbox()) return;
     try {
       await deleteDoc(doc(db, 'questionBank', item.id));
       await onAudit('delete_bank_question', 'questionBank', item.id, `حذف سؤال من بنك الأسئلة (${item.subject})`);
@@ -256,6 +265,7 @@ export const AdminQuestionBankTab: React.FC<Props> = ({
   };
 
   const handleImportFromExam = async (examId: string) => {
+    if (blockSandbox()) return;
     const ex = exams.find((e) => e.id === examId);
     if (!ex) return;
     setImporting(true);

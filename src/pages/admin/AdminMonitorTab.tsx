@@ -27,6 +27,7 @@ import {
 } from 'firebase/firestore';
 import {AdminMessageButton} from '../../components/AdminMessageButton';
 import {db, makeSafeId} from '../../lib/firebase';
+import {useApp} from '../../contexts/AppContext';
 import {
   getGradeName,
   getGradeShort,
@@ -107,6 +108,7 @@ export const AdminMonitorTab: React.FC<Props> = ({
   onRefresh,
   showToast,
 }) => {
+  const {isViewAsSandbox} = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const examParam = searchParams.get('exam');
 
@@ -356,6 +358,10 @@ export const AdminMonitorTab: React.FC<Props> = ({
   // Allow student who entered by mistake / exited without submitting to re-enter
   const handleAllowReentry = async (uid: string, studentName: string, openDocId?: string) => {
     if (!isFullAdmin || !selectedExam) return;
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم حفظ أي تغييرات عند الخروج.', 'info');
+      return;
+    }
     setResettingUid(uid);
     try {
       const targetId = openDocId || makeSafeId(`${uid}_${selectedExam.id}`);
@@ -387,6 +393,11 @@ export const AdminMonitorTab: React.FC<Props> = ({
 
   const handleDeleteSelectedExam = async () => {
     if (!selectedExam || !canDeleteSelectedExam || deletingExam) return;
+    if (isViewAsSandbox) {
+      showToast('وضع المحاكاة (حساب جديد): لا يتم حذف أي امتحان عند الخروج.', 'info');
+      setConfirmDeleteExam(false);
+      return;
+    }
     setDeletingExam(true);
     try {
       const targetExamId = selectedExam.id;
