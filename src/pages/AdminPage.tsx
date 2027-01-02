@@ -545,10 +545,19 @@ export const AdminPage: React.FC = () => {
           },
         ),
         onSnapshot(
-          query(collection(db, 'exams'), limit(100)),
+          query(collection(db, 'exams'), limit(500)),
           (snap) => {
             recordSnapshotUsage(snap, 'admin_exams');
-            setExams(snap.docs.map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)})));
+            const tsMs = (v: unknown): number => {
+              if (!v || typeof v !== 'object') return 0;
+              const t = v as {toMillis?: () => number; seconds?: number};
+              if (typeof t.toMillis === 'function') return t.toMillis();
+              return typeof t.seconds === 'number' ? t.seconds * 1000 : 0;
+            };
+            const list = snap.docs
+              .map((d) => ({id: d.id, ...(d.data() as Omit<Exam, 'id'>)}))
+              .sort((a, b) => (tsMs(b.createdAt) || tsMs(b.updatedAt)) - (tsMs(a.createdAt) || tsMs(a.updatedAt)));
+            setExams(list);
             markReady();
           },
           (err) => {
